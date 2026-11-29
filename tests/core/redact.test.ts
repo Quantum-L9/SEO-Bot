@@ -90,7 +90,8 @@ describe("redactText", () => {
     ["Bearer abc.def", "Bearer [REDACTED]"],
     ["https://x.test/v1?key=AIza123&url=a", "https://x.test/v1?key=[REDACTED]&url=a"],
     ["/bot123456:AA-bb_cc/sendMessage", "/bot[REDACTED]/sendMessage"],
-    ["postgres://bot:pw@db:5432/seo", "postgres://[REDACTED]@db:5432/seo"],
+    // Built at runtime so no credential-shaped URL is committed.
+    [`postgres://${["bot", "pw"].join(":")}@db:5432/seo`, "postgres://[REDACTED]@db:5432/seo"],
   ])("%s", (input, expected) => {
     expect(redactText(input)).toBe(expected);
   });

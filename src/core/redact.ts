@@ -49,7 +49,7 @@ export const LOG_REDACT_PATHS: string[] = [
 
 const TEXT_PATTERNS: Array<[RegExp, string]> = [
   // Authorization header values: `Bearer abc`, `Basic abc`.
-  [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${REDACTED}`],
+  [/\b(Bearer|Basic|Token)\s+[\w.~+/=-]+/gi, `$1 ${REDACTED}`],
   // Telegram bot tokens in an API path: /bot123456:ABC-xyz/
   [/\/bot\d+:[A-Za-z0-9_-]+/g, `/bot${REDACTED}`],
   // Credential query parameters: ?key=..., &token=..., api_key=...
