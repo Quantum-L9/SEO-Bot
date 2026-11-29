@@ -25,6 +25,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import type { ContentSlot } from "@quantum-l9/bot-interop";
 import { z } from "zod";
 import {
   type OutputShapeHints,
@@ -120,9 +121,23 @@ const BATCH_ROUTE_HINTS: OutputShapeHints = {
 export const FIRST_PARTY_COMPETITIVE_GAPS_HINT =
   "must be exactly [] on this first-party build: market research was not requested, so never invent competitor gaps or donor domains";
 
+/**
+ * The rule a batch prompt states when the requester named the slots each route
+ * can present (bot-interop `available_slots`). The path names the real schema
+ * field, so it renames with it.
+ */
+export const AVAILABLE_SLOTS_RULE =
+  "route_shape.requirements[].target_slots: for a route_id listed in available_slots_by_route, choose every slot from that route's list; a slot that route cannot present is rejected. A route_id not listed there is unconstrained";
+
 export interface BatchOutputContractOptions {
   /** No competitive landscape: render `competitive_gaps` as the empty array. */
   firstParty?: boolean;
+  /**
+   * The requester's `available_slots`, keyed by route_id, for the batch routes
+   * that carry it. Absent (or naming no route), the contract is exactly the
+   * unconstrained one an older requester always received.
+   */
+  availableSlotsByRoute?: ReadonlyMap<string, readonly ContentSlot[]>;
 }
 
 export function batchOutputContract(options: BatchOutputContractOptions = {}): {
@@ -130,7 +145,10 @@ export function batchOutputContract(options: BatchOutputContractOptions = {}): {
   route_shape: unknown;
   rules: string[];
   content_slots: readonly string[];
+  available_slots_by_route?: Readonly<Record<string, readonly ContentSlot[]>>;
 } {
+  const { availableSlotsByRoute } = options;
+  const constrained = availableSlotsByRoute !== undefined && availableSlotsByRoute.size > 0;
   const routeHints: OutputShapeHints = options.firstParty
     ? { ...BATCH_ROUTE_HINTS, competitive_gaps: FIRST_PARTY_COMPETITIVE_GAPS_HINT }
     : BATCH_ROUTE_HINTS;
@@ -142,7 +160,11 @@ export function batchOutputContract(options: BatchOutputContractOptions = {}): {
       ...renderOutputRules(seoContentBlueprintRouteSchema, routeHints).map(
         (rule) => `route_shape.${rule}`,
       ),
+      ...(constrained ? [AVAILABLE_SLOTS_RULE] : []),
     ],
     content_slots: SEO_BLUEPRINT_CONTENT_SLOTS,
+    // Object.fromEntries defines own properties, so any route_id (even
+    // "__proto__") survives into the serialized prompt.
+    ...(constrained ? { available_slots_by_route: Object.fromEntries(availableSlotsByRoute) } : {}),
   };
 }

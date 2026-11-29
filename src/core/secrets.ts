@@ -66,6 +66,11 @@ function isSet(value: string | undefined): boolean {
   return value !== undefined && value.trim() !== "";
 }
 
+/** `INFISICAL_REQUIRED` is on for "true", "1" or "yes", in any case. */
+function isRequiredFlag(value: string | undefined): boolean {
+  return value !== undefined && ["true", "1", "yes"].includes(value.trim().toLowerCase());
+}
+
 /** Hydrate process.env from Infisical through the package adapter. */
 export async function loadSecrets(options: LoadSecretsOptions = {}): Promise<LoadSecretsResult> {
   // Never overwrite caller-set vars (an explicit process environment wins).
@@ -81,6 +86,16 @@ export async function hydrateSecretsIfConfigured(
   options: LoadSecretsOptions = {},
 ): Promise<HydrateSecretsMetadata> {
   if (!infisicalBootstrapConfigured()) {
+    // The container launch (docker-compose.yml) sets INFISICAL_REQUIRED: with
+    // it, an absent bootstrap is a misconfigured launch, never a quiet fall
+    // back to whatever the process environment happens to hold.
+    if (isRequiredFlag(process.env.INFISICAL_REQUIRED)) {
+      throw new InfisicalBootError(
+        "bootstrap_incomplete",
+        "INFISICAL_REQUIRED is set but the bootstrap is absent; missing " +
+          "INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET, INFISICAL_PROJECT_ID",
+      );
+    }
     const result = await loadSecrets(options);
     return { bootstrap_present: false, source_mode: "process_env_only", result };
   }
