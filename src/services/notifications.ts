@@ -15,6 +15,7 @@ import axios from "axios";
 import nodemailer, { type Transporter } from "nodemailer";
 import { getConfig } from "../core/config.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 
 const logger = createModuleLogger("notifications");
 
@@ -122,6 +123,8 @@ export class NotificationService {
       .join("\n");
 
     try {
+      // Telegram accepts the bot token only in the path. It stays in the request
+      // and is scrubbed from anything logged (safeErrorMessage, logger redaction).
       await axios.post(
         `https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}/sendMessage`,
         {
@@ -133,10 +136,7 @@ export class NotificationService {
       );
       logger.debug("Telegram alert sent");
     } catch (error: unknown) {
-      logger.error(
-        { error: error instanceof Error ? error.message : String(error) },
-        "Failed to send Telegram alert",
-      );
+      logger.error({ error: safeErrorMessage(error) }, "Failed to send Telegram alert");
     }
   }
 

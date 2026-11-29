@@ -984,6 +984,15 @@
       "source_of_generation": null
     },
     {
+      "path": "packages/bot-interop/src/seo-blueprint-request.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "packages/bot-interop/src/website-intelligence.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
@@ -1030,6 +1039,15 @@
     },
     {
       "path": "packages/bot-interop/tests/posthog-events.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/tests/seo-blueprint-request.test.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
       "classification": "runtime",
@@ -2793,6 +2811,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/rendered-site-rules-prompt.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/run-evidence-store.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3019,6 +3046,15 @@
     },
     {
       "path": "src/core/posthog-auth.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/core/redact.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3918,6 +3954,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/seo-blueprint-first-party-gaps.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/seo-blueprint-output-contract.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3982,6 +4027,15 @@
     },
     {
       "path": "tests/build-intelligence/structured-content-presentation-limits.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/structured-content-rendered-rules-prompt.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4080,6 +4134,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/core/redact.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/core/scheduler.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4099,6 +4162,15 @@
     },
     {
       "path": "tests/core/secrets.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/secure-endpoints.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4494,7 +4566,25 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/services/notifications-redaction.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/services/plan-executor.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/services/secret-ref.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4746,5 +4836,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "53665f8e45185835e1a4d158e40e14df255461b0742da94c5d3f3b600780ae8a"
+  "inventory_digest": "450bc8618bf3fba04e055dfaf6096220b6a04cc824aee735baf188bce3700c3c"
 }

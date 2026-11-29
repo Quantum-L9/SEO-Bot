@@ -35,3 +35,9 @@ validation/runs/
 # and changes what a contributor's install resolves.
 pnpm-lock.yaml
 .env.filtered
+
+# Local environment files hold secrets (or the Infisical bootstrap) and are
+# never committed. The documented template is the one exception.
+.env
+.env.*
+!.env.example
