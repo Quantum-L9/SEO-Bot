@@ -255,8 +255,9 @@ describe("deploy.sh — the secrets file never enters git", () => {
   }
 
   it("creates .env owner-only and checks it before setup, start and update", () => {
+    // Owner-only, and only the bootstrap lines of the template.
     expect(deployScript).toContain(
-      '(umask 077 && cp "$PROJECT_DIR/.env.example" "$PROJECT_DIR/.env")',
+      `(umask 077 && grep -E '^#?[[:space:]]*INFISICAL_' "$PROJECT_DIR/.env.example" > "$PROJECT_DIR/.env")`,
     );
     for (const command of ["cmd_start", "cmd_update"]) {
       const body = deployScript.slice(deployScript.indexOf(`${command}() {`));
@@ -277,6 +278,42 @@ describe("deploy.sh — the secrets file never enters git", () => {
     const result = runGuard((dir) => writeFileSync(join(dir, ".env"), "X=1\n"));
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(".env is not git-ignored");
+  });
+
+  it("refuses a bootstrap .env that would shadow the vault, naming the keys", () => {
+    const result = runGuard((dir) => {
+      writeFileSync(join(dir, ".gitignore"), ".env\n");
+      writeFileSync(
+        join(dir, ".env"),
+        "INFISICAL_CLIENT_ID=id\nINFISICAL_ENV=prod\nPAGESPEED_API_KEY=placeholder\nBOT_PORT=3100\nEMPTY=\n",
+      );
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("would shadow the vault: PAGESPEED_API_KEY BOT_PORT");
+    expect(result.stderr).not.toContain("placeholder");
+  });
+
+  it("keeps a full .env for a vault-less run", () => {
+    const result = runGuard((dir) => {
+      writeFileSync(join(dir, ".gitignore"), ".env\n");
+      writeFileSync(join(dir, ".env"), "INFISICAL_CLIENT_ID=\nPAGESPEED_API_KEY=k\n");
+    });
+    expect(result.status).toBe(0);
+  });
+
+  it("writes a template the guard accepts once the bootstrap is filled in", () => {
+    const template = readFileSync(join(ROOT, ".env.example"), "utf8")
+      .split("\n")
+      .filter((line) => /^#?\s*INFISICAL_/.test(line));
+    expect(template.length).toBeGreaterThan(2);
+    const filled = template.map((line) =>
+      line.replace(/^(INFISICAL_(?:CLIENT_ID|CLIENT_SECRET|PROJECT_ID))=$/, "$1=x"),
+    );
+    const result = runGuard((dir) => {
+      writeFileSync(join(dir, ".gitignore"), ".env\n");
+      writeFileSync(join(dir, ".env"), `${filled.join("\n")}\n`);
+    });
+    expect(result.status).toBe(0);
   });
 
   it("refuses a .env that git tracks", () => {

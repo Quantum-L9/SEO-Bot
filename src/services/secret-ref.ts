@@ -49,6 +49,10 @@ const CORE_SECRET_NAMES: ReadonlySet<string> = new Set([
   "HUNTER_API_KEY",
   "BRIGHTLOCAL_API_KEY",
   "TELEGRAM_BOT_TOKEN",
+  // The sibling containers' credentials (docker-compose.yml interpolation).
+  "POSTGRES_PASSWORD",
+  "CLICKHOUSE_PASSWORD",
+  "POSTHOG_SECRET_KEY",
 ]);
 
 export interface SecretResolution {
