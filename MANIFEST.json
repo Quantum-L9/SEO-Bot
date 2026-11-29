@@ -2793,6 +2793,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/rendered-site-rules-prompt.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/run-evidence-store.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3936,6 +3945,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/structured-content-rendered-rules-prompt.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/structured-content-repair-regression.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4701,5 +4719,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "bf32287c94ca2f0470ea35b1329f5aab3a1049082b46a12bd3b45b8318e7e6bd"
+  "inventory_digest": "831b053aa204cfe993995b604b43bb5d15496231f797ebdde3650e24a54b16db"
 }
