@@ -111,7 +111,11 @@ beforeEach(async () => {
   app = Fastify();
   await registerClientRoutes(app, {
     fetchImpl: githubFetch(),
-    env: { SEO_BOT_API_KEY: KEY, CLIENT_GITHUB_TOKEN: "token" } as NodeJS.ProcessEnv,
+    env: {
+      SEO_BOT_API_KEY: KEY,
+      SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+      CLIENT_GITHUB_TOKEN: "token",
+    } as NodeJS.ProcessEnv,
     enqueueJob: async () => {},
   });
   await app.ready();

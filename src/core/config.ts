@@ -23,6 +23,7 @@ import {
   ConfigBeforeHydrationError,
   infisicalBootstrapConfigured,
   isSecretsPlaneReady,
+  isSecureEndpoint,
 } from "./secrets-plane.js";
 
 export { ConfigBeforeHydrationError };
@@ -38,6 +39,18 @@ const blankToUndefined = (value: unknown) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
 
 const envSchema = z.object({
+  // Self-hosted Infisical endpoint. Read by the secrets loader before this
+  // schema is parsed, so boot.ts enforces https there too; declared here so a
+  // plain-http value is also reported with the rest of the configuration.
+  INFISICAL_SITE_URL: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .url()
+      .refine((value) => isSecureEndpoint(value), "must be an https URL")
+      .optional(),
+  ),
+
   // Database
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url(),
@@ -71,12 +84,26 @@ const envSchema = z.object({
   // before dispatch; model and base URL are validated here when present.
   DEEPSEEK_API_KEY: z.preprocess(blankToUndefined, z.string().min(1).optional()),
   DEEPSEEK_MODEL: z.string().min(1).default("deepseek-v4-pro"),
-  DEEPSEEK_BASE_URL: z.string().url().default("https://api.deepseek.com"),
+  DEEPSEEK_BASE_URL: z
+    .string()
+    .url()
+    .refine((value) => isSecureEndpoint(value), "must be an https URL (it carries the API key)")
+    .default("https://api.deepseek.com"),
 
   // Governed cross-agent memory (l9-graphiti-memory HTTP MCP). Default required.
   // Blank L9_MEMORY_TOKEN aliases GRAPHITI_MCP_TOKEN via applyMemoryAliases().
   L9_MEMORY_MODE: z.enum(["disabled", "optional", "required"]).default("required"),
-  L9_MEMORY_URL: z.preprocess(blankToUndefined, z.string().url().optional()),
+  L9_MEMORY_URL: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .url()
+      .refine(
+        (value) => isSecureEndpoint(value, true),
+        "must be https unless it is a loopback address (it carries the memory token)",
+      )
+      .optional(),
+  ),
   L9_MEMORY_TOKEN: z.preprocess(blankToUndefined, z.string().min(1).optional()),
   L9_MEMORY_TOKEN_BUDGET: z.coerce.number().int().min(128).max(64000).default(1200),
   L9_MEMORY_MAX_RECORDS: z.coerce.number().int().min(1).max(200).default(40),
@@ -228,6 +255,11 @@ const envSchema = z.object({
   WEBSITE_BOT_REPO: z.string().optional(),
   SITE_SOURCE_BRANCH: z.string().default("main"),
   SITE_DEPLOY_DRY_RUN: z.string().optional(),
+  // Comma-separated per-client site-credential variable names that an env://
+  // reference in a handoff may resolve, beyond the built-in GITHUB_TOKEN and
+  // VERCEL_DEPLOY_HOOK (src/services/secret-ref.ts). This bot's own secrets are
+  // never resolvable, whatever is listed here.
+  SITE_CREDENTIAL_ENV_NAMES: z.string().optional(),
 });
 
 /**

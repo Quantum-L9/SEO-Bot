@@ -1,0 +1,47 @@
+/* L9_META
+ * layer: test
+ * role: service_unit_test
+ * status: active
+ */
+
+import { describe, expect, it, vi } from "vitest";
+
+const logged = vi.hoisted(() => [] as Array<{ obj: unknown; msg?: string }>);
+const post = vi.hoisted(() => vi.fn());
+
+vi.mock("../../src/core/logger.js", () => {
+  const record = (obj: unknown, msg?: string) => logged.push({ obj, msg });
+  return {
+    createModuleLogger: () => ({ info: record, warn: record, error: record, debug: record }),
+  };
+});
+vi.mock("../../src/core/config.js", () => ({
+  getConfig: () => ({ TELEGRAM_BOT_TOKEN: "123456:AA-secret_token", TELEGRAM_CHAT_ID: "42" }),
+}));
+vi.mock("axios", () => ({ default: { post } }));
+
+import { NotificationService } from "../../src/services/notifications.js";
+
+describe("Telegram alerts keep the bot token out of logs", () => {
+  it("logs a failed send without the token the request path carries", async () => {
+    const failure = new Error(
+      "getaddrinfo ENOTFOUND https://api.telegram.org/bot123456:AA-secret_token/sendMessage",
+    );
+    Object.assign(failure, {
+      config: { url: "https://api.telegram.org/bot123456:AA-secret_token/sendMessage" },
+    });
+    post.mockRejectedValueOnce(failure);
+
+    await new NotificationService().sendAlert({
+      title: "t",
+      message: "m",
+      severity: "warning",
+    } as never);
+
+    // The provider still receives the token where it requires it.
+    expect(post.mock.calls[0][0]).toContain("/bot123456:AA-secret_token/");
+    const failed = logged.find((entry) => entry.msg === "Failed to send Telegram alert");
+    expect(failed).toBeDefined();
+    expect(JSON.stringify(failed)).not.toContain("AA-secret_token");
+  });
+});

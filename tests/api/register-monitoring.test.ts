@@ -115,7 +115,11 @@ async function build(fetchImpl: typeof fetch, enqueueJob: EnqueueMonitoringJob) 
   app = Fastify();
   await registerClientRoutes(app, {
     fetchImpl,
-    env: { SEO_BOT_API_KEY: KEY, CLIENT_GITHUB_TOKEN: "token" } as NodeJS.ProcessEnv,
+    env: {
+      SEO_BOT_API_KEY: KEY,
+      SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+      CLIENT_GITHUB_TOKEN: "token",
+    } as NodeJS.ProcessEnv,
     enqueueJob,
     now: () => new Date("2026-11-16T12:05:00.000Z"),
   });
