@@ -22,9 +22,21 @@ The project is structured as a simple monorepo:
 ```bash
 git clone <your-repo>
 cd l9-seo-bot
-cp .env.example .env
-nano .env # Add your API keys (OpenRouter, Perplexity, DataForSEO)
+./scripts/deploy.sh setup   # first run writes .env with only the INFISICAL_* lines
+nano .env                   # fill in the Infisical machine identity
 ```
+
+Production boots from Infisical: `.env` holds only `INFISICAL_CLIENT_ID`,
+`INFISICAL_CLIENT_SECRET` and `INFISICAL_PROJECT_ID` (plus `INFISICAL_ENV`), and every other
+secret lives in the SEO-Bot Infisical project. Keep it that way: `docker-compose.yml` passes
+every line of `.env` into the container, and the vault never overrides a value already set,
+so any other line would shadow the vault. `deploy.sh` refuses such a `.env` and names the
+keys. With the bootstrap set the bot fails closed: it stops with `InfisicalBootError` if the
+vault cannot be read. For a vault-less run, leave `INFISICAL_*` blank and set every required
+key instead. The
+keys required at boot, and the ones that are optional (`OPENROUTER_API_KEY`,
+`PERPLEXITY_API_KEY`, `DEEPSEEK_API_KEY`), are listed in `RUNBOOK.md` under "Infisical".
+`.env` is git-ignored; never commit it.
 
 ### 2. Automated Deployment
 
