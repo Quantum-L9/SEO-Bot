@@ -90,13 +90,12 @@ export async function hydrateSecretsIfConfigured(
   }
 
   // Read by name: these are read before configuration exists (static-gates
-  // RUNTIME_ONLY), and the literal reads are what that gate checks for.
-  const bootstrap: Record<(typeof INFISICAL_BOOTSTRAP_KEYS)[number], string | undefined> = {
-    INFISICAL_CLIENT_ID: process.env.INFISICAL_CLIENT_ID,
-    INFISICAL_CLIENT_SECRET: process.env.INFISICAL_CLIENT_SECRET,
-    INFISICAL_PROJECT_ID: process.env.INFISICAL_PROJECT_ID,
-  };
-  const missing = INFISICAL_BOOTSTRAP_KEYS.filter((key) => !isSet(bootstrap[key]));
+  // RUNTIME_ONLY). The message lists names only, built from literals, so no
+  // environment value can reach it.
+  const missing: string[] = [];
+  if (!isSet(process.env.INFISICAL_CLIENT_ID)) missing.push("INFISICAL_CLIENT_ID");
+  if (!isSet(process.env.INFISICAL_CLIENT_SECRET)) missing.push("INFISICAL_CLIENT_SECRET");
+  if (!isSet(process.env.INFISICAL_PROJECT_ID)) missing.push("INFISICAL_PROJECT_ID");
   if (missing.length > 0) {
     throw new InfisicalBootError(
       "bootstrap_incomplete",

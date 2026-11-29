@@ -28,6 +28,12 @@ import {
 
 export { ConfigBeforeHydrationError };
 
+// Applied once at module load, where `dotenv.config()` used to run, under the
+// vault-first rule: with the Infisical bootstrap present only INFISICAL_* keys
+// come from `.env` (src/core/secrets-plane.ts). Not done inside loadConfig(),
+// which request handlers reach through getConfig().
+applyLocalEnvFile();
+
 /** `KEY=` in .env is unset, not a zero-length secret. */
 const blankToUndefined = (value: unknown) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
@@ -299,7 +305,6 @@ let _config: EnvConfig | null = null;
 
 export function loadConfig(): EnvConfig {
   if (_config) return _config;
-  applyLocalEnvFile();
   // Fail closed: with Infisical configured, validating now would read (and
   // cache) an environment that does not yet hold the vault's values.
   if (infisicalBootstrapConfigured() && !isSecretsPlaneReady()) {
