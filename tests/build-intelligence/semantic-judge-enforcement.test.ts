@@ -40,6 +40,7 @@ import {
   createStructuredContentPackageWithEvidence,
   type StructuredContentDeps,
 } from "../../src/build-intelligence/structured-content.js";
+import { fileStructuredContentResumeStore } from "../../src/build-intelligence/structured-content-resume.js";
 import { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 import { fakeDeepSeekLlm } from "./fixtures/fake-deepseek.js";
 import { THIN_FACTS_CONTRACT, THIN_FACTS_REPLIES } from "./fixtures/thin-facts-plumbing.js";
@@ -397,6 +398,64 @@ describe("an unusable judge reply is inconclusive, not a failure", () => {
       expect(audit?.operations.CONTENT_VALIDATION).toHaveLength(2);
     });
   }
+});
+
+describe("review fixes: rubric vocabulary and judge policy in resume", () => {
+  it("a criterion outside the rubric (a misspelled unsupported_claim) never blocks", async () => {
+    const { evidence } = await run(
+      [FIRST_ROUTE],
+      () => evidencedObjection({ criterion: "unsupported_claims", severity: "critical" }),
+      { judgeEnforcement: "blocking" },
+    );
+    expect(evidence.repair_attempts).toBe(0);
+    expect(evidence.judge_reports?.[0]?.findings[0]?.reason).toContain("is not in the rubric");
+  });
+
+  async function partialPackage(judgeEnforcement: "advisory" | "blocking", resumeDir: string) {
+    // Route 2 never parses, so the package fails after route 1 is accepted
+    // and stored for resume.
+    let generationsForRouteOne = 0;
+    const { llm } = fakeDeepSeekLlm(
+      ({ system, user }) => {
+        if (!system.startsWith(GENERATION_SYSTEM)) return evidencedObjection();
+        const routeId = (
+          JSON.parse(user.split("\n\n---\n")[0] as string) as {
+            contract_route: { route_id: string };
+          }
+        ).contract_route.route_id;
+        if (routeId !== FIRST_ROUTE.route_id) return { not: "a route" };
+        generationsForRouteOne += 1;
+        const reply = structuredClone(FIRST_REPLY);
+        const paragraph = reply.sections
+          .flatMap((section) => section.blocks)
+          .find((block) => block.kind === "paragraph");
+        if (user.includes("repair_instructions") && paragraph?.kind === "paragraph") {
+          paragraph.text += " Call to arrange a visit.";
+        }
+        return reply;
+      },
+      join(dir, "ledger"),
+    );
+    await createStructuredContentPackageWithEvidence(
+      {
+        client_id: CLIENT,
+        build_id: BUILD,
+        page_content_contract: contractFor(THIN_FACTS_CONTRACT.slice(0, 2)),
+      },
+      { llm, judgeEnforcement, resume: fileStructuredContentResumeStore(resumeDir) },
+    ).catch(() => undefined);
+    return generationsForRouteOne;
+  }
+
+  it("a route accepted under advisory is not resumed under blocking; under the same mode it is", async () => {
+    const resumeDir = join(dir, "resume");
+    expect(await partialPackage("advisory", resumeDir)).toBe(1);
+    // Same policy: route 1 is resumed, no generation for it.
+    expect(await partialPackage("advisory", resumeDir)).toBe(0);
+    // Blocking: the advisory acceptance is not reused; route 1 is generated
+    // again and its evidenced objection now drives the one repair.
+    expect(await partialPackage("blocking", resumeDir)).toBe(2);
+  });
 });
 
 describe("judge inputs: the clamped contract requirements, not the raw search context", () => {

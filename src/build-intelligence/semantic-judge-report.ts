@@ -65,6 +65,18 @@ export const SEMANTIC_JUDGE_CRITERIA = [
 /** Severities that can block a route in blocking mode. */
 const BLOCKING_SEVERITIES = new Set(["critical", "major"]);
 
+/**
+ * Criteria a supported finding may block on in blocking mode: the rubric's,
+ * less `unsupported_claim` (claim grounding is deterministic authority) and
+ * `other`. A criterion outside the rubric, including a misspelling of
+ * `unsupported_claim`, is reported but never blocks.
+ */
+const BLOCKING_CRITERIA: ReadonlySet<string> = new Set(
+  SEMANTIC_JUDGE_CRITERIA.filter(
+    (criterion) => criterion !== "unsupported_claim" && criterion !== "other",
+  ),
+);
+
 /** What happened when the judge was (or was not) asked about one draft. */
 export type SemanticJudgeOutcome =
   | { status: "not_run"; reason: string }
@@ -175,6 +187,9 @@ export function verifyJudgeFindings(
     const observed = entry.observed.trim();
     const unsupported = location === null || observed === "";
     const criterion = requirementId ? `${entry.criterion} (${requirementId})` : entry.criterion;
+    if (!(SEMANTIC_JUDGE_CRITERIA as readonly string[]).includes(entry.criterion)) {
+      notes.push(`criterion "${entry.criterion}" is not in the rubric`);
+    }
     const reason =
       notes.length > 0 ? `${entry.reason} [not verified: ${notes.join("; ")}]` : entry.reason;
     const finding: JudgeFinding = {
@@ -194,7 +209,7 @@ export function verifyJudgeFindings(
       blocks_in_blocking_mode:
         !unsupported &&
         BLOCKING_SEVERITIES.has(entry.severity) &&
-        entry.criterion !== "unsupported_claim",
+        BLOCKING_CRITERIA.has(entry.criterion),
     });
   });
   // The original verdict's two string lists carry no location and no

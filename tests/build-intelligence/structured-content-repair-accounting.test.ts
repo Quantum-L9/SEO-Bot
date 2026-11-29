@@ -234,4 +234,25 @@ describe("the authored repair carries the previous draft and names the sections 
     expect(repair.repair_instructions?.sections_to_change).toEqual(["services"]);
     expect(repair.repair_instructions?.keep_verbatim).toContain("NOT in sections_to_change");
   });
+
+  it("freezes nothing when a failure cannot be located to a section (an unsupported claim is route-wide)", async () => {
+    // A located near-duplicate in "services" plus an unverified credential
+    // claim in "hero": the claim names no section, so no section may be held
+    // verbatim, or the repair could not remove it.
+    const mixed = homeWith((route) => {
+      const items = servicesList(route);
+      items.push(`${items[1]} at any hour`);
+      route.sections[0]?.blocks.push({
+        kind: "paragraph",
+        text: "Every repair is guaranteed and our plumbers are certified.",
+      });
+    });
+    const { evidence, generationPrompts } = await produce([mixed, HOME_REPLY]);
+    expect(evidence.repair_attempts).toBe(1);
+    const repair = JSON.parse(generationPrompts[1]?.split("\n\n---\n")[0] ?? "{}") as {
+      repair_instructions?: { sections_to_change?: string[]; keep_verbatim?: string };
+    };
+    expect(repair.repair_instructions?.sections_to_change).toBeUndefined();
+    expect(repair.repair_instructions?.keep_verbatim).toContain("change only what the failures");
+  });
 });
