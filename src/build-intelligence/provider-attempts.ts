@@ -48,11 +48,14 @@ export const providerAttemptReceiptSchema = z
     purpose: z.string().min(1),
     batch: z.string().min(1).nullable(),
     attempt: z.enum(["initial", "repair"]),
+    transport_retry: z.number().int().min(0),
     provider: z.string().min(1),
     model: z.string().min(1),
     policy: z.string().min(1),
+    temperature: z.number().min(0).max(2).nullable(),
     max_tokens: z.number().int().min(1),
     dispatched: z.boolean(),
+    duration_ms: z.number().int().min(0).nullable(),
     finish_reason: z.string().nullable(),
     prompt_tokens: tokenCount,
     completion_tokens: tokenCount,
@@ -64,7 +67,9 @@ export const providerAttemptReceiptSchema = z
       "SCHEMA_INVALID",
       "OUTPUT_TRUNCATED",
       "TRANSPORT_ERROR",
+      "BLANK_REPLY",
       "SPEND_CAP_REFUSED",
+      "SPEND_LEDGER_ERROR",
       "PROVIDER_NOT_CONFIGURED",
     ]),
   })
@@ -108,7 +113,14 @@ export function unpricedCountOf(attempts: readonly Pick<Receipt, "cost_usd">[]):
 }
 
 /** Outcomes that can only follow a reply the provider actually returned. */
-const REPLY_OUTCOMES = new Set(["OK", "SCHEMA_INVALID", "OUTPUT_TRUNCATED"]);
+const REPLY_OUTCOMES = new Set(["OK", "SCHEMA_INVALID", "OUTPUT_TRUNCATED", "BLANK_REPLY"]);
+
+/** Outcomes that mean the request was refused before dispatch. */
+const REFUSAL_OUTCOMES = new Set([
+  "SPEND_CAP_REFUSED",
+  "SPEND_LEDGER_ERROR",
+  "PROVIDER_NOT_CONFIGURED",
+]);
 
 function receiptViolations(receipt: Receipt): string[] {
   const violations: string[] = [];
@@ -120,11 +132,16 @@ function receiptViolations(receipt: Receipt): string[] {
     if (REPLY_OUTCOMES.has(receipt.outcome)) {
       violations.push(`${label} was never dispatched but records outcome ${receipt.outcome}`);
     }
-  } else if (
-    receipt.outcome === "SPEND_CAP_REFUSED" ||
-    receipt.outcome === "PROVIDER_NOT_CONFIGURED"
-  ) {
-    violations.push(`${label} was dispatched but records refusal outcome ${receipt.outcome}`);
+    if (receipt.duration_ms !== null) {
+      violations.push(`${label} was never dispatched but records a duration`);
+    }
+  } else {
+    if (REFUSAL_OUTCOMES.has(receipt.outcome)) {
+      violations.push(`${label} was dispatched but records refusal outcome ${receipt.outcome}`);
+    }
+    if (receipt.duration_ms === null) {
+      violations.push(`${label} was dispatched but records no duration`);
+    }
   }
   if (
     receipt.reasoning_tokens !== null &&
