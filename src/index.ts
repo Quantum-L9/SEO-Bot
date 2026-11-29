@@ -80,16 +80,27 @@ export async function main(): Promise<void> {
   );
 }
 
+/** Name, code and (for InfisicalBootError) failure class: all literals. */
+export function describeStartupError(error: unknown): string {
+  if (!(error instanceof Error)) return "non-error thrown";
+  const code = (error as { code?: unknown }).code;
+  const failure = (error as { failure?: unknown }).failure;
+  const parts = [error.name];
+  if (typeof code === "string" && /^[A-Z0-9_]+$/.test(code)) parts.push(code);
+  if (typeof failure === "string" && /^[a-z_]+$/.test(failure)) parts.push(failure);
+  return parts.join(" ");
+}
+
 // Run only as the process entry point, so tests can import main().
 const entry = process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "";
 if (entry === import.meta.url) {
   try {
     await main();
   } catch (error) {
-    // Name and message only: never the error object, whose properties may hold
-    // request configuration or environment-derived values.
-    const reason = error instanceof Error ? `${error.name}: ${error.message}` : "unknown error";
-    console.error(`Fatal startup error: ${reason}`);
+    // Classification only: never the error object or its message, which for a
+    // connection or validation failure can carry environment-derived values.
+    // Typed boot errors are identified by name, code and failure class.
+    console.error(`Fatal startup error: ${describeStartupError(error)}`);
     process.exit(1);
   }
 }

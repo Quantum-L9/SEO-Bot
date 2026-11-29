@@ -189,6 +189,18 @@ describe("server boot with only the Infisical bootstrap", () => {
     expect(listen).not.toHaveBeenCalled();
   });
 
+  it("reports a fatal startup error by classification, never by message", async () => {
+    const { describeStartupError } = await import("../../src/index.js");
+    const { InfisicalBootError } = await import("../../src/core/secrets.js");
+    expect(describeStartupError(new InfisicalBootError("load_failed", "detail"))).toBe(
+      "InfisicalBootError INFISICAL_BOOT_FAILED load_failed",
+    );
+    const leaky = Object.assign(new Error("connect postgres://bot:pw@db failed"), {
+      code: "ECONNREFUSED",
+    });
+    expect(describeStartupError(leaky)).toBe("Error ECONNREFUSED");
+  });
+
   it("refuses to read configuration before hydration while the bootstrap is set", async () => {
     const { loadConfig, ConfigBeforeHydrationError } = await import("../../src/core/config.js");
     expect(() => loadConfig()).toThrow(ConfigBeforeHydrationError);
