@@ -12,30 +12,49 @@
  * match exactly, no unexpected routes/sections, required metadata present,
  * required internal-link targets represented.
  *
- * SEMANTIC (CONTENT_VALIDATION, requiresSearch=false): required topic satisfied,
- * entity handled, question answered, proof requirement respected, unsupported-
- * and forbidden-claim detection, search-intent alignment.
+ * SEMANTIC (CONTENT_VALIDATION, requiresSearch=false): an LLM judge reviews
+ * topic, entity, question, proof, claim and search-intent coverage against the
+ * clamped contract requirements and returns a critique (ADR-0018). Under the
+ * default `advisory` enforcement it blocks nothing; under `blocking` only its
+ * located, evidenced critical/major findings block.
  *
  * Every route yields an explicit verdict; the producer aggregates them into the
  * sealed `validation` block and scopes any repair to the failing route(s).
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type {
-  PageContentContractRoute,
-  SEOContentBlueprintRoute,
-  StructuredContentRoute,
-} from "@quantum-l9/bot-interop";
+import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-l9/bot-interop";
+import { ZodError } from "zod";
 import { checkRouteGrounding } from "./claim-grounding.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
-import { contentValidationVerdictSchema } from "./schema-guards.js";
+import { type JudgeEnforcement, judgeEnforcement } from "./judge-enforcement.js";
+import {
+  contentValidationVerdictSchema,
+  type ParsedContentValidationVerdict,
+} from "./schema-guards.js";
+import {
+  renderBlockingJudgeFinding,
+  SEMANTIC_JUDGE_CRITERIA,
+  type SemanticJudgeOutcome,
+  type VerifiedJudgeFinding,
+  verifyJudgeFindings,
+} from "./semantic-judge-report.js";
 
+/**
+ * The verdict the gates enforce for one route. `failed_requirements` and
+ * `unsupported_claims` are deterministic findings only. The semantic judge's
+ * critique travels in its judge report; in blocking mode its supported
+ * critical/major findings are also listed in `judge_failed_requirements`
+ * (ADR-0018). A record written before ADR-0018 omits the field: no judge
+ * finding blocked it.
+ */
 export interface RouteValidationVerdict {
   route_id: string;
   contract_passed: boolean;
   seo_blueprint_passed: boolean;
   unsupported_claims: string[];
   failed_requirements: string[];
+  judge_failed_requirements?: string[];
 }
 
 /**
@@ -110,10 +129,72 @@ function structuralFailures(
 }
 
 /**
+ * The judge's view of one route's requirements: the clamped section
+ * requirements of the PageContentContract (WBV2-012: Website-Bot's compiler
+ * already removed what the facts cannot satisfy) and the route's search
+ * intent. The raw `search_context.topics` and `entities` are deliberately NOT
+ * sent: they re-import demands the contract filtered out, and the judge then
+ * failed routes on exactly those (ADR-0018). The raw SEO blueprint route is
+ * withheld for the same reason.
+ */
+export function judgeRequirementView(
+  contractRoute: PageContentContractRoute,
+): Record<string, unknown> {
+  return {
+    route_id: contractRoute.route_id,
+    path: contractRoute.path,
+    purpose: contractRoute.purpose,
+    search_intent: {
+      primary_intent: contractRoute.search_context.primary_intent,
+      secondary_intents: contractRoute.search_context.secondary_intents,
+      primary_query: contractRoute.search_context.primary_query,
+    },
+    forbidden_claims: contractRoute.forbidden_claims,
+    // acceptance_tests are site-level acceptance criteria (post-build
+    // validation), not prose coverage demands — a prose validator can never
+    // meaningfully judge 'dark canvas maintained across sections', and judging
+    // them failed live runs (quantumaipartners_com).
+    allowed_facts: contractRoute.business_facts,
+    sections: contractRoute.sections.map((section) => ({
+      section_id: section.section_id,
+      objective: section.objective,
+      content_requirements: section.content_requirements,
+      allowed_fact_ids: section.allowed_fact_ids,
+      proof_requirements: section.proof_requirements,
+    })),
+  };
+}
+
+const JUDGE_SYSTEM_PROMPT =
+  "You are a strict SEO content QA reviewer. Judge ONLY whether the generated content " +
+  "satisfies the contract route's section requirements: required topics covered, entities " +
+  "handled, questions answered, proof requirements respected, search intent aligned, and no " +
+  "unsupported or forbidden claims. A claim is unsupported if it is not backed by an allowed " +
+  "fact. A proof requirement is satisfied by honest methodological or commitment content when " +
+  "no allowed fact supports factual proof — never require fabricated metrics, clients or " +
+  "credentials. Do not rewrite content. Judge only the requirements given; do not invent new ones.\n\n" +
+  "Report a critique, not a bare verdict. For EVERY problem add one entry to findings with: " +
+  `criterion (one of ${SEMANTIC_JUDGE_CRITERIA.join(", ")}); ` +
+  "section_id (a section_id from the contract route, or null for metadata, faqs or links); " +
+  "quoted_span (the exact words from generated_route that show the problem, copied verbatim, " +
+  "or null when the problem is something missing); requirement_id (the contract " +
+  "requirement_id that is not met, or null); observed (what you saw); reason (why it fails " +
+  "the requirement); severity (critical, major, minor or info); confidence (0 to 1); and " +
+  "suggested_direction (content when the prose should change, spec when the contract asks " +
+  "for something the facts cannot support, gate when this check itself is wrong, template " +
+  "otherwise). A finding with neither a verbatim quoted_span nor a contract requirement_id, " +
+  "or with no observed evidence, is recorded as an unsupported opinion and does not count. " +
+  "List what you checked and found acceptable in passes ({criterion, detail, section_id}), " +
+  "and anything you could not assess in not_assessed ({what, reason}).\n\n" +
+  "Respond with ONLY a JSON object: " +
+  '{"seo_blueprint_passed":bool,"contract_passed":bool,"findings":[...],"passes":[...],' +
+  '"not_assessed":[...]} — no prose, no markdown fences.';
+
+/**
  * Semantic validation for a single route (CONTENT_VALIDATION op, no search).
- * The model receives only the generated route + the contract requirements +
- * the allowed facts (+ the blueprint route when available) — never raw
- * competitor pages. It returns a per-route verdict.
+ * The model receives only the generated route + the clamped contract
+ * requirements + the allowed facts — never raw competitor pages. It returns a
+ * per-route critique (ADR-0018).
  */
 export async function validateRouteSemantics(
   route: StructuredContentRoute,
@@ -123,102 +204,161 @@ export async function validateRouteSemantics(
     buildId: string;
     llm?: BuildIntelligenceLlm;
   },
-): Promise<import("./schema-guards.js").ContentValidationVerdict> {
+): Promise<ParsedContentValidationVerdict> {
   const llm = args.llm ?? getDeepSeekBuildIntelligenceLlm();
-  // The PageContentContract is the coverage authority (WBV2-012: the
-  // deterministic compiler already clamped ungroundable proof topics).
-  // The raw SEO blueprint route is deliberately NOT included in the judge
-  // input: it re-imports demands the contract filtered out, and a live run
-  // (client quantumaipartners_com) failed routes on exactly those raw
-  // blueprint topics that the contract had honestly removed.
-  const systemPrompt =
-    "You are a strict SEO content QA validator. Judge ONLY whether the generated " +
-    "content satisfies the contract: required topics covered, entities handled, " +
-    "questions answered, proof requirements respected, search intent aligned, and " +
-    "no unsupported or forbidden claims. A claim is unsupported if it is not backed " +
-    "by an allowed fact. A proof requirement is satisfied by honest methodological " +
-    "or commitment content when no allowed fact supports factual proof — never " +
-    "require fabricated metrics, clients, or credentials. Do not rewrite content. " +
-    "Respond with ONLY a JSON object: " +
-    '{"seo_blueprint_passed":bool,"contract_passed":bool,"unsupported_claims":[...],' +
-    '"failed_requirements":[...]} — no prose, no markdown fences.';
-
   const userPrompt = JSON.stringify(
-    {
-      generated_route: route,
-      contract_route: {
-        route_id: contractRoute.route_id,
-        search_context: contractRoute.search_context,
-        forbidden_claims: contractRoute.forbidden_claims,
-        // acceptance_tests are site-level acceptance criteria (post-build
-        // validation), not prose coverage demands — a prose validator can
-        // never meaningfully judge 'case studies build credibility' or
-        // 'dark canvas maintained across sections', and judging them failed
-        // live runs on exactly such tests (quantumaipartners_com).
-        allowed_facts: contractRoute.business_facts,
-        sections: contractRoute.sections.map((section) => ({
-          section_id: section.section_id,
-          objective: section.objective,
-          content_requirements: section.content_requirements,
-          allowed_fact_ids: section.allowed_fact_ids,
-          proof_requirements: section.proof_requirements,
-        })),
-      },
-    },
+    { generated_route: route, contract_route: judgeRequirementView(contractRoute) },
     null,
     2,
   );
-
   return llm.executePolicyJson("CONTENT_VALIDATION", {
     clientId: args.clientId,
     buildId: args.buildId,
     module: "build-intelligence",
     purpose: `content-validation:${contractRoute.route_id}:${args.buildId}`,
-    systemPrompt,
+    systemPrompt: JUDGE_SYSTEM_PROMPT,
     userPrompt,
     validate: (value) => contentValidationVerdictSchema.parse(value),
   });
 }
 
 /**
- * Full per-route verdict: deterministic failures fold into the semantic verdict.
- * Deterministic failures force `contract_passed=false` and are appended to
- * `failed_requirements`, and — to conserve tokens — a route that fails
- * deterministically is not sent to the semantic pass (it will be repaired and
- * re-validated regardless).
+ * Provider, budget and configuration faults: not evidence about the judge's
+ * reply, so they surface as themselves in both modes (detected by name so this
+ * module imports nothing from the router). A reply that came back but could
+ * not be parsed or validated is something else: an unusable verdict.
  */
+const JUDGE_TERMINAL_FAILURE_NAMES = new Set([
+  "ProviderRequestError",
+  "CircuitOpenError",
+  "BudgetExhaustedError",
+  "BudgetReservationError",
+  "DailyBudgetExhaustedError",
+  "UnsupportedCapabilityCombinationError",
+  "TaskValidationError",
+  "UnsafeImageUrlError",
+  "DeepSeekTransportError",
+  "DeepSeekBlankReplyError",
+  "SpendLedgerIoError",
+  "DeepSeekProviderConfigInvalidError",
+  "DeepSeekOutputTruncatedError",
+  "LlmOutputTruncatedError",
+]);
+
+function isUnusableJudgeReply(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (JUDGE_TERMINAL_FAILURE_NAMES.has(error.name)) return false;
+  return error instanceof ZodError || /did not return valid JSON/.test(error.message);
+}
+
+/** A route's validation: the verdict the gates enforce, and what the judge said. */
+export interface RouteValidation {
+  verdict: RouteValidationVerdict;
+  judge: SemanticJudgeOutcome;
+  /** The judge's findings, verified against this route (empty unless it replied). */
+  judge_findings: VerifiedJudgeFinding[];
+}
+
+/**
+ * Full per-route validation. Deterministic checks run first and are the only
+ * checks that block in advisory mode; a route that fails them is not sent to
+ * the judge (it is repaired or rejected regardless, and a verdict on it would
+ * be paid for and unused). `skipJudge` names any other reason not to ask (a
+ * deterministic finding the caller holds, such as a cross-route duplicate).
+ *
+ * The judge is then asked once. Its reply never clears a deterministic
+ * failure. In blocking mode its supported critical/major findings (ADR-0018)
+ * become `judge_failed_requirements`; in advisory mode they block nothing. A
+ * reply that cannot be parsed or validated (after the client's own schema
+ * retry) is recorded as an unusable, inconclusive verdict and blocks nothing.
+ */
+export async function validateRouteWithJudge(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+  args: {
+    clientId: string;
+    buildId: string;
+    llm?: BuildIntelligenceLlm;
+    enforcement: JudgeEnforcement;
+    skipJudge?: string;
+  },
+): Promise<RouteValidation> {
+  const deterministic = deterministicVerdict(route, contractRoute);
+  if (deterministic.failed_requirements.length > 0 || deterministic.unsupported_claims.length > 0) {
+    return {
+      verdict: {
+        route_id: contractRoute.route_id,
+        contract_passed: false,
+        seo_blueprint_passed: false,
+        unsupported_claims: deterministic.unsupported_claims,
+        failed_requirements: deterministic.failed_requirements,
+      },
+      judge: {
+        status: "not_run",
+        reason:
+          "the draft failed deterministic checks; it is repaired or rejected without a verdict",
+      },
+      judge_findings: [],
+    };
+  }
+  const passing: RouteValidationVerdict = {
+    route_id: contractRoute.route_id,
+    contract_passed: true,
+    seo_blueprint_passed: true,
+    unsupported_claims: [],
+    failed_requirements: [],
+  };
+  if (args.skipJudge) {
+    return {
+      verdict: passing,
+      judge: { status: "not_run", reason: args.skipJudge },
+      judge_findings: [],
+    };
+  }
+
+  let reply: ParsedContentValidationVerdict;
+  try {
+    reply = await validateRouteSemantics(route, contractRoute, args);
+  } catch (error) {
+    if (!isUnusableJudgeReply(error)) throw error;
+    return {
+      verdict: passing,
+      judge: { status: "unusable", reason: error instanceof Error ? error.message : String(error) },
+      judge_findings: [],
+    };
+  }
+  const findings = verifyJudgeFindings(reply, route, contractRoute);
+  const blocking =
+    args.enforcement === "blocking"
+      ? findings
+          .filter((entry) => entry.blocks_in_blocking_mode)
+          .map((entry) => renderBlockingJudgeFinding(entry.finding))
+      : [];
+  return {
+    verdict:
+      blocking.length > 0
+        ? { ...passing, seo_blueprint_passed: false, judge_failed_requirements: blocking }
+        : passing,
+    judge: { status: "replied", reply },
+    judge_findings: findings,
+  };
+}
+
+/** The enforced verdict only (callers that do not need the judge's critique). */
 export async function validateRoute(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
   args: {
     clientId: string;
     buildId: string;
-    blueprintRoute?: SEOContentBlueprintRoute;
     llm?: BuildIntelligenceLlm;
+    enforcement?: JudgeEnforcement;
   },
 ): Promise<RouteValidationVerdict> {
-  const deterministic = deterministicVerdict(route, contractRoute);
-  if (deterministic.failed_requirements.length > 0 || deterministic.unsupported_claims.length > 0) {
-    return {
-      route_id: contractRoute.route_id,
-      contract_passed: false,
-      seo_blueprint_passed: false,
-      unsupported_claims: deterministic.unsupported_claims,
-      failed_requirements: deterministic.failed_requirements,
-    };
-  }
-
-  const verdict = await validateRouteSemantics(route, contractRoute, args);
-  // Semantic validation is secondary authority: it may only ADD failures, never
-  // clear a deterministic one (there are none left at this point) and never
-  // turn a failing verdict into a pass. Unsupported-claim GROUNDING is applied
-  // by the caller at the pass/seal gates (groundedVerdict in
-  // structured-content.ts) so the semantic flags still reach the repair loop.
-  return {
-    route_id: contractRoute.route_id,
-    contract_passed: verdict.contract_passed,
-    seo_blueprint_passed: verdict.seo_blueprint_passed,
-    unsupported_claims: verdict.unsupported_claims,
-    failed_requirements: verdict.failed_requirements,
-  };
+  return (
+    await validateRouteWithJudge(route, contractRoute, {
+      ...args,
+      enforcement: args.enforcement ?? judgeEnforcement(),
+    })
+  ).verdict;
 }
