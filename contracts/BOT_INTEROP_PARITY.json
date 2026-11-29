@@ -5,7 +5,7 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "bbff89742f362606d5e956ff021b2c5718a18f04c70a5b34dc90335c8dd36219",
+  "set_digest": "89d41b088ac363fcbda950c30fe264a22a3369ae8572c8e05ed488817745cbf0",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
     "content-rules.ts": "1cc84cc2b3227b25a826091201b28c1d34c28943ca3bdb518c638e44ef96bac6",
@@ -15,7 +15,7 @@
     "judge-report.ts": "293a9496ed03750babfecdfbd8df51091278ed38907831f8d0063041af0ac63b",
     "posthog-events.ts": "de753249339d34a6d90d9da91e2e136f1a8f850b419555d221363ffd088b397d",
     "seo-blueprint-request.ts": "50b043953b820b9f556bc691512bebc14c4e3931a43a874332c8d165a1ab74b8",
-    "website-intelligence.ts": "9d7b0109562e1f906986f6f5022e9c1852c813c58ecd030768f7f2dd53eef8d0"
+    "website-intelligence.ts": "243f312f04d971d2dc9b8eef7d384267e6ea2b57006e6e31b0d2eec362bd92ec"
   },
   "shared_contracts": {
     "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "6e6e1d892fec34979001620f0c8d4d7226e5646ebbf937e5e77b72a301535ef8"
