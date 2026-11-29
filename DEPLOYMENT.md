@@ -22,17 +22,44 @@ The project is structured as a simple monorepo:
 ```bash
 git clone <your-repo>
 cd l9-seo-bot
-cp .env.example .env
-nano .env # Infisical machine identity (INFISICAL_*), or every required key for a vault-less run
+# The machine identity lives OUTSIDE the checkout, readable by its owner only.
+sudo install -d -m 700 -o "$USER" /etc/l9/seo-bot
+install -m 600 /dev/null /etc/l9/seo-bot/bootstrap.env
+nano /etc/l9/seo-bot/bootstrap.env  # INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET, INFISICAL_PROJECT_ID (+ INFISICAL_ENV, INFISICAL_SECRET_PATH, INFISICAL_SITE_URL)
 ```
 
-Production boots from Infisical: set only `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`
-and `INFISICAL_PROJECT_ID` (plus `INFISICAL_ENV`), and keep every other secret in the
-SEO-Bot Infisical project. With the bootstrap set the bot fails closed: it stops with
-`InfisicalBootError` if the vault cannot be read, and no other line of `.env` is used. The
-keys required at boot, and the ones that are optional (`OPENROUTER_API_KEY`,
-`PERPLEXITY_API_KEY`, `DEEPSEEK_API_KEY`), are listed in `RUNBOOK.md` under "Infisical".
-`.env` is git-ignored; never commit it.
+No secrets file lives in the repository, and `docker-compose.yml` reads none. The bot
+container receives only its Infisical bootstrap and hydrates everything else in-process;
+it fails closed (`InfisicalBootError`) if the vault cannot be read. The keys required at
+boot, and the ones that are optional (`OPENROUTER_API_KEY`, `PERPLEXITY_API_KEY`,
+`DEEPSEEK_API_KEY`), are listed in `RUNBOOK.md` under "Infisical".
+
+`scripts/deploy.sh` is the launcher. It needs the
+[Infisical CLI](https://infisical.com/docs/cli/overview) on `PATH`, logs in as the same
+machine identity, and passes `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` and
+`POSTHOG_SECRET_KEY` (which must be in the SEO-Bot Infisical project) to `docker compose` in
+its process environment only. Nothing is written to disk; a missing value stops the launch
+naming it. The bootstrap file may hold only the `INFISICAL_*` names above; an exported
+variable of the same name wins, and `SEO_BOT_BOOTSTRAP_FILE` moves the file.
+
+**Upgrading a host that has a `.env` in the checkout:** `deploy.sh` refuses to run beside
+it. Move its `INFISICAL_*` lines to `/etc/l9/seo-bot/bootstrap.env`, make sure every other
+value is in Infisical (including the three sibling secrets above), then delete `.env`.
+
+### Local development without Infisical
+
+Keep every value in an explicit, git-ignored file (`.env.*` is ignored; `.env.example`
+lists the names) and pass it on the command line:
+
+```bash
+cp .env.example .env.local   # fill in; leave INFISICAL_* blank
+SEO_BOT_LOCAL_ENV_FILE=./.env.local \
+  docker compose -f docker-compose.yml -f docker/compose.local.yml --env-file ./.env.local up
+```
+
+`docker/compose.local.yml` feeds that file to the bot container and turns
+`INFISICAL_REQUIRED` off; `--env-file` serves the sibling containers' passwords. Never use
+the override in production.
 
 ### 2. Automated Deployment
 
