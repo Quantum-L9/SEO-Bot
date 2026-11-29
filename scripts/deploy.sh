@@ -65,6 +65,7 @@ load_bootstrap() {
     resolved="$(realpath "$BOOTSTRAP_FILE")"
     case "$resolved" in
       "$(realpath "$PROJECT_DIR")"/*) error "$BOOTSTRAP_FILE is inside the repository; keep it outside the checkout." ;;
+      *) ;;  # outside the checkout: accepted
     esac
     # Owner bits only: any group or other permission bit refuses the file.
     if ! [[ "$(stat -c %a "$resolved")" =~ ^[0-7]?[0-7]00$ ]]; then
