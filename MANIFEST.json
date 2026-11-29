@@ -543,6 +543,15 @@
       "source_of_generation": null
     },
     {
+      "path": "docker/compose.local.yml",
+      "owner": "runtime-platform",
+      "purpose": "Container build and database initialization assets",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "docker/Dockerfile",
       "owner": "runtime-platform",
       "purpose": "Container build and database initialization assets",
@@ -2784,6 +2793,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/rendered-site-rules-prompt.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/run-evidence-store.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3927,6 +3945,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/structured-content-rendered-rules-prompt.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/structured-content-repair-regression.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4692,5 +4719,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "56df8fcb35687f83b313de7ac46a288510af580b5df9b8be1a9d5c2b80c920c0"
+  "inventory_digest": "831b053aa204cfe993995b604b43bb5d15496231f797ebdde3650e24a54b16db"
 }
