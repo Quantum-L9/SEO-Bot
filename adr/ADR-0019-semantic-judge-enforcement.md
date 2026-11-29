@@ -1,5 +1,5 @@
 <!-- L9_META: layer=architecture, role=semantic_judge_enforcement_adr, status=proposed, version=1.0.0 -->
-# ADR-0018: Semantic-Judge Enforcement and the Evidence-Bound Judge Report
+# ADR-0019: Semantic-Judge Enforcement and the Evidence-Bound Judge Report
 
 ## Status
 Proposed. Accepted when the campaign 8 lane SB-2b pull requests merge.

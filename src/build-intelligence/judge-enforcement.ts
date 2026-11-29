@@ -5,7 +5,7 @@
  */
 
 /**
- * Semantic-judge enforcement (ADR-0018; campaign 8 operator decision D7).
+ * Semantic-judge enforcement (ADR-0019; campaign 8 operator decision D7).
  *
  * The semantic content judge (CONTENT_VALIDATION) is an LLM. While the bots are
  * in development and under test its verdict does not stop a build: in

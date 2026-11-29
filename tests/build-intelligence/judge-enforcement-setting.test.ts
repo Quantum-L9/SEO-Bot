@@ -4,7 +4,7 @@
  * status: active
  */
 
-/** The semantic-judge enforcement setting (ADR-0018; campaign 8 lane SB-2b, D7). */
+/** The semantic-judge enforcement setting (ADR-0019; campaign 8 lane SB-2b, D7). */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -15,7 +15,7 @@ import {
   resetJudgeEnforcementForTests,
 } from "../../src/build-intelligence/judge-enforcement.js";
 
-describe("judge enforcement setting (ADR-0018)", () => {
+describe("judge enforcement setting (ADR-0019)", () => {
   afterEach(() => {
     resetJudgeEnforcementForTests();
     vi.unstubAllEnvs();
