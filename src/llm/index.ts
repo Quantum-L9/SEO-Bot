@@ -137,6 +137,7 @@ export function createLlmPort(
         request.profile,
       ]),
     recordUsage: recordUsageRow,
+    warn: (message, detail) => logger.warn(detail, message),
   });
 }
 
