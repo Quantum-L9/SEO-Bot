@@ -43,6 +43,26 @@ export function infisicalBootstrapConfigured(env: NodeJS.ProcessEnv = process.en
   return INFISICAL_BOOTSTRAP_KEYS.some((key) => isSet(env[key]));
 }
 
+/**
+ * A secret-bearing endpoint must be https. `allowLoopback` admits plain http
+ * only to this host (a sidecar on 127.0.0.1 / localhost / ::1), where the
+ * traffic never leaves the machine.
+ */
+export function isSecureEndpoint(value: string, allowLoopback = false): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:") return true;
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    return (
+      allowLoopback &&
+      url.protocol === "http:" &&
+      (host === "127.0.0.1" || host === "localhost" || host === "::1")
+    );
+  } catch {
+    return false;
+  }
+}
+
 let _localEnvApplied = false;
 let _secretsPlaneReady = false;
 
