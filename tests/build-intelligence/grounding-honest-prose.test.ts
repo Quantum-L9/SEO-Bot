@@ -20,6 +20,8 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   checkRouteGrounding,
+  PLACEHOLDER_MARKER_RULES,
+  placeholderRuleHits,
   verifiedUrlHosts,
 } from "../../src/build-intelligence/claim-grounding.js";
 import { findContentFindings } from "../../src/build-intelligence/content-duplication.js";
@@ -260,5 +262,19 @@ describe("verified URL hosts", () => {
     const started = performance.now();
     verifiedUrlHosts([fact("f", "note", hostile)]);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("placeholder marker rules (swappable for the shared X-1 list)", () => {
+  it("the local list is matched as tokens", () => {
+    expect(PLACEHOLDER_MARKER_RULES.every((rule) => rule.match === "token")).toBe(true);
+  });
+
+  it("a whole-value rule hits a field that is only the marker, not prose containing it", () => {
+    const rule = { marker: "N/A", match: "whole_value" as const };
+    expect(placeholderRuleHits(rule, "N/A", ["Heading", " n/a "])).toBe(true);
+    expect(
+      placeholderRuleHits(rule, "Pricing is n/a for gas work.", ["Pricing is n/a for gas work."]),
+    ).toBe(false);
   });
 });
