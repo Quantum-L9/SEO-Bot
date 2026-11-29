@@ -3999,15 +3999,6 @@
       "source_of_generation": null
     },
     {
-      "path": "tests/core/config-registrations.test.ts",
-      "owner": "quality",
-      "purpose": "Automated behavioral and assurance tests",
-      "classification": "test",
-      "status": "active",
-      "generated": false,
-      "source_of_generation": null
-    },
-    {
       "path": "tests/core/config-reporting.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4719,5 +4710,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "476b756b3c6a737e86474fa7f593ab7ad11f3a5e7d2998ed424bc471fe1c3c40"
+  "inventory_digest": "c11125b18eb77cbe930d8f2c75d7c626add2da47cd34a55ae559bb9a2d1c2014"
 }
