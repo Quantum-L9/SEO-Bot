@@ -23,8 +23,8 @@ import type {
   ProviderAttemptReceipt,
 } from "../services/llm-run-recorder.js";
 import {
-  type DeepSeekProviderConfig,
   DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
+  type DeepSeekProviderConfig,
   loadDeepSeekProviderConfig,
   pricingFor,
 } from "./deepseek-provider-config.js";

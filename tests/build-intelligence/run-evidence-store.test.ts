@@ -123,6 +123,8 @@ describe("run-evidence store — one run across three endpoints", () => {
         attempt: "repair",
       },
       { operation: "CONTENT_VALIDATION", taskId: "val-home" },
+      { operation: "CONTENT_VALIDATION", taskId: "val-services" },
+      { operation: "CONTENT_VALIDATION", taskId: "val-services-repair" },
     ]);
     recordStructuredContentLeg({
       client_id: CLIENT,
@@ -163,7 +165,8 @@ describe("run-evidence store — one run across three endpoints", () => {
     // The per-route counters and the router-attributed calls agree: 1 + 2 === 3.
     expect(audit?.operations.STRUCTURED_CONTENT_GENERATION).toHaveLength(3);
     expect(audit?.operations.SEO_CONTENT_BLUEPRINT).toHaveLength(2);
-    expect(audit?.operations.CONTENT_VALIDATION).toHaveLength(1);
+    // Likewise for the judge: 1 + 2 === 3 semantic validation calls.
+    expect(audit?.operations.CONTENT_VALIDATION).toHaveLength(3);
     expect(audit?.legs).toEqual({
       competitive_landscape: true,
       seo_content_blueprint: true,

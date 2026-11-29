@@ -58,7 +58,11 @@ import {
   DUPLICATE_MIN_WORDS,
   findContentFindings,
 } from "./content-duplication.js";
-import { type RouteValidationVerdict, validateRoute } from "./content-validator.js";
+import {
+  type RouteValidationVerdict,
+  validateRoute,
+  validateRouteDeterministic,
+} from "./content-validator.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
@@ -68,6 +72,13 @@ import {
   schemaFailureDetails,
   structuredContentRouteSchema,
 } from "./schema-guards.js";
+import {
+  type AcceptedRouteRecord,
+  fileStructuredContentResumeStore,
+  priorDigest,
+  requirementsDigest,
+  type StructuredContentResumeStore,
+} from "./structured-content-resume.js";
 
 const logger = createModuleLogger("build-intelligence:structured-content");
 
@@ -149,6 +160,12 @@ export interface StructuredContentEvidence {
   schema_failure_count: number;
   repaired_route_ids: string[];
   /**
+   * Routes taken from the resume store: accepted by an earlier request for the
+   * same contract, so this run made no provider call for them. The package
+   * totals above count only calls made in this run.
+   */
+  resumed_route_ids?: string[];
+  /**
    * Per-route ownership of generation spend. Each route carries its OWN
    * counters, incremented at the LLM boundary once per actual router call — a
    * package total is never divided by a route count, and no route's
@@ -174,6 +191,13 @@ export interface StructuredContentRouteResult {
   repair_attempts: number;
   semantic_validation_calls: number;
   schema_failure_count: number;
+  /**
+   * True when the route was resumed: its counters then describe the request
+   * that accepted it, not this run, which spent nothing on it. The producer
+   * always sets it; evidence written before resume existed omits it, which
+   * means not resumed.
+   */
+  resumed?: boolean;
 }
 
 export interface StructuredContentResult {
@@ -185,16 +209,27 @@ export interface StructuredContentResult {
  * Produce the sealed package. Use `createStructuredContentPackageWithEvidence`
  * when the caller also needs measured run evidence (the seam proof does).
  */
+/**
+ * Producer dependencies. `resume` defaults to the file store; pass `false` to
+ * disable resume for one call.
+ */
+export interface StructuredContentDeps {
+  llm?: BuildIntelligenceLlm;
+  recorder?: LlmRunRecorder;
+  resume?: StructuredContentResumeStore | false;
+  now?: () => Date;
+}
+
 export async function createStructuredContentPackage(
   request: StructuredContentRequest,
-  deps: { llm?: BuildIntelligenceLlm; recorder?: LlmRunRecorder } = {},
+  deps: StructuredContentDeps = {},
 ): Promise<StructuredContentPackageArtifact> {
   return (await createStructuredContentPackageWithEvidence(request, deps)).artifact;
 }
 
 export async function createStructuredContentPackageWithEvidence(
   request: StructuredContentRequest,
-  deps: { llm?: BuildIntelligenceLlm; recorder?: LlmRunRecorder } = {},
+  deps: StructuredContentDeps = {},
 ): Promise<StructuredContentResult> {
   // ── Lineage first: reject a tampered/invalid/foreign contract BEFORE any
   //    LLM spend. Integrity, identity, and structure are all checked here.
@@ -215,20 +250,59 @@ export async function createStructuredContentPackageWithEvidence(
   const routes: StructuredContentRoute[] = [];
   const verdicts: RouteValidationVerdict[] = [];
   const repairedRouteIds: string[] = [];
+  const resumedRouteIds: string[] = [];
   const routeResults: StructuredContentRouteResult[] = [];
   let schemaFailureCount = 0;
   // Copy already accepted on earlier routes of this package. Generation is
   // sequential per route, so each route is checked against everything before it.
   const accepted: ContentUnit[] = [];
+  const resume = deps.resume === false ? null : (deps.resume ?? fileStructuredContentResumeStore());
+  const now = deps.now ?? (() => new Date());
+  const contractRef = refForArtifact(request.page_content_contract);
+  // Record digests of the routes accepted so far, in contract order: a
+  // resumed route must have been accepted after exactly these.
+  const acceptedRecordDigests: string[] = [];
 
-  for (const contractRoute of contract.routes) {
-    const produced = await produceRoute({
-      llm,
-      request,
-      contractRoute,
-      accepted,
-      recorder: deps.recorder,
-    });
+  for (const [position, contractRoute] of contract.routes.entries()) {
+    const lookup = {
+      contract_payload_digest: contractRef.payload_digest,
+      route_id: contractRoute.route_id,
+      path: contractRoute.path,
+      position,
+      prior_digest: priorDigest(acceptedRecordDigests),
+      requirements_digest: routeRequirementsDigest(contractRoute),
+    };
+    const stored = resume ? resumedRoute(resume, lookup, contractRoute, accepted, now()) : null;
+    let produced: ProducedRoute;
+    if (stored) {
+      produced = stored.produced;
+      acceptedRecordDigests.push(stored.record.record_digest);
+      resumedRouteIds.push(contractRoute.route_id);
+    } else {
+      produced = await produceRoute({
+        llm,
+        request,
+        contractRoute,
+        accepted,
+        recorder: deps.recorder,
+      });
+      acceptedRecordDigests.push(
+        persistAcceptedRoute(
+          resume,
+          {
+            contract_artifact_id: contractRef.artifact_id,
+            ...lookup,
+            route: produced.route,
+            verdict: produced.verdict,
+            repaired: produced.repaired,
+            generation_calls: produced.generation_calls,
+            semantic_validation_calls: produced.semantic_validation_calls,
+            schema_failure_count: produced.schema_failure_count,
+          },
+          now(),
+        ),
+      );
+    }
     accepted.push(...contentUnits(produced.route));
 
     routes.push(produced.route);
@@ -247,9 +321,13 @@ export async function createStructuredContentPackageWithEvidence(
       repair_attempts: routeRepairAttempts,
       semantic_validation_calls: produced.semantic_validation_calls,
       schema_failure_count: produced.schema_failure_count,
+      resumed: stored !== null,
     });
-    generationCalls.value += produced.generation_calls;
-    semanticValidationCalls.value += produced.semantic_validation_calls;
+    // Package totals are this run's calls: a resumed route spent none here.
+    if (!stored) {
+      generationCalls.value += produced.generation_calls;
+      semanticValidationCalls.value += produced.semantic_validation_calls;
+    }
   }
 
   const validation: StructuredContentPackageV1["validation"] = {
@@ -259,7 +337,6 @@ export async function createStructuredContentPackageWithEvidence(
     failed_requirements: dedupe(verdicts.flatMap((verdict) => verdict.failed_requirements)),
   };
 
-  const contractRef = refForArtifact(request.page_content_contract);
   const payload: StructuredContentPackageV1 = {
     schema: WEBSITE_INTELLIGENCE_SCHEMAS.structuredContentPackage,
     page_content_contract_ref: contractRef,
@@ -296,9 +373,12 @@ export async function createStructuredContentPackageWithEvidence(
       pageContentContractRef: payload.page_content_contract_ref.artifact_id,
       artifactId: artifact.artifact_id,
       repairedRoutes: repairedRouteIds.length,
+      resumedRoutes: resumedRouteIds.length,
     },
     "StructuredContentPackage sealed",
   );
+  // Sealed: the accepted routes are now carried by the artifact itself.
+  clearResume(resume, contractRef.payload_digest);
 
   return {
     artifact,
@@ -310,9 +390,114 @@ export async function createStructuredContentPackageWithEvidence(
       repair_attempts: repairedRouteIds.length,
       schema_failure_count: schemaFailureCount,
       repaired_route_ids: repairedRouteIds,
+      resumed_route_ids: resumedRouteIds,
       route_results: routeResults,
     },
   };
+}
+
+/**
+ * The rule surface a route is generated and judged against: its rendered
+ * requirement checklist and the output contract. A change to either (a new
+ * gate vocabulary, a new presentation limit) invalidates a stored route.
+ */
+function routeRequirementsDigest(contractRoute: PageContentContractRoute): string {
+  return requirementsDigest([
+    JSON.stringify(
+      renderRequirementChecklist(
+        routeRequirementChecklist(contractRoute),
+        mechanicsTermsToAvoid(contractRoute),
+      ),
+    ),
+    STRUCTURED_CONTENT_OUTPUT_CONTRACT,
+  ]);
+}
+
+/**
+ * A stored accepted route, when it still describes this request and still
+ * passes every deterministic gate against the routes accepted before it. The
+ * judge's stored verdict is reused (it judged this exact text under this exact
+ * contract); everything deterministic is re-run, so a resumed route is never
+ * held to fewer checks than a fresh one. Any miss regenerates the route.
+ */
+function resumedRoute(
+  store: StructuredContentResumeStore,
+  lookup: Parameters<StructuredContentResumeStore["load"]>[0],
+  contractRoute: PageContentContractRoute,
+  accepted: readonly ContentUnit[],
+  now: Date,
+): { record: AcceptedRouteRecord; produced: ProducedRoute } | null {
+  const { record, miss } = store.load(lookup, now);
+  if (!record) {
+    if (miss !== "absent") {
+      logger.warn(
+        { routeId: contractRoute.route_id, miss },
+        "Stored route not resumed; regenerating",
+      );
+    }
+    return null;
+  }
+  const route = record.route as StructuredContentRoute;
+  const verdict = record.verdict as RouteValidationVerdict;
+  if (
+    validateRouteDeterministic(route, contractRoute).length > 0 ||
+    findContentFindings(route, contractRoute, accepted).length > 0 ||
+    !routePassed(route, contractRoute, verdict)
+  ) {
+    logger.warn(
+      { routeId: contractRoute.route_id, miss: "gate_recheck_failed" },
+      "Stored route no longer passes the deterministic gates; regenerating",
+    );
+    return null;
+  }
+  logger.info({ routeId: contractRoute.route_id }, "Resumed accepted route; no provider call");
+  return {
+    record,
+    produced: {
+      route,
+      verdict,
+      repaired: record.repaired,
+      generation_calls: record.generation_calls,
+      semantic_validation_calls: record.semantic_validation_calls,
+      schema_failure_count: record.schema_failure_count,
+    },
+  };
+}
+
+/**
+ * Persist an accepted route and return its record digest. Resume is recovery,
+ * not a gate: a store that cannot write is logged and the package continues,
+ * since failing a paid build over a cache write would be the opposite of
+ * recovery. The chain digest still advances so later routes are keyed right.
+ */
+function persistAcceptedRoute(
+  store: StructuredContentResumeStore | null,
+  input: Parameters<StructuredContentResumeStore["save"]>[0],
+  now: Date,
+): string {
+  if (store) {
+    try {
+      return store.save(input, now).record_digest;
+    } catch (error) {
+      logger.warn(
+        { routeId: input.route_id, error: error instanceof Error ? error.message : String(error) },
+        "Accepted route could not be persisted for resume",
+      );
+    }
+  }
+  return `unpersisted:${input.route_id}:${input.position}`;
+}
+
+function clearResume(store: StructuredContentResumeStore | null, contractDigest: string): void {
+  if (!store) return;
+  try {
+    store.clear(contractDigest);
+  } catch (error) {
+    logger.warn(
+      { error: error instanceof Error ? error.message : String(error) },
+      "Resume records of a sealed package could not be deleted",
+    );
+  }
 }
 
 /** One route's measured outcome, owned entirely by that route. */
@@ -706,6 +891,8 @@ const LLM_TRANSPORT_FAILURE_NAMES = new Set([
   "TaskValidationError",
   "UnsafeImageUrlError",
   "DeepSeekTransportError",
+  "DeepSeekBlankReplyError",
+  "SpendLedgerIoError",
 ]);
 function isLlmTransportFailure(error: unknown): boolean {
   return error instanceof Error && LLM_TRANSPORT_FAILURE_NAMES.has(error.name);
