@@ -122,7 +122,18 @@ export const PLACEHOLDER_MARKERS: readonly PlaceholderMarker[] = [
   { marker: "<insert", match: "token", prefix: true },
 ];
 
-const EDGE_PUNCTUATION = /^[\s"'([]*|[\s"').,;:!?\]]*$/g;
+/** Sentence punctuation ignored at a token's edges when matching a token marker. */
+const LEADING_PUNCTUATION = new Set(['"', "'", "(", "["]);
+const TRAILING_PUNCTUATION = new Set(['"', "'", ")", ".", ",", ";", ":", "!", "?", "]"]);
+
+/** Linear trim of edge punctuation (no regular expression, no backtracking). */
+function stripEdgePunctuation(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && LEADING_PUNCTUATION.has(token.charAt(start))) start += 1;
+  while (end > start && TRAILING_PUNCTUATION.has(token.charAt(end - 1))) end -= 1;
+  return token.slice(start, end);
+}
 
 function markerTokens(text: string): string[] {
   return text
@@ -133,7 +144,7 @@ function markerTokens(text: string): string[] {
 
 function tokenMatches(token: string, wanted: string, prefix: boolean): boolean {
   if (prefix) return token.startsWith(wanted);
-  return token.replace(EDGE_PUNCTUATION, "") === wanted;
+  return stripEdgePunctuation(token) === wanted;
 }
 
 /** Whether one marker matches the text, by token or by whole value. */
