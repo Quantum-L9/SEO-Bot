@@ -180,7 +180,8 @@ describe("SEOContentBlueprint — requirements target only available slots", () 
       .filter((prompt) => prompt.task === "seo_content_blueprint_batch");
     expect(batchPrompts).toHaveLength(2);
     const [batchOne, batchTwo] = batchPrompts;
-    const first = batchOne?.output_contract as {
+    if (!batchOne || !batchTwo) throw new Error("expected two batch prompts");
+    const first = batchOne.output_contract as {
       rules: string[];
       available_slots_by_route: Record<string, ContentSlot[]>;
     };
@@ -192,7 +193,7 @@ describe("SEOContentBlueprint — requirements target only available slots", () 
       "how-it-works": available("how-it-works"),
     });
     expect(
-      (batchTwo?.output_contract as { available_slots_by_route: unknown }).available_slots_by_route,
+      (batchTwo.output_contract as { available_slots_by_route: unknown }).available_slots_by_route,
     ).toEqual({ contact: ["conversion"] });
   });
 
