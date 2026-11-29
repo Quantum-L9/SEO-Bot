@@ -4,6 +4,7 @@
  * status: active
  */
 
+import { BOT_INTEROP_CONTRACT_DIGEST } from "@quantum-l9/bot-interop";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runPreflight } from "../../src/build-intelligence/preflight.js";
 
@@ -38,6 +39,12 @@ describe("preflight — nine REAL runtime checks (no hardcoded PASS)", () => {
     expect(report.checks).toHaveLength(9);
     expect(report.preflight_id).toBeTruthy();
     expect(report.produced_at).toBeTruthy();
+  });
+
+  it("reports the bot-interop contract digest it was built from", () => {
+    const report = runPreflight(true);
+    expect(report.bot_interop_contract_digest).toBe(BOT_INTEROP_CONTRACT_DIGEST);
+    expect(report.bot_interop_contract_digest).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("passes every check when all real prerequisites are configured and the request is machine-authed", () => {
