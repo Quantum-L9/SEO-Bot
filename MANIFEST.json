@@ -3198,7 +3198,34 @@
       "source_of_generation": null
     },
     {
+      "path": "src/llm/adapters/deepseek.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/adapters/router.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/llm/errors.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/index.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -4260,6 +4287,24 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/llm/adapters.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/llm/deepseek-chat.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/llm/port.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4701,5 +4746,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "5d2fa7331a9d4173dab2bc8a914ad5ab642e7a9312cb6e2afd3a8cd340170f83"
+  "inventory_digest": "53665f8e45185835e1a4d158e40e14df255461b0742da94c5d3f3b600780ae8a"
 }
