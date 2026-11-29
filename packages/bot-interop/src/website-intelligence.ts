@@ -403,12 +403,32 @@ export interface VerifiedBusinessFact {
 /* ------------------------------------------------------------------ */
 /* PageContentContract                                                */
 /* ------------------------------------------------------------------ */
+/**
+ * A required SEO content requirement the page-content contract compiler could
+ * not place because its route presents none of the requirement's target slots.
+ * It is reported, not thrown: the route's other requirements still compile.
+ */
+export interface UnplaceableRequirement {
+  route_id: string;
+  requirement_id: string;
+  /** The requirement's target slots, none of which the route can present. */
+  target_slots: ContentSlot[];
+  /** The slots the route can present, for the reader of the report. */
+  available_slots: ContentSlot[];
+}
+
 export interface PageContentContractV1 {
   schema: typeof WEBSITE_INTELLIGENCE_SCHEMAS.pageContentContract;
   compiler: {
     name: "website-content-contract-compiler";
     version: string;
     warnings: string[];
+    /**
+     * Required requirements aimed only at slots their route cannot present.
+     * Omitted when there are none, so a contract with every requirement
+     * placed keeps the payload (and digest) it always had.
+     */
+    unplaceable_requirements?: UnplaceableRequirement[];
   };
   inputs: {
     website_build_blueprint: ArtifactRef;
