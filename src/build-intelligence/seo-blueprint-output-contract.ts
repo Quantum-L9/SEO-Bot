@@ -113,6 +113,15 @@ const BATCH_ROUTE_HINTS: OutputShapeHints = {
 };
 
 /**
+ * First-party builds carry no market research, so `competitive_gaps` must be
+ * empty. The hint renders the array as `[]` (renderer grammar: a string hint
+ * on an array of objects) and moves this sentence into the rules, so the
+ * shape the model copies matches the check in `reconcileBatch`.
+ */
+export const FIRST_PARTY_COMPETITIVE_GAPS_HINT =
+  "must be exactly [] on this first-party build: market research was not requested, so never invent competitor gaps or donor domains";
+
+/**
  * The rule a batch prompt states when the requester named the slots each route
  * can present (bot-interop `available_slots`). The path names the real schema
  * field, so it renames with it.
@@ -120,29 +129,36 @@ const BATCH_ROUTE_HINTS: OutputShapeHints = {
 export const AVAILABLE_SLOTS_RULE =
   "route_shape.requirements[].target_slots: choose every slot from available_slots_by_route[route_id]; a slot that route cannot present is rejected";
 
-/**
- * Batch output contract. `availableSlotsByRoute` is the requester's
- * `available_slots`, keyed by route_id, for the batch routes that carry it.
- * Absent (or naming no route), the contract is exactly the unconstrained one an
- * older requester always received.
- */
-export function batchOutputContract(
-  availableSlotsByRoute?: Readonly<Record<string, readonly ContentSlot[]>>,
-): {
+export interface BatchOutputContractOptions {
+  /** No competitive landscape: render `competitive_gaps` as the empty array. */
+  firstParty?: boolean;
+  /**
+   * The requester's `available_slots`, keyed by route_id, for the batch routes
+   * that carry it. Absent (or naming no route), the contract is exactly the
+   * unconstrained one an older requester always received.
+   */
+  availableSlotsByRoute?: Readonly<Record<string, readonly ContentSlot[]>>;
+}
+
+export function batchOutputContract(options: BatchOutputContractOptions = {}): {
   container: unknown;
   route_shape: unknown;
   rules: string[];
   content_slots: readonly string[];
   available_slots_by_route?: Readonly<Record<string, readonly ContentSlot[]>>;
 } {
+  const { availableSlotsByRoute } = options;
   const constrained =
     availableSlotsByRoute !== undefined && Object.keys(availableSlotsByRoute).length > 0;
+  const routeHints: OutputShapeHints = options.firstParty
+    ? { ...BATCH_ROUTE_HINTS, competitive_gaps: FIRST_PARTY_COMPETITIVE_GAPS_HINT }
+    : BATCH_ROUTE_HINTS;
   return {
     container: renderOutputShape(seoContentBlueprintRoutesSchema, BATCH_CONTAINER_HINTS),
-    route_shape: renderOutputShape(seoContentBlueprintRouteSchema, BATCH_ROUTE_HINTS),
+    route_shape: renderOutputShape(seoContentBlueprintRouteSchema, routeHints),
     rules: [
       ...renderOutputRules(seoContentBlueprintRoutesSchema, BATCH_CONTAINER_HINTS),
-      ...renderOutputRules(seoContentBlueprintRouteSchema, BATCH_ROUTE_HINTS).map(
+      ...renderOutputRules(seoContentBlueprintRouteSchema, routeHints).map(
         (rule) => `route_shape.${rule}`,
       ),
       ...(constrained ? [AVAILABLE_SLOTS_RULE] : []),

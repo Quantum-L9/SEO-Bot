@@ -438,7 +438,7 @@ export async function createSEOContentBlueprintWithEvidence(
             verified_business_facts: request.business_facts,
             seo_config: request.seo_config ?? {},
             output_contract: {
-              ...batchOutputContract(availableSlotsByRoute),
+              ...batchOutputContract({ firstParty: !landscape, availableSlotsByRoute }),
               one_entry_per_route_id: batch.map((route) => route.route_id),
               note: `Return a single JSON object whose only top-level key is "routes": an array of exactly one route object per route_id in the current_batch, in the same order, matching route_shape exactly. The global strategy is already decided — do not silently change it in this batch. The verified business facts are COMPLETE: never demand case studies, substantiated innovations, client examples, metrics, credentials, or industry-specific proof the facts cannot support — such requirements make the contract unsatisfiable and the build fails closed.${
                 landscape
@@ -452,7 +452,10 @@ export async function createSEOContentBlueprintWithEvidence(
         ),
         validate: (value) => {
           try {
-            return reconcileBatch(value, batch, allRouteIds, intentById, availableSlotsByRoute);
+            return reconcileBatch(value, batch, allRouteIds, intentById, {
+              firstParty: !landscape,
+              availableSlotsByRoute,
+            });
           } catch (validationError) {
             batchValidation.lastError = validationError;
             throw validationError;
@@ -491,16 +494,10 @@ export async function createSEOContentBlueprintWithEvidence(
     }
     return produced;
   });
+  // The first-party `competitive_gaps must be []` rule is enforced per batch in
+  // reconcileBatch, inside the batch's one bounded repair; a merged route can
+  // only come from a batch that passed it.
   assertWholeSiteBlueprint(routes, request.routes, allRouteIds);
-  if (!landscape) {
-    for (const route of routes) {
-      if (route.competitive_gaps.length > 0) {
-        throw new SeoContentBlueprintInvalidError(
-          "first-party SEOContentBlueprint must not carry competitive gaps",
-        );
-      }
-    }
-  }
 
   const landscapeRef = request.competitive_landscape
     ? refForArtifact(request.competitive_landscape)
@@ -700,7 +697,10 @@ function reconcileBatch(
   batch: Array<{ route_id: string; path: string; purpose: string }>,
   allRouteIds: Set<string>,
   intentById: Map<string, GlobalRouteIntentRoute>,
-  availableSlotsByRoute: Readonly<Record<string, readonly ContentSlot[]>> = {},
+  options: {
+    firstParty: boolean;
+    availableSlotsByRoute?: Readonly<Record<string, readonly ContentSlot[]>>;
+  },
 ): SEOContentBlueprintRoute[] {
   // Slot vocabulary is enforced here: `target_slots` is a zod enum over the
   // shared ContentSlot union, so an invented slot name fails the parse.
@@ -744,7 +744,19 @@ function reconcileBatch(
   });
 
   assertBatchSemantics(routes, allRouteIds);
-  assertTargetSlotsAvailable(routes, availableSlotsByRoute);
+  if (options.firstParty) {
+    // Rejected, never stripped: a reply that invents competitor gaps on a
+    // first-party build is repaired by the model or the batch fails.
+    const withGaps = routes
+      .filter((route) => route.competitive_gaps.length > 0)
+      .map((route) => route.route_id);
+    if (withGaps.length > 0) {
+      throw new Error(
+        `first-party SEOContentBlueprint must not carry competitive gaps: competitive_gaps must be [] on route(s) ${withGaps.join(", ")}`,
+      );
+    }
+  }
+  assertTargetSlotsAvailable(routes, options.availableSlotsByRoute ?? {});
   return routes;
 }
 
