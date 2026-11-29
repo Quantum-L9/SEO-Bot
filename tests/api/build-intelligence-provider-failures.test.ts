@@ -107,6 +107,8 @@ function llmWith(
     env: { DEEPSEEK_API_KEY: "test-key" },
     transport,
     ledgerDir,
+    // Transport retries back off for real in production; tests do not wait.
+    sleep: () => Promise.resolve(),
     ...(ceilings ? { ceilings } : {}),
   });
 }
@@ -276,8 +278,22 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
     expect(res.statusCode).toBe(502);
     expect(res.json()).toMatchObject({ error: "DEEPSEEK_TRANSPORT_ERROR", batch: "batch-1" });
     const doc = (await attempts()).json();
+    // The first dispatch and its three bounded transport retries, each its own
+    // unpriced receipt; none of them is a repair.
+    expect(
+      doc.attempts.map((a: { outcome: string; transport_retry: number; attempt: string }) => [
+        a.outcome,
+        a.transport_retry,
+        a.attempt,
+      ]),
+    ).toEqual([
+      ["TRANSPORT_ERROR", 0, "initial"],
+      ["TRANSPORT_ERROR", 1, "initial"],
+      ["TRANSPORT_ERROR", 2, "initial"],
+      ["TRANSPORT_ERROR", 3, "initial"],
+    ]);
     expect(doc.attempts[0]).toMatchObject({ outcome: "TRANSPORT_ERROR", cost_usd: null });
-    expect(doc.unpriced_attempt_count).toBe(1);
+    expect(doc.unpriced_attempt_count).toBe(4);
     expect(doc.spend_usd).toBe(0);
   });
 
