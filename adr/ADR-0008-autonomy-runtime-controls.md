@@ -59,3 +59,18 @@ Add the following **without replacing or modifying any existing files**:
 - Every external SEO API write or outreach send that registers a compensation action becomes reversible.
 - USD spend is visible per-run and per-client in Postgres for billing, auditing, and anomaly detection.
 - The new `autonomy-ops.yml` workflow gives CI/CD entry point for full-site ops without touching the existing `ci.yml`.
+
+## Amendment (2026-11-29): the autonomy-ops run job is removed
+
+Campaign 8, lane SB-3a. Follow-on item 5 never landed: `dist/scripts/autonomous-run.js`
+does not exist and nothing in the build produces it, so the workflow's `run-seo-ops` job
+could only fail. It is removed, with the dispatch inputs and the Actions secrets only it
+used (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `SERPAPI_KEY`, `POSTHOG_PROJECT_API_KEY`,
+`COST_CAP_USD`, `ANALYSIS_SCOPE`, `TARGET_URL`, `CLIENT_ID`), none of which any code reads.
+`autonomy-ops.yml` keeps its weekly and on-demand verification gate (typecheck, lint,
+`npm run verify:all`), now without secrets.
+
+Full-site autonomous ops stay driven by the internal BullMQ scheduler. A CI entry point for
+them needs a real script and a new decision; it is not reinstated by this amendment. The
+consequence above that the workflow "gives a CI/CD entry point for full-site ops" no longer
+holds.

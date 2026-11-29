@@ -36,3 +36,30 @@ per-secret Actions `env:` blocks. Website-Bot ADR-0009 is the fleet pattern.
 ## Related
 - Website-Bot `docs/architecture/ADR-0009-infisical-secrets-plane.md` (fleet SSOT narrative)
 - `@quantum-l9/infisical-config`
+
+## Amendment (2026-11-29): fail closed, vault before config, `.env` no longer wins
+
+Campaign 8, lane SB-3a (root causes RC6, RC7). Supersedes decisions 3 and 4 above where they
+differ; the rest stands.
+
+- **Boot order (refines 3).** Every entry point runs `bootstrapEnvironment()`
+  (`src/core/boot.ts`) before any configuration is validated: server, migrations,
+  `scripts/request-site-build.ts`, `scripts/add-client.ts`,
+  `scripts/build-intelligence/producer-seam-proof.ts`. The logger no longer reads the
+  validated config, and `loadConfig()` refuses with `ConfigBeforeHydrationError` while a
+  bootstrap is set and hydration has not completed, so no configuration snapshot exists
+  before hydration.
+- **Fail closed (new).** With any bootstrap variable set, a partial bootstrap, a failed login
+  or fetch, a not-loaded result, or a plain-http `INFISICAL_SITE_URL` stops the process with
+  `InfisicalBootError`. The previous warn-and-continue on `process.env` is gone. With no
+  bootstrap set (local development) nothing is fetched and behaviour is unchanged.
+- **`.env` never shadows the vault (supersedes 4).** In vault mode only the `INFISICAL_*`
+  bootstrap is read from a local `.env`; every other value comes from Infisical or the real
+  process environment. `overwrite: false` still holds: a value the process environment (for
+  example a GitHub Actions `env:` block) sets explicitly is not overwritten.
+- **Keys needed at boot match the build path.** `OPENROUTER_API_KEY` and
+  `PERPLEXITY_API_KEY` are optional at boot; the module that uses one fails when called with
+  `MissingConfigKeyError` naming the key.
+- **Secret references.** `env://NAME` references in a handoff resolve only allowed
+  site-credential names (`GITHUB_TOKEN`, `VERCEL_DEPLOY_HOOK`, and `SITE_CREDENTIAL_ENV_NAMES`);
+  this bot's own secrets are never resolvable.
