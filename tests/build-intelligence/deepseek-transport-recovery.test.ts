@@ -165,6 +165,26 @@ describe("DeepSeek transport recovery", () => {
     );
   });
 
+  it("releases a failed response body before retrying", async () => {
+    let cancelled = 0;
+    const failing = () =>
+      new Response(
+        new ReadableStream({
+          pull: (controller) => controller.enqueue(new TextEncoder().encode("overloaded ")),
+          cancel: () => {
+            cancelled += 1;
+          },
+        }),
+        { status: 503 },
+      );
+    const transport = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(failing()))
+      .mockImplementationOnce(() => Promise.resolve(reply('{"ok":true}')));
+    await call(harness(transport).llm, new LlmRunRecorder("cancel"));
+    expect(cancelled).toBe(1);
+  });
+
   it("keeps a finish other than stop typed as truncation and never retries it", async () => {
     const transport = vi.fn().mockResolvedValue(reply('{"ok":', "length"));
     const recorder = new LlmRunRecorder("truncated");
