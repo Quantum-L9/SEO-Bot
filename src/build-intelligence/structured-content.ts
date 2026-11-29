@@ -865,29 +865,41 @@ async function produceRoute(args: {
  * The contract sections a repair's failures point at, in contract order, read
  * from the repair evidence (the same lookup the repair instruction uses), from
  * `sections.<id>.` locations, and from a judge finding's `section "<id>"`.
- * Absent when no failure names a section: then nothing can be kept verbatim
- * with confidence.
+ *
+ * Every failure must be accounted for, or nothing is frozen: a failure that
+ * names no section and is not one the instruction already lets the repair
+ * touch outside the sections (metadata, FAQs, internal links) could sit in any
+ * section — an unsupported claim is reported route-wide — and freezing the
+ * others verbatim would forbid the repair to fix it.
  */
 function sectionsToChange(
   contractRoute: PageContentContractRoute,
   failures: readonly string[],
 ): { sections_to_change?: string[] } {
   const known = new Set(contractRoute.sections.map((section) => section.section_id));
+  const checklist = routeRequirementChecklist(contractRoute);
   const named = new Set<string>();
-  for (const item of repairEvidence(failures, routeRequirementChecklist(contractRoute))) {
-    for (const id of item.section_ids) named.add(id);
-  }
   for (const failure of failures) {
-    for (const match of failure.matchAll(/sections\.([^.\s"[\]]+)[.[]/g)) {
-      if (match[1]) named.add(match[1]);
+    const located = new Set<string>();
+    for (const item of repairEvidence([failure], checklist)) {
+      for (const id of item.section_ids) located.add(id);
     }
-    for (const match of failure.matchAll(/section "([^"]+)"/g)) if (match[1]) named.add(match[1]);
+    for (const match of failure.matchAll(/sections\.([^.\s"[\]]+)[.[]/g)) {
+      if (match[1]) located.add(match[1]);
+    }
+    for (const match of failure.matchAll(/section "([^"]+)"/g)) if (match[1]) located.add(match[1]);
+    const inSections = [...located].filter((id) => known.has(id));
+    if (inSections.length === 0 && !OUTSIDE_SECTIONS.test(failure)) return {};
+    for (const id of inSections) named.add(id);
   }
   const ids = contractRoute.sections
     .map((section) => section.section_id)
-    .filter((id) => named.has(id) && known.has(id));
+    .filter((id) => named.has(id));
   return ids.length > 0 ? { sections_to_change: ids } : {};
 }
+
+/** Failures the repair may fix outside the sections: metadata, FAQs, links. */
+const OUTSIDE_SECTIONS = /metadata\.|\bfaqs\[|internal link/;
 
 /** Every finding that blocks a verdict: deterministic ones, then the judge's. */
 function enforcedFailures(verdict: RouteValidationVerdict): string[] {
