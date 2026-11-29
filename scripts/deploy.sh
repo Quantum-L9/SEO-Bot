@@ -47,6 +47,17 @@ check_env_file() {
     error ".env is not git-ignored. Restore the .env rule in .gitignore before deploying."
   fi
   chmod 600 "$env_file"
+  # docker-compose.yml hands every line of .env to the container (env_file),
+  # and the vault never overwrites a value already set. With the Infisical
+  # bootstrap present, any other non-blank line would shadow the vault.
+  if grep -Eq '^[[:space:]]*INFISICAL_(CLIENT_ID|CLIENT_SECRET|PROJECT_ID)=[^[:space:]]' "$env_file"; then
+    local shadowing
+    shadowing="$(grep -E '^[[:space:]]*[A-Z][A-Z0-9_]*=[^[:space:]]' "$env_file" \
+      | grep -Ev '^[[:space:]]*INFISICAL_' | sed -E 's/^[[:space:]]*([A-Z0-9_]+)=.*/\1/' | tr '\n' ' ' || true)"
+    if [[ -n "$shadowing" ]]; then
+      error ".env sets the Infisical bootstrap, so it may hold only INFISICAL_* lines; these would shadow the vault: ${shadowing% }"
+    fi
+  fi
 }
 
 # ─── Commands ─────────────────────────────────────────────────────────────────
@@ -75,8 +86,10 @@ cmd_setup() {
   # Moving this file out of the checkout needs a docker-compose.yml change that
   # is held for operator approval (Campaign 8, SB-3a item 4).
   if [[ ! -f "$PROJECT_DIR/.env" ]]; then
-    warn ".env file not found. Copying from .env.example..."
-    (umask 077 && cp "$PROJECT_DIR/.env.example" "$PROJECT_DIR/.env")
+    warn ".env file not found. Writing the INFISICAL_* lines of .env.example..."
+    # Only the bootstrap: any other template line would reach the container
+    # through env_file and shadow the vault's value.
+    (umask 077 && grep -E '^#?[[:space:]]*INFISICAL_' "$PROJECT_DIR/.env.example" > "$PROJECT_DIR/.env")
     warn "IMPORTANT: set the INFISICAL_* machine identity in .env before starting!"
     exit 0
   fi
