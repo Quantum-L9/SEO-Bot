@@ -102,8 +102,17 @@ export function containsWholeWord(text: string, term: string): boolean {
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"')\]]+/gi;
 const HOST_PATTERN = /^(?:https?:\/\/)?(?:www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:[/:?#]|$)/i;
 
+const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([".", ",", ";", ":", "!", "?"]);
+
+/** `value` without trailing sentence punctuation — a linear scan, no regex backtracking. */
+function trimTrailingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(value.charAt(end - 1))) end -= 1;
+  return value.slice(0, end);
+}
+
 function hostOf(value: string): string | undefined {
-  return HOST_PATTERN.exec(value.trim().replace(/[.,;:!?]+$/, ""))?.[1]?.toLowerCase();
+  return HOST_PATTERN.exec(trimTrailingPunctuation(value.trim()))?.[1]?.toLowerCase();
 }
 
 /** Hosts named by a verified fact value that is a URL or a bare domain. */
