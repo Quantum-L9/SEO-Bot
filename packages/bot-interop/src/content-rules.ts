@@ -1,3 +1,8 @@
+import {
+  type ConvergedNoRepeatRule,
+  copyConvergedNoRepeatRule,
+  isFaqRenderer,
+} from "./converged-rules.js";
 import type { ContentSlot } from "./website-intelligence.js";
 
 /**
@@ -118,6 +123,9 @@ export function routeClassForPath(
  *     route and across routes, over body units compared with earlier body
  *     units and with headings.
  * The two bots also tokenize words differently (see WORD_COUNT_METHODS).
+ *
+ * Pre-convergence values: superseded by CONVERGED_NO_REPEAT_RULE
+ * (converged-rules.ts, decision D6) once the gate lanes switch over.
  */
 export const NO_REPEAT_RULE = {
   min_words: 8,
@@ -188,6 +196,10 @@ export const RENDERED_RUN_ON_MINOR_WORDS: readonly string[] = [
  * applies to every internal link, not only navigation; the eyebrow limit has
  * no rendered counterpart; words are counted by whitespace
  * (WORD_COUNT_METHODS.producer).
+ *
+ * Pre-convergence values. Converged (decisions D2, D3):
+ * AUTHORED_ANCHOR_TEXT_MAX_WORDS, EYEBROW_LIMIT and BUTTON_LABEL_MAX_WORDS,
+ * counted with countRenderedWords (converged-rules.ts).
  */
 export const PRODUCER_PRESENTATION_LIMITS = {
   anchor_text: 5,
@@ -203,7 +215,11 @@ export const PRODUCER_PRESENTATION_LIMITS = {
 export const WORD_COUNT_METHODS = {
   /** NFKC, lower-case, curly quotes folded, non letter/number/apostrophe to space, split on whitespace. */
   rendered: "normalized_letter_number_tokens",
-  /** Split on whitespace. */
+  /**
+   * Split on whitespace.
+   * @deprecated Decision D1: both bots converge on the rendered method
+   * (countRenderedWords in converged-rules.ts).
+   */
   producer: "whitespace_tokens",
 } as const;
 
@@ -259,6 +275,7 @@ export const RENDERED_INTERNAL_LABEL_SHORT_COPY_MAX_WORDS = 4;
  * (Website-Bot). `raw_value_tokens` are whitespace tokens and `marker_tokens`
  * letter-run tokens, both matched case-sensitively; the substrings match
  * anywhere; a `{{` followed later by `}}` is an unrendered placeholder.
+ * Pre-convergence: superseded by PLACEHOLDER_MARKERS (converged-rules.ts, D4).
  */
 export const RENDERED_TEMPLATE_ARTIFACTS = {
   raw_value_tokens: ["undefined", "null", "NaN"],
@@ -281,7 +298,11 @@ export const RENDERED_CROSS_CLIENT_LITERALS: readonly string[] = [
 /* Producer claim vocabularies (SEO-Bot)                              */
 /* ------------------------------------------------------------------ */
 
-/** Content that was never actually written (SEO-Bot). Matched lower-case, as substrings. */
+/**
+ * Content that was never actually written (SEO-Bot). Matched lower-case, as
+ * substrings. Pre-convergence: superseded by PLACEHOLDER_MARKERS
+ * (converged-rules.ts, decision D4), matched by token or whole value.
+ */
 export const PRODUCER_PLACEHOLDER_MARKERS: readonly string[] = [
   "lorem ipsum",
   "todo",
@@ -496,6 +517,11 @@ export interface PageContentSectionQualityRules {
   renderer: string | null;
   /** True when `renderer` is one of FUNCTIONAL_SECTION_RENDERERS. */
   functional: boolean;
+  /**
+   * True if and only if `renderer` is the FAQ renderer: the FAQ-section
+   * definition both bots converge on (decision D5).
+   */
+  faq: boolean;
   /** SEO-Bot's per-section substance floor, in producer words. */
   producer_substance_min_words: number;
 }
@@ -507,7 +533,10 @@ export interface PageContentRouteQualityRules {
   route_class: RouteClass;
   /** Rendered main-text floor for `route_class`, in rendered words. */
   main_text_word_floor: number;
+  /** Pre-convergence no-repeat values and per-bot scopes. */
   no_repeat: NoRepeatRule;
+  /** The no-repeat rule both bots converge on (decision D6). */
+  converged_no_repeat: ConvergedNoRepeatRule;
   presentation_limits: {
     rendered: typeof RENDERED_CONTROL_LIMITS;
     producer: typeof PRODUCER_PRESENTATION_LIMITS;
@@ -541,6 +570,7 @@ export function routeQualityRules(input: {
     route_class: routeClass,
     main_text_word_floor: RENDERED_MAIN_TEXT_WORD_FLOORS[routeClass],
     no_repeat: copyNoRepeatRule(),
+    converged_no_repeat: copyConvergedNoRepeatRule(),
     presentation_limits: {
       rendered: { ...RENDERED_CONTROL_LIMITS },
       producer: { ...PRODUCER_PRESENTATION_LIMITS },
@@ -560,6 +590,7 @@ export function sectionQualityRules(input: {
     section_id: input.section_id,
     renderer: input.renderer,
     functional: isFunctionalSectionRenderer(input.renderer),
+    faq: isFaqRenderer(input.renderer),
     producer_substance_min_words: PRODUCER_SECTION_SUBSTANCE_MIN_WORDS,
   };
 }

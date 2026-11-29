@@ -99,6 +99,7 @@ test("only the form, CTA band and map renderers are functional", () => {
     section_id: "final_cta",
     renderer: "cta",
     functional: true,
+    faq: false,
     producer_substance_min_words: PRODUCER_SECTION_SUBSTANCE_MIN_WORDS,
   });
 });

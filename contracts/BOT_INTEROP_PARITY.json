@@ -5,12 +5,13 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "baa62de66b057a9c1348556fc69b6401c960ec0746c0aed732edfb854d36469d",
+  "set_digest": "6ab3c0f92fd11784fb95dbb7dd24ce794da4aea270078178e76b5215239d8bcd",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
-    "content-rules.ts": "c897270037c4842358ec22d0dd971d11b29386108b6bcb5bcf7f54e6d2886aa5",
+    "content-rules.ts": "1cc84cc2b3227b25a826091201b28c1d34c28943ca3bdb518c638e44ef96bac6",
+    "converged-rules.ts": "72ceb271f614535880f1a2d22d82348114d763b4298da1f3e0a28555bc00c92f",
     "handoff.ts": "cc7bb1986dd7423985a7a3f48c75bb466fee53a341788852d1e8b950e03f309c",
-    "index.ts": "4db42b394462b5796e5098955c9d2a5660c9a2645707bb0cf8cbb1cb4fa364a9",
+    "index.ts": "f6a367fa186e9668f025a8ebf764f72679d4bcc42142890f29b3913bcfff7de4",
     "judge-report.ts": "293a9496ed03750babfecdfbd8df51091278ed38907831f8d0063041af0ac63b",
     "posthog-events.ts": "de753249339d34a6d90d9da91e2e136f1a8f850b419555d221363ffd088b397d",
     "website-intelligence.ts": "9d7b0109562e1f906986f6f5022e9c1852c813c58ecd030768f7f2dd53eef8d0"

@@ -4,4 +4,4 @@
 // (contracts/BOT_INTEROP_PARITY.json set_digest). Two bots built from the same
 // contract revision report the same value at preflight.
 export const BOT_INTEROP_CONTRACT_DIGEST =
-  "baa62de66b057a9c1348556fc69b6401c960ec0746c0aed732edfb854d36469d" as const;
+  "6ab3c0f92fd11784fb95dbb7dd24ce794da4aea270078178e76b5215239d8bcd" as const;
