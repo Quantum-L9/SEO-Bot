@@ -269,6 +269,7 @@ describe("docker-compose.yml — no secrets file in the repository", () => {
     "INFISICAL_ENV",
     "INFISICAL_SECRET_PATH",
     "INFISICAL_SITE_URL",
+    "INFISICAL_RECURSIVE",
     "INFISICAL_REQUIRED",
   ];
 
@@ -462,6 +463,29 @@ describe("deploy.sh — the Infisical launcher", () => {
       "Infisical did not supply POSTGRES_PASSWORD CLICKHOUSE_PASSWORD",
     );
     expect(result.output).not.toContain("docker compose");
+  });
+
+  it("never takes an inherited sibling secret for a vault value", () => {
+    // The CLI overlays only what it fetched; an exported, possibly stale
+    // credential must not satisfy the check.
+    const result = run("compose_with_secrets up -d", {
+      env: { POSTGRES_PASSWORD: "ambient", CLICKHOUSE_PASSWORD: "ambient" },
+      bootstrap: { contents: IDENTITY },
+      omitSibling: true,
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain(
+      "Infisical did not supply POSTGRES_PASSWORD CLICKHOUSE_PASSWORD",
+    );
+    expect(result.output).not.toContain("docker compose");
+  });
+
+  it("fetches nested folders when INFISICAL_RECURSIVE is on", () => {
+    const result = run("compose_with_secrets up -d", {
+      bootstrap: { contents: `${IDENTITY}INFISICAL_RECURSIVE=true\n` },
+    });
+    expect(result.status).toBe(0);
+    expect(result.output).toMatch(/infisical secrets-manager run --recursive --projectId=pid/);
   });
 
   it("starts containers only through the launcher, and never writes a secrets file", () => {

@@ -47,7 +47,7 @@ error() { local message="$1"; echo -e "${RED}[ERROR]${NC} $message" >&2; exit 1;
 # Owner-only, outside the repository; read line by line, never sourced.
 BOOTSTRAP_FILE="${SEO_BOT_BOOTSTRAP_FILE:-/etc/l9/seo-bot/bootstrap.env}"
 BOOTSTRAP_KEYS=(INFISICAL_CLIENT_ID INFISICAL_CLIENT_SECRET INFISICAL_PROJECT_ID
-  INFISICAL_ENV INFISICAL_SECRET_PATH INFISICAL_SITE_URL)
+  INFISICAL_ENV INFISICAL_SECRET_PATH INFISICAL_SITE_URL INFISICAL_RECURSIVE)
 SIBLING_SECRETS=(POSTGRES_PASSWORD CLICKHOUSE_PASSWORD POSTHOG_SECRET_KEY)
 
 # A .env in the checkout is the retired secrets file. Compose reads it for
@@ -93,6 +93,11 @@ load_bootstrap() {
     error "INFISICAL_SITE_URL must be an https URL."
   fi
   export INFISICAL_CLIENT_ID INFISICAL_CLIENT_SECRET INFISICAL_PROJECT_ID
+  # Compose interpolates these into the bot container, so they must be exported.
+  local k2
+  for k2 in INFISICAL_ENV INFISICAL_SECRET_PATH INFISICAL_SITE_URL INFISICAL_RECURSIVE; do
+    [[ -z "${!k2:-}" ]] || export "${k2?}"
+  done
 }
 
 # Current Infisical CLI docs name the command `infisical secrets-manager run`;
@@ -124,8 +129,13 @@ compose_with_secrets() {
     || error "Infisical machine-identity login failed."
   [[ -n "$token" ]] || error "Infisical machine-identity login returned no access token."
   run_command="$(infisical_run_command)"
+  local recursive=()
+  [[ "${INFISICAL_RECURSIVE:-false}" =~ ^(true|1|yes)$ ]] && recursive=(--recursive)
+  # The sibling secrets are cleared first: the CLI only overlays what it
+  # fetched, so an inherited value would otherwise pass for a vault value.
   # shellcheck disable=SC2086 # run_command is one or two fixed words
-  INFISICAL_TOKEN="$token" infisical $run_command "${domain[@]}" \
+  env -u POSTGRES_PASSWORD -u CLICKHOUSE_PASSWORD -u POSTHOG_SECRET_KEY \
+    INFISICAL_TOKEN="$token" infisical $run_command "${domain[@]}" "${recursive[@]}" \
     --projectId="$INFISICAL_PROJECT_ID" \
     --env="${INFISICAL_ENV:-prod}" \
     --path="${INFISICAL_SECRET_PATH:-/}" \

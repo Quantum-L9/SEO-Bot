@@ -25,7 +25,7 @@ cd l9-seo-bot
 # The machine identity lives OUTSIDE the checkout, readable by its owner only.
 sudo install -d -m 700 -o "$USER" /etc/l9/seo-bot
 install -m 600 /dev/null /etc/l9/seo-bot/bootstrap.env
-nano /etc/l9/seo-bot/bootstrap.env  # INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET, INFISICAL_PROJECT_ID (+ INFISICAL_ENV, INFISICAL_SECRET_PATH, INFISICAL_SITE_URL)
+nano /etc/l9/seo-bot/bootstrap.env  # INFISICAL_CLIENT_ID, INFISICAL_CLIENT_SECRET, INFISICAL_PROJECT_ID (+ INFISICAL_ENV, INFISICAL_SECRET_PATH, INFISICAL_SITE_URL, INFISICAL_RECURSIVE)
 ```
 
 No secrets file lives in the repository, and `docker-compose.yml` reads none. The bot
