@@ -23,11 +23,23 @@
  *   - the route's requirement checklist or output contract changed since it
  *     was accepted (`requirements_digest`), or the resume format changed;
  *   - it is older than `RESUME_TTL_MS`.
- * The whole contract's records are deleted once its package seals.
+ * A record that is not reused is deleted at lookup. The whole contract's
+ * records are deleted once its package seals. Every package run first sweeps
+ * the store for records older than the TTL, so a failed request that is never
+ * repeated cannot leave records behind indefinitely.
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import type { StructuredContentRoute } from "@quantum-l9/bot-interop";
 import { z } from "zod";
@@ -111,14 +123,23 @@ export type ResumeMiss =
   | "requirements_changed"
   | "expired";
 
+export interface ResumeLoad {
+  record: AcceptedRouteRecord | null;
+  miss: ResumeMiss | null;
+}
+
 export interface StructuredContentResumeStore {
-  load(
-    lookup: ResumeLookup,
-    now: Date,
-  ): { record: AcceptedRouteRecord | null; miss: ResumeMiss | null };
+  /** Look a route up. A record that is not reused is deleted. */
+  load(lookup: ResumeLookup, now: Date): ResumeLoad;
   save(input: AcceptedRouteInput, now: Date): AcceptedRouteRecord;
   /** Delete every record of one contract (after its package sealed). */
   clear(contractPayloadDigest: string): void;
+  /**
+   * Delete every record older than `RESUME_TTL_MS` store-wide, and any
+   * contract directory left empty; returns the number deleted. Bounds disk use
+   * for contracts whose failed request is never repeated.
+   */
+  sweepExpired(now: Date): number;
 }
 
 /** Digest of the chain of routes accepted before position `n`. */
@@ -173,46 +194,56 @@ export function fileStructuredContentResumeStore(root?: string): StructuredConte
   const routeFile = (digest: string, routeId: string) =>
     path.join(contractDir(digest), `${sha256(routeId)}.json`);
 
+  const inspect = (lookup: ResumeLookup, now: Date): ResumeLoad => {
+    let raw: string;
+    try {
+      raw = readFileSync(routeFile(lookup.contract_payload_digest, lookup.route_id), "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return { record: null, miss: code === "ENOENT" ? "absent" : "unreadable" };
+    }
+    let parsed: AcceptedRouteRecord;
+    try {
+      const result = acceptedRouteRecordSchema.safeParse(JSON.parse(raw));
+      if (!result.success) return { record: null, miss: "unreadable" };
+      parsed = result.data;
+    } catch {
+      return { record: null, miss: "unreadable" };
+    }
+    const { record_digest, ...body } = parsed;
+    if (recordDigestOf(body) !== record_digest) return { record: null, miss: "digest_mismatch" };
+    if (
+      parsed.contract_payload_digest !== lookup.contract_payload_digest ||
+      parsed.route_id !== lookup.route_id ||
+      parsed.path !== lookup.path ||
+      parsed.position !== lookup.position ||
+      parsed.route.route_id !== lookup.route_id ||
+      parsed.route.path !== lookup.path
+    ) {
+      return { record: null, miss: "identity_mismatch" };
+    }
+    if (parsed.prior_digest !== lookup.prior_digest) {
+      return { record: null, miss: "prior_routes_changed" };
+    }
+    if (parsed.requirements_digest !== lookup.requirements_digest) {
+      return { record: null, miss: "requirements_changed" };
+    }
+    const acceptedAt = Date.parse(parsed.accepted_at);
+    if (Number.isNaN(acceptedAt) || now.getTime() - acceptedAt > RESUME_TTL_MS) {
+      return { record: null, miss: "expired" };
+    }
+    return { record: parsed, miss: null };
+  };
+
   return {
     load(lookup, now) {
-      let raw: string;
-      try {
-        raw = readFileSync(routeFile(lookup.contract_payload_digest, lookup.route_id), "utf8");
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        return { record: null, miss: code === "ENOENT" ? "absent" : "unreadable" };
+      const result = inspect(lookup, now);
+      // A record that will not be reused is deleted now: a regenerated route
+      // writes a fresh one, and nothing else would ever remove it.
+      if (result.miss !== null && result.miss !== "absent") {
+        rmSync(routeFile(lookup.contract_payload_digest, lookup.route_id), { force: true });
       }
-      let parsed: AcceptedRouteRecord;
-      try {
-        const result = acceptedRouteRecordSchema.safeParse(JSON.parse(raw));
-        if (!result.success) return { record: null, miss: "unreadable" };
-        parsed = result.data;
-      } catch {
-        return { record: null, miss: "unreadable" };
-      }
-      const { record_digest, ...body } = parsed;
-      if (recordDigestOf(body) !== record_digest) return { record: null, miss: "digest_mismatch" };
-      if (
-        parsed.contract_payload_digest !== lookup.contract_payload_digest ||
-        parsed.route_id !== lookup.route_id ||
-        parsed.path !== lookup.path ||
-        parsed.position !== lookup.position ||
-        parsed.route.route_id !== lookup.route_id ||
-        parsed.route.path !== lookup.path
-      ) {
-        return { record: null, miss: "identity_mismatch" };
-      }
-      if (parsed.prior_digest !== lookup.prior_digest) {
-        return { record: null, miss: "prior_routes_changed" };
-      }
-      if (parsed.requirements_digest !== lookup.requirements_digest) {
-        return { record: null, miss: "requirements_changed" };
-      }
-      const acceptedAt = Date.parse(parsed.accepted_at);
-      if (Number.isNaN(acceptedAt) || now.getTime() - acceptedAt > RESUME_TTL_MS) {
-        return { record: null, miss: "expired" };
-      }
-      return { record: parsed, miss: null };
+      return result;
     },
     save(input, now) {
       const body: Omit<AcceptedRouteRecord, "record_digest"> = {
@@ -235,5 +266,37 @@ export function fileStructuredContentResumeStore(root?: string): StructuredConte
     clear(contractPayloadDigest) {
       rmSync(contractDir(contractPayloadDigest), { recursive: true, force: true });
     },
+    sweepExpired(now) {
+      let deleted = 0;
+      for (const contract of entriesOf(base())) {
+        const dir = path.join(base(), contract);
+        for (const name of entriesOf(dir)) {
+          const file = path.join(dir, name);
+          try {
+            if (now.getTime() - statSync(file).mtimeMs > RESUME_TTL_MS) {
+              rmSync(file, { force: true });
+              deleted += 1;
+            }
+          } catch {
+            // Already gone (another writer cleared it): nothing to delete.
+          }
+        }
+        try {
+          rmdirSync(dir);
+        } catch {
+          // Not empty, or already gone: keep it.
+        }
+      }
+      return deleted;
+    },
   };
+}
+
+/** Directory entries, or none when the directory does not exist. */
+function entriesOf(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
 }

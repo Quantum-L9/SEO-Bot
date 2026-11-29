@@ -258,6 +258,7 @@ export async function createStructuredContentPackageWithEvidence(
   const accepted: ContentUnit[] = [];
   const resume = deps.resume === false ? null : (deps.resume ?? fileStructuredContentResumeStore());
   const now = deps.now ?? (() => new Date());
+  sweepExpiredResume(resume, now());
   const contractRef = refForArtifact(request.page_content_contract);
   // Record digests of the routes accepted so far, in contract order: a
   // resumed route must have been accepted after exactly these.
@@ -486,6 +487,19 @@ function persistAcceptedRoute(
     }
   }
   return `unpersisted:${input.route_id}:${input.position}`;
+}
+
+/** Best-effort, store-wide removal of expired records (bounded disk use). */
+function sweepExpiredResume(store: StructuredContentResumeStore | null, now: Date): void {
+  if (!store) return;
+  try {
+    store.sweepExpired(now);
+  } catch (error) {
+    logger.warn(
+      { error: error instanceof Error ? error.message : String(error) },
+      "Expired resume records could not be swept",
+    );
+  }
 }
 
 function clearResume(store: StructuredContentResumeStore | null, contractDigest: string): void {

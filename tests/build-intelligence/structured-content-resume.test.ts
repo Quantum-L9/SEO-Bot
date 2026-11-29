@@ -16,7 +16,15 @@
  *  3. Run evidence validates for a run that includes a judge re-ask.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -42,7 +50,11 @@ import {
 } from "../../src/build-intelligence/run-evidence-store.js";
 import { runIdFor } from "../../src/build-intelligence/run-llm-audit.js";
 import { createStructuredContentPackageWithEvidence } from "../../src/build-intelligence/structured-content.js";
-import { _setStructuredContentResumeRootForTests } from "../../src/build-intelligence/structured-content-resume.js";
+import {
+  _setStructuredContentResumeRootForTests,
+  fileStructuredContentResumeStore,
+  RESUME_TTL_MS,
+} from "../../src/build-intelligence/structured-content-resume.js";
 import { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 
 vi.mock("../../src/core/logger.js", () => ({
@@ -448,5 +460,51 @@ describe("SB-1 acceptance — run evidence validates for a run with a judge re-a
     expect(audit?.operations.CONTENT_VALIDATION).toHaveLength(
       evidence.route_results.reduce((sum, route) => sum + route.semantic_validation_calls, 0),
     );
+  });
+});
+
+/* ── 4. Bounded disk use ─────────────────────────────────────────────────────── */
+
+describe("SB-1 resume store — records do not accumulate", () => {
+  it("deletes a record that is not reused at lookup, and sweeps expired records store-wide", async () => {
+    const failing = deepSeek({ failRoute: "forecasting" });
+    await expect(produce(failing.llm, new LlmRunRecorder("first"))).rejects.toThrow();
+    const files = storedRecordFiles();
+    expect(files).toHaveLength(2);
+
+    const store = fileStructuredContentResumeStore(resumeRoot);
+    const later = new Date(Date.now() + RESUME_TTL_MS + 60_000);
+    const sealed = contract();
+    const lookup = {
+      contract_payload_digest: sealed.integrity.payload_digest,
+      route_id: "home",
+      path: "/",
+      position: 0,
+      prior_digest: "unused",
+      requirements_digest: "unused",
+    };
+    // The chain digest differs, so the record is refused, and deleted.
+    expect(store.load(lookup, new Date()).miss).toBe("prior_routes_changed");
+    expect(storedRecordFiles()).toHaveLength(1);
+
+    // A failed request that is never repeated is swept once it expires.
+    const stale = new Date(Date.now() - RESUME_TTL_MS - 60_000);
+    for (const file of storedRecordFiles()) utimesSync(file, stale, stale);
+    expect(store.sweepExpired(later)).toBe(1);
+    expect(storedRecordFiles()).toEqual([]);
+    expect(readdirSync(resumeRoot)).toEqual([]);
+  });
+
+  it("sweeps expired records of other contracts when any package runs", async () => {
+    const orphanDir = join(resumeRoot, "orphan-contract");
+    rmSync(orphanDir, { recursive: true, force: true });
+    mkdirSync(orphanDir, { recursive: true });
+    const orphan = join(orphanDir, "route.json");
+    writeFileSync(orphan, "{}");
+    const stale = new Date(Date.now() - RESUME_TTL_MS - 60_000);
+    utimesSync(orphan, stale, stale);
+
+    await produce(deepSeek({}).llm, new LlmRunRecorder(runIdFor(CLIENT, BUILD)));
+    expect(storedRecordFiles()).toEqual([]);
   });
 });
