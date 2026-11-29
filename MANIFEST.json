@@ -165,6 +165,15 @@
       "source_of_generation": null
     },
     {
+      "path": ".github/workflows/ci-full.yml",
+      "owner": "continuous-assurance",
+      "purpose": "GitHub workflow and repository automation",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": ".github/workflows/ci.yml",
       "owner": "continuous-assurance",
       "purpose": "GitHub workflow and repository automation",
@@ -4422,5 +4431,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "0d15902ab6abbf9cc9527e374bbb9ef6049ddd5c2827b7596eae74f50c56caf8"
+  "inventory_digest": "805743316706e5a7cbfa3995c2a52b2debb698b93185dd1863ed1fdf0abe0c27"
 }

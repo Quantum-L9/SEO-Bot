@@ -209,8 +209,8 @@ knows nothing about compose.
 
 Without services the suite skips and says how to start them.
 `LIVE_SERVICES_REQUIRED=1` turns that skip into a failure; the `gate5` job in
-`.github/workflows/ci.yml` sets it, so the gate cannot pass by finding nothing
-to do. CI uses Actions `services:` rather than the compose file — same images,
+`.github/workflows/ci-full.yml` (nightly and `workflow_dispatch`) sets it, so the
+gate cannot pass by finding nothing to do. CI uses Actions `services:` rather than the compose file — same images,
 no port mapping to keep in sync.
 
 ### Why it exists

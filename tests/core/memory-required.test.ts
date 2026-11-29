@@ -100,10 +100,10 @@ describe("memory is required", () => {
     expect(result.config?.L9_MEMORY_URL).toBe("https://graphiti.invalid");
   });
 
-  it("Gate 5 job env in ci.yml sets GRAPHITI_MCP_TOKEN so the alias can fire", () => {
+  it("Gate 5 job env in ci-full.yml sets GRAPHITI_MCP_TOKEN so the alias can fire", () => {
     const workflowPath = join(
       dirname(fileURLToPath(import.meta.url)),
-      "../../.github/workflows/ci.yml",
+      "../../.github/workflows/ci-full.yml",
     );
     const yml = readFileSync(workflowPath, "utf8");
     const gate5 = extractNamedJob(yml, "gate5");
