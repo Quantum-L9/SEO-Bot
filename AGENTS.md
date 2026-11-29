@@ -36,8 +36,9 @@ Authority order) — fix the stale rule.
 5. Other docs (README, CONTRIBUTING, MANIFEST, RUNBOOK).
 
 Executable truth beats prose. Some docs are known-stale: **CONTRIBUTING/README say `pnpm` — wrong,
-this repo is npm**; **MANIFEST.md is incomplete** (missing several `src/` files); `npm run seed`
-points at a `seed.ts` that does not exist. Follow the code; don't propagate the stale prose.
+this repo is npm**; **MANIFEST.md is incomplete** (missing several `src/` files). There is no
+`npm run seed` (its target `seed.ts` never existed; the script entry was removed). Follow the code;
+don't propagate the stale prose.
 
 ## 4. Navigation — canonical sources of truth
 
