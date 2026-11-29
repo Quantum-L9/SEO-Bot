@@ -25,6 +25,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import type { ContentSlot } from "@quantum-l9/bot-interop";
 import { z } from "zod";
 import {
   type OutputShapeHints,
@@ -111,12 +112,31 @@ const BATCH_ROUTE_HINTS: OutputShapeHints = {
   },
 };
 
-export function batchOutputContract(): {
+/**
+ * The rule a batch prompt states when the requester named the slots each route
+ * can present (bot-interop `available_slots`). The path names the real schema
+ * field, so it renames with it.
+ */
+export const AVAILABLE_SLOTS_RULE =
+  "route_shape.requirements[].target_slots: choose every slot from available_slots_by_route[route_id]; a slot that route cannot present is rejected";
+
+/**
+ * Batch output contract. `availableSlotsByRoute` is the requester's
+ * `available_slots`, keyed by route_id, for the batch routes that carry it.
+ * Absent (or naming no route), the contract is exactly the unconstrained one an
+ * older requester always received.
+ */
+export function batchOutputContract(
+  availableSlotsByRoute?: Readonly<Record<string, readonly ContentSlot[]>>,
+): {
   container: unknown;
   route_shape: unknown;
   rules: string[];
   content_slots: readonly string[];
+  available_slots_by_route?: Readonly<Record<string, readonly ContentSlot[]>>;
 } {
+  const constrained =
+    availableSlotsByRoute !== undefined && Object.keys(availableSlotsByRoute).length > 0;
   return {
     container: renderOutputShape(seoContentBlueprintRoutesSchema, BATCH_CONTAINER_HINTS),
     route_shape: renderOutputShape(seoContentBlueprintRouteSchema, BATCH_ROUTE_HINTS),
@@ -125,7 +145,9 @@ export function batchOutputContract(): {
       ...renderOutputRules(seoContentBlueprintRouteSchema, BATCH_ROUTE_HINTS).map(
         (rule) => `route_shape.${rule}`,
       ),
+      ...(constrained ? [AVAILABLE_SLOTS_RULE] : []),
     ],
     content_slots: SEO_BLUEPRINT_CONTENT_SLOTS,
+    ...(constrained ? { available_slots_by_route: availableSlotsByRoute } : {}),
   };
 }
