@@ -18,7 +18,10 @@ import type {
   VerifiedBusinessFact,
 } from "@quantum-l9/bot-interop";
 import { describe, expect, it } from "vitest";
-import { checkRouteGrounding } from "../../src/build-intelligence/claim-grounding.js";
+import {
+  checkRouteGrounding,
+  verifiedUrlHosts,
+} from "../../src/build-intelligence/claim-grounding.js";
 import { findContentFindings } from "../../src/build-intelligence/content-duplication.js";
 
 function fact(fact_id: string, key: string, value: VerifiedBusinessFact["value"]) {
@@ -242,5 +245,20 @@ describe("the protected defects still fail", () => {
   it("a verified credential is grounded when a fact asserts it", () => {
     const facts = [...FACTS, fact("f-lic", "licence", "Licensed master plumber, Maine")];
     expect(allFindings("Harbor Lane Plumbing is licensed in Maine.", facts)).toEqual([]);
+  });
+});
+
+describe("verified URL hosts", () => {
+  it("reads a host from a URL with trailing punctuation", () => {
+    expect([...verifiedUrlHosts([fact("f", "site_url", `${SITE}.`)])]).toEqual([
+      "harborlaneplumbing.com",
+    ]);
+  });
+
+  it("stays linear on a fact value with a long run of punctuation (CodeQL polynomial-regex alert)", () => {
+    const hostile = `a.co${"!".repeat(50_000)}x`;
+    const started = performance.now();
+    verifiedUrlHosts([fact("f", "note", hostile)]);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
