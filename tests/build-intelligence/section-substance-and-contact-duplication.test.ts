@@ -22,6 +22,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   FUNCTIONAL_COMPONENT_CLASSES,
+  isFaqContractSection,
   isFunctionalContractSection,
   routeRequirementChecklist,
   SUBSTANCE_MIN_WORDS,
@@ -32,6 +33,7 @@ import {
   DUPLICATE_MIN_WORDS,
   DUPLICATE_SIMILARITY,
   findContentFindings,
+  findContentReport,
 } from "../../src/build-intelligence/content-duplication.js";
 import { deterministicVerdict } from "../../src/build-intelligence/content-validator.js";
 import { STRUCTURED_CONTENT_OUTPUT_CONTRACT } from "../../src/build-intelligence/schema-guards.js";
@@ -43,7 +45,13 @@ import {
 
 function contractRoute(
   routeId: string,
-  sections: Array<{ id: string; component: string; functional?: boolean }>,
+  sections: Array<{
+    id: string;
+    component: string;
+    functional?: boolean;
+    renderer?: string;
+    slots?: Array<"service_overview" | "faq">;
+  }>,
   facts: VerifiedBusinessFact[] = THIN_FACTS,
 ): PageContentContractRoute {
   return {
@@ -64,12 +72,13 @@ function contractRoute(
       section_id: spec.id,
       component_class: spec.component,
       objective: spec.id,
-      slots: ["service_overview" as const],
+      slots: spec.slots ?? ["service_overview" as const],
       content_requirements: { requirement_ids: [], topics: [], entities: [], questions: [] },
       allowed_fact_ids: [],
       proof_requirements: [],
       acceptance_tests: [],
       ...(spec.functional === undefined ? {} : { functional: spec.functional }),
+      ...(spec.renderer === undefined ? {} : { renderer: spec.renderer }),
     })),
     internal_link_requirements: [],
     forbidden_claims: [],
@@ -196,6 +205,68 @@ describe("section substance: functional sections are exempt by component class",
         "service_area_map",
       ].sort(),
     );
+  });
+});
+
+describe("FAQ section: the contract's renderer decides when present", () => {
+  it("renderer faq makes an FAQ section; any other renderer does not, whatever the slots", () => {
+    const contract = contractRoute("help", [
+      { id: "a", component: "prose", renderer: "faq" },
+      { id: "b", component: "faq", renderer: "prose", slots: ["faq"] },
+    ]);
+    expect(contract.sections.map(isFaqContractSection)).toEqual([true, false]);
+  });
+
+  it("without a renderer, the component class or the faq slot is the fallback", () => {
+    const contract = contractRoute("help", [
+      { id: "a", component: "faq" },
+      { id: "b", component: "prose", slots: ["faq"] },
+      { id: "c", component: "prose" },
+    ]);
+    expect(contract.sections.map(isFaqContractSection)).toEqual([true, true, false]);
+  });
+});
+
+describe("duplication: no-repeat scope (exact across routes fails, near across routes warns)", () => {
+  const contract = (id: string) => contractRoute(id, [{ id: "hero", component: "hero" }]);
+  const ORIGINAL =
+    "We start at the fixture, work out how far the blockage sits, and clear it with a cable sized for that pipe.";
+  const REWORDED =
+    "We start at the fixture, work out how far the blockage sits, then clear it with a cable sized for the pipe.";
+  const one = (id: string, ...texts: string[]) =>
+    route(id, [
+      { id: "hero", blocks: texts.map((text) => ({ kind: "paragraph" as const, text })) },
+    ]);
+
+  it("the reworded pair is a near-duplicate, not an exact repeat", () => {
+    const report = findContentReport(
+      one("about", REWORDED),
+      contract("about"),
+      contentUnits(one("home", ORIGINAL)),
+    );
+    expect(report.findings).toEqual([]);
+    expect(report.warnings).toHaveLength(1);
+    expect(report.warnings[0]).toMatch(
+      /^DUPLICATE_CONTENT: sections\.hero\.blocks\[0\] \(paragraph\) repeats route "home"/,
+    );
+  });
+
+  it("an exact filler paragraph copied to a second route still fails", () => {
+    const report = findContentReport(
+      one("about", ORIGINAL),
+      contract("about"),
+      contentUnits(one("home", ORIGINAL)),
+    );
+    expect(report.warnings).toEqual([]);
+    expect(report.findings.join(" ")).toMatch(
+      /DUPLICATE_CONTENT: .* repeats route "home" .*\(100%/,
+    );
+  });
+
+  it("a near-duplicate within one route still fails", () => {
+    const report = findContentReport(one("home", ORIGINAL, REWORDED), contract("home"), []);
+    expect(report.warnings).toEqual([]);
+    expect(report.findings.join(" ")).toMatch(/DUPLICATE_CONTENT: sections\.hero\.blocks\[1\]/);
   });
 });
 

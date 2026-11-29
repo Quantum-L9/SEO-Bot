@@ -265,37 +265,79 @@ function comparableText(text: string, factWords: ReadonlySet<string>): string {
     .join(" ");
 }
 
+/** Findings fail the route; warnings are reported and fail nothing. */
+export interface ContentReport {
+  findings: string[];
+  warnings: string[];
+}
+
+/** Whether two texts are the same words in the same order (an exact repeat). */
+function isExactRepeat(left: string, right: string): boolean {
+  const words = contentWords(left);
+  return words.length >= DUPLICATE_MIN_WORDS && words.join(" ") === contentWords(right).join(" ");
+}
+
+/**
+ * Duplication and copy-hygiene report for one generated route. `accepted`
+ * holds the units of routes accepted earlier in the same package (generation
+ * is sequential per route).
+ *
+ * Converged no-repeat scope (campaign 8): a near-duplicate WITHIN the route
+ * and an exact repeat ACROSS routes are findings; a near-duplicate across
+ * routes (a reworded paragraph at or above the same 0.6 similarity) is a
+ * warning. Sentences that only restate verified contact facts are compared
+ * by neither.
+ */
+export function findContentReport(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+  accepted: readonly ContentUnit[],
+): ContentReport {
+  const units = contentUnits(route);
+  const body = units.filter((unit) => !isHeadingUnit(unit));
+  const headings = units.filter(isHeadingUnit);
+  const findings: string[] = [];
+  const warnings: string[] = [];
+  const factWords = contactFactWords(contractRoute);
+  const comparable = (candidate: ContentUnit) => comparableText(candidate.text, factWords);
+  const nearDuplicate = (text: string, others: readonly ContentUnit[]) => {
+    for (const other of others) {
+      const similarity = shingleSimilarity(text, comparable(other));
+      if (similarity !== null && similarity >= DUPLICATE_SIMILARITY) return { other, similarity };
+    }
+    return undefined;
+  };
+
+  body.forEach((unit, index) => {
+    const text = comparable(unit);
+    // Within the route: an earlier body unit, or any heading, restated.
+    const inRoute = nearDuplicate(text, [...headings, ...body.slice(0, index)]);
+    if (inRoute) {
+      findings.push(duplicateFinding(unit, inRoute.other, inRoute.similarity));
+      return;
+    }
+    // Across routes: an exact repeat fails; a near-duplicate is a warning.
+    const exact = accepted.find((other) => isExactRepeat(text, comparable(other)));
+    if (exact) {
+      findings.push(duplicateFinding(unit, exact, 1));
+      return;
+    }
+    const crossRoute = nearDuplicate(text, accepted);
+    if (crossRoute) warnings.push(duplicateFinding(unit, crossRoute.other, crossRoute.similarity));
+  });
+
+  findings.push(...mechanicsFindings(units, contractRoute));
+  return { findings, warnings };
+}
+
 /**
  * Every duplication and copy-hygiene finding for one generated route, as
- * repair evidence. `accepted` holds the units of routes already accepted
- * earlier in the same package (generation is sequential per route).
+ * repair evidence (the failing part of findContentReport).
  */
 export function findContentFindings(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
 ): string[] {
-  const units = contentUnits(route);
-  const body = units.filter((unit) => !isHeadingUnit(unit));
-  const headings = units.filter(isHeadingUnit);
-  const findings: string[] = [];
-  const factWords = contactFactWords(contractRoute);
-  const comparable = (candidate: ContentUnit) => comparableText(candidate.text, factWords);
-
-  body.forEach((unit, index) => {
-    // Within the route: an earlier body unit, or any heading, restated.
-    const earlier = [...headings, ...body.slice(0, index)];
-    const text = comparable(unit);
-    // Across routes: anything an earlier accepted route already said.
-    for (const other of [...earlier, ...accepted]) {
-      const similarity = shingleSimilarity(text, comparable(other));
-      if (similarity !== null && similarity >= DUPLICATE_SIMILARITY) {
-        findings.push(duplicateFinding(unit, other, similarity));
-        break;
-      }
-    }
-  });
-
-  findings.push(...mechanicsFindings(units, contractRoute));
-  return findings;
+  return findContentReport(route, contractRoute, accepted).findings;
 }

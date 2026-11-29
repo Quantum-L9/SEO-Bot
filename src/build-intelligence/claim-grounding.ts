@@ -598,6 +598,12 @@ export function checkRouteGrounding(
 export function isFaqContractSection(
   section: PageContentContractRoute["sections"][number],
 ): boolean {
+  // Converged rule (campaign 8): a section is an FAQ section if and only if
+  // the contract's renderer for it is the faq renderer. Until the shared
+  // contract carries that renderer (lane X-1), the component class or the
+  // `faq` slot is the fallback.
+  const renderer = (section as { renderer?: unknown }).renderer;
+  if (typeof renderer === "string") return renderer.trim().toLowerCase() === "faq";
   return section.component_class.trim().toLowerCase() === "faq" || section.slots.includes("faq");
 }
 
