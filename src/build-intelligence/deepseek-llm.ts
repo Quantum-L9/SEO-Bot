@@ -142,6 +142,8 @@ interface DeepSeekChatOverride {
   responseFormat: "json_object" | null;
   /** false returns a reply cut at its cap instead of throwing. */
   truncationIsError: boolean;
+  /** The caller's cancellation: aborts the dispatch and is never retried. */
+  signal?: AbortSignal;
 }
 
 /** Request fields for a chat call: thinking always stated, JSON format only when asked. */
@@ -171,6 +173,7 @@ export interface DeepSeekChatCall {
   attempt: OperationAttempt;
   recorder?: LlmRunRecorder;
   buildId?: string;
+  signal?: AbortSignal;
 }
 
 export interface DeepSeekChatResult {
@@ -181,6 +184,8 @@ export interface DeepSeekChatResult {
   reasoningTokens: number | null;
   /** Null when the provider reported no usage. */
   costUsd: number | null;
+  /** The reply did not finish (cut at its cap or interrupted); never parse it. */
+  incomplete: boolean;
 }
 
 /**
@@ -728,13 +733,16 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
             Accept: "application/json",
           },
           body,
-          signal: AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS),
+          signal: chat?.signal
+            ? AbortSignal.any([AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS), chat.signal])
+            : AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS),
         });
       } catch (error) {
-        // Timeout and network failures are transient by nature.
+        // Timeout and network failures are transient by nature; a caller's
+        // own cancellation is not, and is never retried.
         return failed(
           `DeepSeek request failed for ${operation} (${error instanceof Error ? error.name : "error"})`,
-          true,
+          chat?.signal?.aborted !== true,
         );
       }
       if (!response.ok) {
@@ -805,7 +813,8 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         response: { provider: DEEPSEEK_PROVIDER },
       });
       if (truncated && chat?.truncationIsError === false) {
-        // A free-text chat reply that hit its cap is returned, recorded as cut.
+        // A chat reply that did not finish is returned, recorded as cut; the
+        // LLM port records its billed usage, then refuses it if it was to be parsed.
         return { content, receipt: { ...measured, outcome: "OUTPUT_TRUNCATED" } };
       }
       if (truncated) {
@@ -830,6 +839,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
       if (!("error" in result)) return result;
       if (!result.retryable || transportRetry >= retry.max_retries) throw result.error;
       await sleep(transportBackoffMs(retry, transportRetry, result.retryAfterMs));
+      if (chat?.signal?.aborted) throw result.error;
     }
   }
 
@@ -939,7 +949,10 @@ export function createDeepSeekChat(
       {
         model: call.model,
         responseFormat: call.responseFormat ?? null,
-        truncationIsError: call.responseFormat === "json_object",
+        // A cut reply is returned, its receipt marked OUTPUT_TRUNCATED, so the
+        // caller can record the billed usage before it refuses the reply.
+        truncationIsError: false,
+        signal: call.signal,
       },
     );
     record(args, result.receipt);
@@ -950,6 +963,7 @@ export function createDeepSeekChat(
       completionTokens: result.receipt.completion_tokens,
       reasoningTokens: result.receipt.reasoning_tokens,
       costUsd: result.receipt.cost_usd,
+      incomplete: result.receipt.outcome === "OUTPUT_TRUNCATED",
     };
   };
 }

@@ -19,6 +19,7 @@ import {
 import { createDeepSeekAdapter } from "../../src/llm/adapters/deepseek.js";
 import { createRouterAdapter } from "../../src/llm/adapters/router.js";
 import { LlmSpendRefusedError, LlmTransportError } from "../../src/llm/errors.js";
+import { dailyCapGate } from "../../src/llm/index.js";
 import type { ProviderCall } from "../../src/llm/types.js";
 import { LlmOutputTruncatedError } from "../../src/services/llm-parse.js";
 
@@ -44,6 +45,7 @@ const ok = {
   completionTokens: 2,
   reasoningTokens: 0,
   costUsd: 0.00002,
+  incomplete: false,
 };
 
 describe("DeepSeek adapter", () => {
@@ -181,5 +183,102 @@ describe("Router adapter", () => {
     const fake = fakeRouterModule();
     const adapter = createRouterAdapter(options(fake.load));
     await expect(adapter.complete(call())).rejects.toBeInstanceOf(LlmTransportError);
+  });
+});
+
+describe("Router adapter: daily cap and cancellation", () => {
+  const routerModule = () => {
+    const execute = vi.fn(
+      async (
+        _task: unknown,
+        _system: string,
+        _user: string,
+        _options?: { signal?: AbortSignal },
+      ) => ({
+        content: "routed",
+        model: "routed-model",
+        provider: "openrouter",
+        inputTokens: 1,
+        outputTokens: 1,
+        totalTokens: 2,
+        cost: 0.001,
+        latencyMs: 1,
+        cached: false,
+        finishReason: "stop",
+      }),
+    );
+    class L9LLMRouter {
+      execute = execute;
+      initClient = vi.fn(async () => undefined);
+    }
+    return { execute, load: async () => ({ L9LLMRouter }) as never };
+  };
+  const routed = call({ routerClass: { task_type: "content_generation", complexity: "medium" } });
+  const baseOptions = {
+    openrouterApiKey: "synthetic-openrouter",
+    perplexityApiKey: "synthetic-perplexity",
+    budget: {
+      monthlyBudgetPerClient: 200,
+      weeklyTarget: 50,
+      weeklyHardCeiling: 100,
+      globalMonthlyHardCeiling: 2000,
+      surgeThreshold: 0.8,
+    },
+    providerTimeoutMs: 1000,
+  };
+
+  it("refuses before dispatch once today's spend reaches DAILY_SPEND_CAP", async () => {
+    const fake = routerModule();
+    const adapter = createRouterAdapter({
+      ...baseOptions,
+      loadRouterModule: fake.load,
+      beforeDispatch: dailyCapGate(5, async () => 5),
+    });
+    await expect(adapter.complete(routed)).rejects.toBeInstanceOf(LlmSpendRefusedError);
+    expect(fake.execute).not.toHaveBeenCalled();
+  });
+
+  it("refuses when today's spend cannot be read, rather than send uncapped", async () => {
+    const gate = dailyCapGate(5, async () => {
+      throw new Error("database unavailable");
+    });
+    await expect(gate("client-1")).rejects.toMatchObject({ code: "LLM_SPEND_REFUSED" });
+  });
+
+  it("passes with the cap disabled or not reached", async () => {
+    await expect(dailyCapGate(undefined, async () => 1e9)("c")).resolves.toBeUndefined();
+    await expect(dailyCapGate(0, async () => 1e9)("c")).resolves.toBeUndefined();
+    await expect(dailyCapGate(5, async () => 4.99)("c")).resolves.toBeUndefined();
+  });
+
+  it("forwards the caller's abort signal to the router", async () => {
+    const fake = routerModule();
+    const adapter = createRouterAdapter({ ...baseOptions, loadRouterModule: fake.load });
+    const controller = new AbortController();
+    await adapter.complete({ ...routed, signal: controller.signal });
+    expect(fake.execute.mock.calls[0]?.[3]).toEqual({ signal: controller.signal });
+  });
+});
+
+describe("DeepSeek adapter: billed cut replies and cancellation", () => {
+  it("returns a cut reply as incomplete so the port can record its usage", async () => {
+    const adapter = createDeepSeekAdapter(async () => ({
+      ...ok,
+      finishReason: "length",
+      incomplete: true,
+    }));
+    const reply = await adapter.complete(call());
+    expect(reply).toMatchObject({ incomplete: true, outputTokens: 2, costUsd: 0.00002 });
+  });
+
+  it("forwards the caller's abort signal", async () => {
+    const requests: DeepSeekChatCall[] = [];
+    const adapter = createDeepSeekAdapter(async (request) => {
+      requests.push(request);
+      return ok;
+    });
+    const controller = new AbortController();
+    await adapter.complete({ ...call(), signal: controller.signal });
+    expect(requests[0]?.signal).toBe(controller.signal);
   });
 });

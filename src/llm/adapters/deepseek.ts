@@ -50,6 +50,7 @@ export function createDeepSeekAdapter(chat: DeepSeekChat): LlmProviderAdapter {
           temperature: call.parameters.temperature,
           attempt: call.attempt,
           recorder: call.recorder,
+          signal: call.signal,
         });
       } catch (error) {
         // A cut JSON reply keeps its typed identity: never parsed, never repaired.
@@ -79,6 +80,7 @@ export function createDeepSeekAdapter(chat: DeepSeekChat): LlmProviderAdapter {
         outputTokens: result.completionTokens,
         reasoningTokens: result.reasoningTokens,
         costUsd: result.costUsd,
+        incomplete: result.incomplete,
       };
     },
   };
