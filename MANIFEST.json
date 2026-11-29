@@ -3855,6 +3855,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/seo-blueprint-first-party-gaps.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/seo-blueprint-output-contract.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4692,5 +4701,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "a306317326eaffc5c5dfcf08df279b7531683882c9642ed71b39f9351cd5d6fd"
+  "inventory_digest": "bf32287c94ca2f0470ea35b1329f5aab3a1049082b46a12bd3b45b8318e7e6bd"
 }
