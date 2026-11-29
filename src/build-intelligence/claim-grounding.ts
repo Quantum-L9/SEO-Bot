@@ -552,8 +552,10 @@ export function checkRouteGrounding(
 
   // 6. Empty or trivially short prose. An FAQ section renders the route-level
   //    faqs (the output contract puts Q&A ONLY there and lets the section carry
-  //    `blocks: []`), so its substance counts the faqs it renders. The 10-word
-  //    floor itself is unchanged.
+  //    `blocks: []`), so its substance counts the faqs it renders. A functional
+  //    section (form, CTA band, map, contact details) has no prose floor
+  //    (min_words 0, see isFunctionalContractSection). The 10-word floor
+  //    itself is unchanged for every other section.
   const sectionRules = new Map(checklist.sections.map((entry) => [entry.section_id, entry]));
   const routeFaqProse = route.faqs.flatMap((faq) => [faq.question, faq.answer]);
   for (const section of route.sections) {
@@ -596,7 +598,52 @@ export function checkRouteGrounding(
 export function isFaqContractSection(
   section: PageContentContractRoute["sections"][number],
 ): boolean {
+  // Converged rule (campaign 8): a section is an FAQ section if and only if
+  // the contract's renderer for it is the faq renderer. Until the shared
+  // contract carries that renderer (lane X-1), the component class or the
+  // `faq` slot is the fallback.
+  const renderer = (section as { renderer?: unknown }).renderer;
+  if (typeof renderer === "string") return renderer.trim().toLowerCase() === "faq";
   return section.component_class.trim().toLowerCase() === "faq" || section.slots.includes("faq");
+}
+
+/**
+ * Component classes whose section is purely functional — the renderer draws a
+ * form, a CTA band, a map or contact details, not prose — so the 10-word
+ * prose floor does not apply. Conservative local list, used until the
+ * page-content contract carries an explicit functional marker (shared-contract
+ * lane X-1); when a section carries a boolean `functional`, that wins.
+ */
+export const FUNCTIONAL_COMPONENT_CLASSES: ReadonlySet<string> = new Set([
+  "form",
+  "contact_form",
+  "lead_form",
+  "quote_form",
+  "booking_form",
+  "cta",
+  "cta_band",
+  "cta_banner",
+  "final_cta",
+  "map",
+  "location_map",
+  "service_area",
+  "service_area_map",
+  "contact_details",
+  "contact_info",
+  "confirmation",
+]);
+
+/** Whether a contract section is functional (no prose floor). */
+export function isFunctionalContractSection(
+  section: PageContentContractRoute["sections"][number],
+): boolean {
+  const marker = (section as { functional?: unknown }).functional;
+  if (typeof marker === "boolean") return marker;
+  const normalized = section.component_class
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  return FUNCTIONAL_COMPONENT_CLASSES.has(normalized);
 }
 
 /** Section ids of the route's FAQ sections. */
@@ -682,6 +729,8 @@ export interface SectionRequirementChecklist {
   section_id: string;
   /** Renders the route-level faqs: its substance counts them. */
   is_faq: boolean;
+  /** Form, CTA band, map or contact details: no prose floor (min_words 0). */
+  is_functional: boolean;
   min_words: number;
   /** Must appear literally (case-insensitive, whitespace-collapsed). */
   entities: string[];
@@ -859,7 +908,11 @@ export function routeRequirementChecklist(
     sections: contractRoute.sections.map((section) => ({
       section_id: section.section_id,
       is_faq: isFaqContractSection(section),
-      min_words: SUBSTANCE_MIN_WORDS,
+      is_functional: !isFaqContractSection(section) && isFunctionalContractSection(section),
+      min_words:
+        !isFaqContractSection(section) && isFunctionalContractSection(section)
+          ? 0
+          : SUBSTANCE_MIN_WORDS,
       entities: section.content_requirements.entities.filter((entity) => normalize(entity)),
       topics: section.content_requirements.topics
         .filter((topic) => normalize(topic))

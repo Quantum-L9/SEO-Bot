@@ -25,7 +25,7 @@ import type {
   StructuredContentRoute,
 } from "@quantum-l9/bot-interop";
 import { z } from "zod";
-import { PRESENTATION_LIMITS } from "./claim-grounding.js";
+import { PRESENTATION_LIMITS, SUBSTANCE_MIN_WORDS } from "./claim-grounding.js";
 import {
   keyPlacements,
   type OutputShapeHints,
@@ -326,7 +326,10 @@ export const STRUCTURED_CONTENT_OUTPUT_CONTRACT = [
   "  A section whose section_id is an FAQ section (e.g. faq) still carries only the allowed section",
   `  keys: blocks (intro prose, or []), plus optional ${optionalSectionKeys.join(", ")}.`,
   "  Never put a faqs key on a section. An FAQ section renders the route-level faqs, so its",
-  "  substance is its intro blocks plus those faqs: together they must say at least 10 words.",
+  `  substance is its intro blocks plus those faqs: together they must say at least ${SUBSTANCE_MIN_WORDS} words.`,
+  `- Section substance: every other section needs at least ${SUBSTANCE_MIN_WORDS} words of prose in its blocks.`,
+  "  The one exception is a functional section — its component is a form, a CTA band, a map or",
+  "  contact details, and it renders that component rather than prose: it may carry blocks: [].",
   `- Word limits for short rendered fields: internal_links[].anchor_text at most ${PRESENTATION_LIMITS.anchor_text} words (nav label),`,
   `  sections[].eyebrow at most ${PRESENTATION_LIMITS.eyebrow} words (rendered uppercase), sections[].cta.label at most ${PRESENTATION_LIMITS.cta_label} words (button).`,
   "- Every required entity must appear literally (case-insensitive) in the prose of the section",
@@ -351,8 +354,9 @@ export const STRUCTURED_CONTENT_OUTPUT_CONTRACT = [
   'example value is never a default. Write your content only over the "string" placeholders.',
   "FORBIDDEN field aliases: content, body, copy, html, paragraphs. Section prose exists",
   "exclusively inside blocks. sections[].blocks is REQUIRED on EVERY section — never",
-  "omit it, not even on the last section; a section with nothing to say still",
-  "carries blocks: []. Respond with ONLY the JSON object — no markdown fences.",
+  "omit it, not even on the last section. blocks: [] is valid only on a functional section",
+  `(or an FAQ section whose faqs carry the ${SUBSTANCE_MIN_WORDS} words); every other section`,
+  `needs at least ${SUBSTANCE_MIN_WORDS} words of prose in its blocks. Respond with ONLY the JSON object — no markdown fences.`,
 ].join("\n");
 
 export type _StructuredRouteParity =
