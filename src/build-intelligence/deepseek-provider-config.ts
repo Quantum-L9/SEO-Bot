@@ -75,23 +75,46 @@ export const DEFAULT_DEEPSEEK_PROVIDER_CONFIG: DeepSeekProviderConfig = Object.f
   transport_retry: Object.freeze({ max_retries: 3, base_delay_ms: 1_000, max_delay_ms: 16_000 }),
 }) as DeepSeekProviderConfig;
 
-/** The provider configuration is unreadable or invalid. Nothing is dispatched. */
+/** Why a provider configuration was refused. */
+export type DeepSeekProviderConfigFailure =
+  | "missing_file"
+  | "unreadable"
+  | "not_json"
+  | "schema_invalid"
+  | "model_without_pricing";
+
+/**
+ * The provider configuration is missing, unreadable or invalid, or names a
+ * model it does not price. Nothing is dispatched. `path` is the configured
+ * file, or null for the shipped default; `reason` says which check failed.
+ */
 export class DeepSeekProviderConfigError extends Error {
   readonly code = "DEEPSEEK_PROVIDER_CONFIG_INVALID";
-  constructor(message: string) {
-    super(message);
+  constructor(
+    readonly reason: DeepSeekProviderConfigFailure,
+    readonly path: string | null,
+    detail: string,
+  ) {
+    super(
+      `${DEEPSEEK_PROVIDER_CONFIG_PATH_ENV}=${path ?? "(shipped default)"}: ${reason}: ${detail}`,
+    );
     this.name = "DeepSeekProviderConfigError";
   }
 }
 
 /** Validate a configuration document, fail-closed. */
-export function parseDeepSeekProviderConfig(value: unknown): DeepSeekProviderConfig {
+export function parseDeepSeekProviderConfig(
+  value: unknown,
+  path: string | null = null,
+): DeepSeekProviderConfig {
   const parsed = deepSeekProviderConfigSchema.safeParse(value);
   if (!parsed.success) {
     throw new DeepSeekProviderConfigError(
-      `DeepSeek provider configuration is invalid: ${parsed.error.issues
+      "schema_invalid",
+      path,
+      parsed.error.issues
         .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
-        .join("; ")}`,
+        .join("; "),
     );
   }
   return parsed.data;
@@ -99,8 +122,8 @@ export function parseDeepSeekProviderConfig(value: unknown): DeepSeekProviderCon
 
 /**
  * The configuration in force: the file named by `DEEPSEEK_PROVIDER_CONFIG_PATH`
- * when set, otherwise the shipped default. A set but unreadable path is an
- * error, never a silent fallback to the default.
+ * when set, otherwise the shipped default. A set but missing or unreadable
+ * path is an error, never a silent fallback to the default.
  */
 export function loadDeepSeekProviderConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -111,21 +134,46 @@ export function loadDeepSeekProviderConfig(
   try {
     raw = readFileSync(file, "utf8");
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
     throw new DeepSeekProviderConfigError(
-      `${DEEPSEEK_PROVIDER_CONFIG_PATH_ENV} names an unreadable file (${
-        error instanceof Error ? error.message : String(error)
-      })`,
+      code === "ENOENT" ? "missing_file" : "unreadable",
+      file,
+      error instanceof Error ? error.message : String(error),
     );
   }
   let document: unknown;
   try {
     document = JSON.parse(raw);
   } catch {
+    throw new DeepSeekProviderConfigError("not_json", file, "the file is not JSON");
+  }
+  return parseDeepSeekProviderConfig(document, file);
+}
+
+/**
+ * Load and validate the provider configuration the process will use, failing
+ * with a typed `DeepSeekProviderConfigError` that names the path and reason.
+ * Beyond `loadDeepSeekProviderConfig` it also proves the model that would be
+ * dispatched (`DEEPSEEK_MODEL` when set, else `default_model`) has configured
+ * pricing. Intended for a boot-time check; the adapter calls it lazily with
+ * `{ requireModelPricing: false }`, since an unpriced model there is refused
+ * per call with its own attempt receipt.
+ */
+export function validateDeepSeekProviderConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { requireModelPricing?: boolean } = {},
+): DeepSeekProviderConfig {
+  const config = loadDeepSeekProviderConfig(env);
+  if (options.requireModelPricing === false) return config;
+  const model = env.DEEPSEEK_MODEL?.trim() || config.default_model;
+  if (!pricingFor(config, model)) {
     throw new DeepSeekProviderConfigError(
-      `${DEEPSEEK_PROVIDER_CONFIG_PATH_ENV} names a file that is not JSON`,
+      "model_without_pricing",
+      env[DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]?.trim() || null,
+      `model ${model} has no configured pricing`,
     );
   }
-  return parseDeepSeekProviderConfig(document);
+  return config;
 }
 
 /** Pricing for `model`, or null when the configuration prices no such model. */

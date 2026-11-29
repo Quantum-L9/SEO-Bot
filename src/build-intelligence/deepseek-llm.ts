@@ -26,8 +26,8 @@ import {
   DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
   type DeepSeekProviderConfig,
   DeepSeekProviderConfigError,
-  loadDeepSeekProviderConfig,
   pricingFor,
+  validateDeepSeekProviderConfig,
 } from "./deepseek-provider-config.js";
 import {
   clearSpendLedger,
@@ -449,7 +449,7 @@ function refusalOutcome(error: Error, fallback: ProviderAttemptOutcome): Provide
 /** Load the provider configuration, typing a failure as a provider error. */
 function providerConfigFrom(env: NodeJS.ProcessEnv): DeepSeekProviderConfig {
   try {
-    return loadDeepSeekProviderConfig(env);
+    return validateDeepSeekProviderConfig(env, { requireModelPricing: false });
   } catch (error) {
     if (error instanceof DeepSeekProviderConfigError) {
       throw new DeepSeekProviderConfigInvalidError(error.message);
@@ -492,7 +492,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
   ceilings?: DirectSpendCeilings;
   ledgerDir?: string;
   now?: () => Date;
-  /** Provider configuration; defaults to `loadDeepSeekProviderConfig(env)`. */
+  /** Provider configuration; defaults to `validateDeepSeekProviderConfig(env)` (lazy, without the model check). */
   providerConfig?: DeepSeekProviderConfig;
   /** Waits between transport retries; injected by tests. */
   sleep?: (ms: number) => Promise<void>;
