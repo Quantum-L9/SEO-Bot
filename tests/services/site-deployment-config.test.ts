@@ -23,6 +23,7 @@ const canonical = {
 describe("siteConfigFromStoredClient", () => {
   it("resolves secret references without persisting raw secrets", () => {
     const config = siteConfigFromStoredClient(canonical, {
+      SITE_CREDENTIAL_ENV_NAMES: "TENANT_GITHUB_TOKEN,TENANT_DEPLOY_HOOK",
       TENANT_GITHUB_TOKEN: "gh-token",
       TENANT_DEPLOY_HOOK: "https://api.vercel.com/hook",
     });
@@ -38,7 +39,11 @@ describe("siteConfigFromStoredClient", () => {
   it("fails closed when the schemaVersion is not the canonical v2 marker", () => {
     const config = siteConfigFromStoredClient(
       { site_deployment: { ...canonical.site_deployment, schemaVersion: "1.0" } },
-      { TENANT_GITHUB_TOKEN: "gh-token", TENANT_DEPLOY_HOOK: "https://api.vercel.com/hook" },
+      {
+        SITE_CREDENTIAL_ENV_NAMES: "TENANT_GITHUB_TOKEN,TENANT_DEPLOY_HOOK",
+        TENANT_GITHUB_TOKEN: "gh-token",
+        TENANT_DEPLOY_HOOK: "https://api.vercel.com/hook",
+      },
     );
     expect(config.dryRun).toBe(true);
   });
@@ -46,7 +51,10 @@ describe("siteConfigFromStoredClient", () => {
   it("fails closed when the repository contract is incomplete", () => {
     const config = siteConfigFromStoredClient(
       { site_deployment: { ...canonical.site_deployment, verifiedCommitSha: undefined } },
-      { TENANT_GITHUB_TOKEN: "gh-token" },
+      {
+        SITE_CREDENTIAL_ENV_NAMES: "TENANT_GITHUB_TOKEN,TENANT_DEPLOY_HOOK",
+        TENANT_GITHUB_TOKEN: "gh-token",
+      },
     );
     expect(config.dryRun).toBe(true);
   });
@@ -54,7 +62,10 @@ describe("siteConfigFromStoredClient", () => {
   it("fails closed when verification evidence is structurally incomplete", () => {
     const config = siteConfigFromStoredClient(
       { site_deployment: { ...canonical.site_deployment, contractDigest: undefined } },
-      { TENANT_GITHUB_TOKEN: "gh-token" },
+      {
+        SITE_CREDENTIAL_ENV_NAMES: "TENANT_GITHUB_TOKEN,TENANT_DEPLOY_HOOK",
+        TENANT_GITHUB_TOKEN: "gh-token",
+      },
     );
     expect(config.dryRun).toBe(true);
   });
@@ -76,6 +87,7 @@ describe("siteConfigFromStoredClient — fail-closed provenance table (GAP-009)"
   // under test. No NODE_ENV/SITE_DEPLOY_DRY_RUN here → the code's own guard is
   // what's exercised.
   const resolvingEnv: NodeJS.ProcessEnv = {
+    SITE_CREDENTIAL_ENV_NAMES: "TENANT_GITHUB_TOKEN,TENANT_DEPLOY_HOOK",
     TENANT_GITHUB_TOKEN: "gh-token",
     TENANT_DEPLOY_HOOK: "https://api.vercel.com/hook",
   };

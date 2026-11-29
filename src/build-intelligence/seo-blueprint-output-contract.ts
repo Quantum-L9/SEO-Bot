@@ -111,18 +111,35 @@ const BATCH_ROUTE_HINTS: OutputShapeHints = {
   },
 };
 
-export function batchOutputContract(): {
+/**
+ * First-party builds carry no market research, so `competitive_gaps` must be
+ * empty. The hint renders the array as `[]` (renderer grammar: a string hint
+ * on an array of objects) and moves this sentence into the rules, so the
+ * shape the model copies matches the check in `reconcileBatch`.
+ */
+export const FIRST_PARTY_COMPETITIVE_GAPS_HINT =
+  "must be exactly [] on this first-party build: market research was not requested, so never invent competitor gaps or donor domains";
+
+export interface BatchOutputContractOptions {
+  /** No competitive landscape: render `competitive_gaps` as the empty array. */
+  firstParty?: boolean;
+}
+
+export function batchOutputContract(options: BatchOutputContractOptions = {}): {
   container: unknown;
   route_shape: unknown;
   rules: string[];
   content_slots: readonly string[];
 } {
+  const routeHints: OutputShapeHints = options.firstParty
+    ? { ...BATCH_ROUTE_HINTS, competitive_gaps: FIRST_PARTY_COMPETITIVE_GAPS_HINT }
+    : BATCH_ROUTE_HINTS;
   return {
     container: renderOutputShape(seoContentBlueprintRoutesSchema, BATCH_CONTAINER_HINTS),
-    route_shape: renderOutputShape(seoContentBlueprintRouteSchema, BATCH_ROUTE_HINTS),
+    route_shape: renderOutputShape(seoContentBlueprintRouteSchema, routeHints),
     rules: [
       ...renderOutputRules(seoContentBlueprintRoutesSchema, BATCH_CONTAINER_HINTS),
-      ...renderOutputRules(seoContentBlueprintRouteSchema, BATCH_ROUTE_HINTS).map(
+      ...renderOutputRules(seoContentBlueprintRouteSchema, routeHints).map(
         (rule) => `route_shape.${rule}`,
       ),
     ],

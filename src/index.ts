@@ -93,6 +93,7 @@ export async function main(): Promise<void> {
 
 const INFISICAL_FAILURE_LABELS: Record<InfisicalBootFailure, string> = {
   bootstrap_incomplete: "bootstrap_incomplete",
+  insecure_site_url: "insecure_site_url",
   load_failed: "load_failed",
   not_loaded: "not_loaded",
 };
