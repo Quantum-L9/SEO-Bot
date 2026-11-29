@@ -5,12 +5,13 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "9b95cf33c4577fc489852667ef9e1dfd04ae7ea56e0a43d60807e56434c70c68",
+  "set_digest": "45969611e3129df7ac43aded9cc4cc870e09622f940c38ba79efec4fd30fd8b7",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
     "content-rules.ts": "0922f167c5bfa844cf1db4f65ad0fa3b1fe2d25bb5ec4633adfcd389cd7d410f",
     "handoff.ts": "cc7bb1986dd7423985a7a3f48c75bb466fee53a341788852d1e8b950e03f309c",
-    "index.ts": "01de418df1118d42945ac1bef0bc7d7b65b7e5fd8445f67998ed4facc2025504",
+    "index.ts": "4db42b394462b5796e5098955c9d2a5660c9a2645707bb0cf8cbb1cb4fa364a9",
+    "judge-report.ts": "bad1e690018b84f98cb1f10a78f559c8857f51968b6429ba116d29297665288d",
     "posthog-events.ts": "de753249339d34a6d90d9da91e2e136f1a8f850b419555d221363ffd088b397d",
     "website-intelligence.ts": "9d7b0109562e1f906986f6f5022e9c1852c813c58ecd030768f7f2dd53eef8d0"
   },
