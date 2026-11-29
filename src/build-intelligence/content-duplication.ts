@@ -25,7 +25,12 @@
  */
 
 import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-l9/bot-interop";
-import { buildFactCorpus } from "./claim-grounding.js";
+import {
+  buildFactCorpus,
+  stripVerifiedUrls,
+  verifiedUrlHosts,
+  withoutUrls,
+} from "./claim-grounding.js";
 
 /** Units shorter than this are never compared (checker parity). */
 export const DUPLICATE_MIN_WORDS = 8;
@@ -36,8 +41,11 @@ const SHINGLE_WORDS = 3;
 
 /**
  * Vocabulary that describes how the site is built rather than the business.
- * A term is allowed only when a verified business fact uses it (a developer
- * tools client may genuinely sell endpoints).
+ * Matched as whole words. A term is allowed only when a verified business
+ * fact uses it as a word (a developer tools client may genuinely sell
+ * endpoints) — a fact's URL does not count, so a verified site URL never
+ * licenses "https" in prose. A URL whose host is verified is removed from the
+ * copy before the check, so it never fires on the business's own link.
  */
 export const BUILD_MECHANICS_TERMS: readonly string[] = [
   "endpoint",
@@ -173,12 +181,25 @@ function duplicateFinding(unit: ContentUnit, other: ContentUnit, similarity: num
   );
 }
 
-function mechanicsFindings(units: readonly ContentUnit[], factCorpus: string): string[] {
+/** Build-mechanics terms no verified fact uses as a word (URLs excluded). */
+export function ungroundedMechanicsTerms(contractRoute: PageContentContractRoute): string[] {
+  const factWords = new Set(
+    contentWords(withoutUrls(buildFactCorpus(contractRoute.business_facts))),
+  );
+  return BUILD_MECHANICS_TERMS.filter((term) => !factWords.has(term) && !factWords.has(`${term}s`));
+}
+
+function mechanicsFindings(
+  units: readonly ContentUnit[],
+  contractRoute: PageContentContractRoute,
+): string[] {
   const findings: string[] = [];
+  const terms = ungroundedMechanicsTerms(contractRoute);
+  const hosts = verifiedUrlHosts(contractRoute.business_facts);
   for (const unit of units) {
-    const words = new Set(contentWords(unit.text));
-    for (const term of BUILD_MECHANICS_TERMS) {
-      if (words.has(term) && !factCorpus.includes(term)) {
+    const words = new Set(contentWords(stripVerifiedUrls(unit.text, hosts)));
+    for (const term of terms) {
+      if (words.has(term)) {
         findings.push(
           `BUILD_MECHANICS_IN_COPY: ${unit.location} says "${term}", which describes how the site ` +
             `is built, not the business: "${snippet(unit.text)}". Remove it and state availability plainly.`,
@@ -217,8 +238,6 @@ export function findContentFindings(
     }
   });
 
-  findings.push(
-    ...mechanicsFindings(units, buildFactCorpus(contractRoute.business_facts).toLowerCase()),
-  );
+  findings.push(...mechanicsFindings(units, contractRoute));
   return findings;
 }

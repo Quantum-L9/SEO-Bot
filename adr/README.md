@@ -22,6 +22,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 | [ADR-0014](ADR-0014-answer-engine-observation.md) | Answer Engine Observation Measurement Adapter | accepted | 2026-08-14 |
 | [ADR-0015](ADR-0015-reporting-sql-plane.md) | Reporting SQL Plane (governed read contract) | accepted | 2026-08-31 |
 | [ADR-0016](ADR-0016-intelligence-plane.md) | Intelligence Plane (the bot consumes its own SQL) | accepted | 2026-08-31 |
+| [ADR-0017](ADR-0017-deepseek-transport-retry.md) | Bounded Transport Retry in the Direct DeepSeek Adapter | proposed | 2026-11-29 |
 
 > ADR-0010–ADR-0014 form the `redesign-improve/v1` architecture pack
 > (accepted 2026-08-14). They amend ADR-0001 and ADR-0003; ADR-0001 through

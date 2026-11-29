@@ -55,6 +55,7 @@ function client(transport: (url: string, init: RequestInit) => Promise<Response>
     env: { DEEPSEEK_API_KEY: "test-key" },
     transport,
     ledgerDir,
+    sleep: () => Promise.resolve(),
   });
 }
 
@@ -217,12 +218,17 @@ describe("provider attempts spend invariant", () => {
     expect(doc).not.toBeNull();
     if (!doc) return;
     expect(doc.schema).toBe(PROVIDER_ATTEMPTS_SCHEMA);
-    expect(doc.attempt_count).toBe(3);
+    // Two priced replies, then the broken leg's first dispatch and its three
+    // bounded transport retries, each an unpriced receipt of its own.
+    expect(doc.attempt_count).toBe(6);
+    expect(second.providerAttemptReceipts().map((receipt) => receipt.transport_retry)).toEqual([
+      0, 1, 2, 3,
+    ]);
     const priced = [...first.providerAttemptReceipts(), ...second.providerAttemptReceipts()];
     const expected = priced.reduce((sum, receipt) => sum + (receipt.cost_usd ?? 0), 0);
     expect(doc.spend_usd).toBe(expected);
     expect(doc.spend_usd).toBeCloseTo(2 * ((1_000 * 1.32 + 100 * 3.96) / 1_000_000), 12);
-    expect(doc.unpriced_attempt_count).toBe(1);
+    expect(doc.unpriced_attempt_count).toBe(4);
     expect(doc.leg_failures).toHaveLength(1);
   });
 
@@ -233,11 +239,14 @@ describe("provider attempts spend invariant", () => {
       purpose: "p",
       batch: null,
       attempt: "initial" as const,
+      transport_retry: 0,
       provider: "deepseek",
       model: "deepseek-v4-pro",
       policy: "structured-json/thinking-disabled@1",
+      temperature: 0.3,
       max_tokens: 100,
       dispatched: true,
+      duration_ms: 12,
       finish_reason: "stop",
       prompt_tokens: 10,
       completion_tokens: 10,
@@ -265,6 +274,29 @@ describe("provider attempts spend invariant", () => {
         ...document,
         spend_usd: 0,
         attempts: [{ ...receipt, dispatched: false, cost_usd: 0 }],
+      }),
+    ).toThrow(ProviderAttemptsInvalidError);
+    // A dispatch always has a duration; a refusal never has one.
+    expect(() =>
+      assertProviderAttempts({
+        ...document,
+        spend_usd: 0.5,
+        attempts: [{ ...receipt, duration_ms: null }],
+      }),
+    ).toThrow(ProviderAttemptsInvalidError);
+    expect(() =>
+      assertProviderAttempts({
+        ...document,
+        spend_usd: 0,
+        attempts: [
+          {
+            ...receipt,
+            dispatched: false,
+            cost_usd: 0,
+            duration_ms: 3,
+            outcome: "SPEND_LEDGER_ERROR" as const,
+          },
+        ],
       }),
     ).toThrow(ProviderAttemptsInvalidError);
   });

@@ -182,7 +182,9 @@ export type ProviderAttemptOutcome =
   | "SCHEMA_INVALID"
   | "OUTPUT_TRUNCATED"
   | "TRANSPORT_ERROR"
+  | "BLANK_REPLY"
   | "SPEND_CAP_REFUSED"
+  | "SPEND_LEDGER_ERROR"
   | "PROVIDER_NOT_CONFIGURED";
 
 /**
@@ -198,12 +200,21 @@ export interface ProviderAttemptReceipt {
   /** `global-intent`, `batch-N`, or null when the purpose names no batch. */
   batch: string | null;
   attempt: OperationAttempt;
+  /**
+   * 0 for the first dispatch of a logical call, then 1, 2, ... for each
+   * bounded transport retry of it. A transport retry is not a content repair.
+   */
+  transport_retry: number;
   provider: string;
   model: string;
   /** Name of the typed per-operation provider policy this request used. */
   policy: string;
+  /** Sampling temperature sent, or null when none was sent. */
+  temperature: number | null;
   max_tokens: number;
   dispatched: boolean;
+  /** Wall time from dispatch to a read body or failure; null when not dispatched. */
+  duration_ms: number | null;
   finish_reason: string | null;
   prompt_tokens: number | null;
   completion_tokens: number | null;
