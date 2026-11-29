@@ -706,6 +706,9 @@ const LLM_TRANSPORT_FAILURE_NAMES = new Set([
   "TaskValidationError",
   "UnsafeImageUrlError",
   "DeepSeekTransportError",
+  "DeepSeekBlankReplyError",
+  "SpendLedgerIoError",
+  "DeepSeekProviderConfigInvalidError",
 ]);
 function isLlmTransportFailure(error: unknown): boolean {
   return error instanceof Error && LLM_TRANSPORT_FAILURE_NAMES.has(error.name);

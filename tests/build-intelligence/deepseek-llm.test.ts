@@ -144,24 +144,56 @@ describe("build-intelligence DeepSeek client", () => {
     ]);
   });
 
-  it("does not repair a transport failure or an HTTP error", async () => {
+  it("retries a transport failure as transport, never as a repair, and does not retry a 4xx", async () => {
+    const noWait = { sleep: () => Promise.resolve() };
     const aborted = vi.fn().mockRejectedValue(new DOMException("timed out", "TimeoutError"));
+    const timeoutRecorder = new LlmRunRecorder("timeout");
     await expect(
-      validateCall(deepSeekClient(undefined, { transport: aborted }), "timeout", 1),
+      deepSeekClient(undefined, { transport: aborted, ...noWait }).executePolicyJson(
+        "CONTENT_VALIDATION",
+        {
+          clientId: "client-timeout",
+          buildId: "build-timeout",
+          module: "test",
+          purpose: "validate",
+          systemPrompt: "json",
+          userPrompt: "route",
+          validate: (parsed) => parsed,
+          schemaRepairAttempts: 1,
+          recorder: timeoutRecorder,
+        },
+      ),
     ).rejects.toBeInstanceOf(DeepSeekTransportError);
-    expect(aborted).toHaveBeenCalledTimes(1);
+    // First dispatch plus the configured three transport retries.
+    expect(aborted).toHaveBeenCalledTimes(4);
     expect(aborted.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    const receipts = timeoutRecorder.providerAttemptReceipts();
+    expect(receipts.map((receipt) => receipt.transport_retry)).toEqual([0, 1, 2, 3]);
+    // Every dispatch is the initial call: the repair was never spent.
+    expect(receipts.every((receipt) => receipt.attempt === "initial")).toBe(true);
+    expect(receipts.every((receipt) => receipt.outcome === "TRANSPORT_ERROR")).toBe(true);
+    expect(receipts.every((receipt) => typeof receipt.duration_ms === "number")).toBe(true);
 
     const http = vi.fn().mockResolvedValue(new Response("no", { status: 503 }));
     await expect(
-      validateCall(deepSeekClient(undefined, { transport: http }), "http", 1),
+      validateCall(deepSeekClient(undefined, { transport: http, ...noWait }), "http", 1),
     ).rejects.toBeInstanceOf(DeepSeekTransportError);
-    expect(http).toHaveBeenCalledTimes(1);
+    expect(http).toHaveBeenCalledTimes(4);
+
+    const badRequest = vi.fn().mockResolvedValue(new Response("bad", { status: 400 }));
+    await expect(
+      validateCall(deepSeekClient(undefined, { transport: badRequest, ...noWait }), "400", 1),
+    ).rejects.toBeInstanceOf(DeepSeekTransportError);
+    expect(badRequest).toHaveBeenCalledTimes(1);
   });
 
   it("uses a transport error name structured-content treats as terminal", () => {
     const source = readFileSync("src/build-intelligence/structured-content.ts", "utf8");
     expect(source).toContain('"DeepSeekTransportError"');
+    // Blank replies and ledger I/O failures are provider/infrastructure faults:
+    // the producer must treat them as terminal, never spend a repair on them.
+    expect(source).toContain('"DeepSeekBlankReplyError"');
+    expect(source).toContain('"SpendLedgerIoError"');
     const error = new DeepSeekTransportError("down");
     expect(error.name).toBe("DeepSeekTransportError");
     expect(error).toBeInstanceOf(ProviderRequestError);
