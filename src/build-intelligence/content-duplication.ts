@@ -27,6 +27,8 @@
 import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-l9/bot-interop";
 import {
   buildFactCorpus,
+  isFaqContractSection,
+  isFunctionalContractSection,
   stripVerifiedUrls,
   verifiedUrlHosts,
   withoutUrls,
@@ -66,7 +68,16 @@ export interface ContentUnit {
   location: string;
   kind: HeadingKind | BodyKind;
   text: string;
+  /**
+   * What renders the unit's section, when the route's contract was known:
+   * `functional` (form, CTA band, map, contact details), `faq`, or `prose`.
+   * Route-level FAQ answers are always `faq`. Absent when the caller did not
+   * pass the contract; an absent role never relaxes a rule.
+   */
+  section_role?: SectionRole;
 }
+
+export type SectionRole = "functional" | "faq" | "prose";
 
 const HEADING_KINDS: ReadonlySet<string> = new Set(["heading", "subheading", "eyebrow"]);
 
@@ -128,18 +139,43 @@ function blockUnits(routeId: string, location: string, block: unknown): ContentU
 }
 
 /** Every heading and body unit of a route, in reading order. */
-export function contentUnits(route: StructuredContentRoute): ContentUnit[] {
+/** The role of each contract section of a route, by section id. */
+function sectionRoles(contractRoute: PageContentContractRoute): Map<string, SectionRole> {
+  return new Map(
+    contractRoute.sections.map((section) => [
+      section.section_id,
+      isFaqContractSection(section)
+        ? "faq"
+        : isFunctionalContractSection(section)
+          ? "functional"
+          : "prose",
+    ]),
+  );
+}
+
+/**
+ * Every heading and body unit of a route, in reading order. With the route's
+ * contract, each unit also carries its section's role.
+ */
+export function contentUnits(
+  route: StructuredContentRoute,
+  contractRoute?: PageContentContractRoute,
+): ContentUnit[] {
+  const roles = contractRoute ? sectionRoles(contractRoute) : undefined;
   const units: ContentUnit[] = [];
   for (const section of route.sections) {
     const at = `sections.${section.section_id}`;
+    const role = roles?.get(section.section_id);
+    const withRole = (unit: ContentUnit): ContentUnit =>
+      role ? { ...unit, section_role: role } : unit;
     for (const kind of ["eyebrow", "heading", "subheading"] as const) {
       const text = section[kind];
       if (typeof text === "string" && text.trim()) {
-        units.push({ route_id: route.route_id, location: `${at}.${kind}`, kind, text });
+        units.push(withRole({ route_id: route.route_id, location: `${at}.${kind}`, kind, text }));
       }
     }
     section.blocks.forEach((block, index) => {
-      units.push(...blockUnits(route.route_id, `${at}.blocks[${index}]`, block));
+      units.push(...blockUnits(route.route_id, `${at}.blocks[${index}]`, block).map(withRole));
     });
   }
   route.faqs.forEach((faq, index) => {
@@ -148,9 +184,19 @@ export function contentUnits(route: StructuredContentRoute): ContentUnit[] {
       location: `faqs[${index}].answer`,
       kind: "faq_answer",
       text: faq.answer,
+      section_role: "faq",
     });
   });
   return units;
+}
+
+/**
+ * Whether a unit sits where a repeated line is legitimate on a small site: a
+ * shared call-to-action or contact line in a functional section, or a shared
+ * answer in an FAQ section.
+ */
+function repeatTolerant(unit: ContentUnit): boolean {
+  return unit.section_role === "functional" || unit.section_role === "faq";
 }
 
 function snippet(text: string): string {
@@ -285,15 +331,18 @@ function isExactRepeat(left: string, right: string): boolean {
  * Converged no-repeat scope (campaign 8): a near-duplicate WITHIN the route
  * and an exact repeat ACROSS routes are findings; a near-duplicate across
  * routes (a reworded paragraph at or above the same 0.6 similarity) is a
- * warning. Sentences that only restate verified contact facts are compared
- * by neither.
+ * warning, and so is an exact repeat across routes when BOTH copies sit in a
+ * functional or FAQ section (a shared CTA line or FAQ answer). An accepted
+ * unit without a section role (contract not passed to contentUnits) is never
+ * tolerated, except a route-level FAQ answer. Sentences that only restate
+ * verified contact facts are compared by neither.
  */
 export function findContentReport(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
 ): ContentReport {
-  const units = contentUnits(route);
+  const units = contentUnits(route, contractRoute);
   const body = units.filter((unit) => !isHeadingUnit(unit));
   const headings = units.filter(isHeadingUnit);
   const findings: string[] = [];
@@ -316,10 +365,13 @@ export function findContentReport(
       findings.push(duplicateFinding(unit, inRoute.other, inRoute.similarity));
       return;
     }
-    // Across routes: an exact repeat fails; a near-duplicate is a warning.
+    // Across routes: an exact repeat fails — unless both copies sit in
+    // functional or FAQ sections, where it is a warning; a near-duplicate is
+    // a warning.
     const exact = accepted.find((other) => isExactRepeat(text, comparable(other)));
     if (exact) {
-      findings.push(duplicateFinding(unit, exact, 1));
+      const tolerated = repeatTolerant(unit) && repeatTolerant(exact);
+      (tolerated ? warnings : findings).push(duplicateFinding(unit, exact, 1));
       return;
     }
     const crossRoute = nearDuplicate(text, accepted);

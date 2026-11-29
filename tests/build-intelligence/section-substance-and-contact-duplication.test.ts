@@ -202,6 +202,7 @@ describe("section substance: functional sections are exempt by component class",
         "location_map",
         "map",
         "quote_form",
+        "service_area",
         "service_area_map",
       ].sort(),
     );
@@ -267,6 +268,71 @@ describe("duplication: no-repeat scope (exact across routes fails, near across r
     const report = findContentReport(one("home", ORIGINAL, REWORDED), contract("home"), []);
     expect(report.warnings).toEqual([]);
     expect(report.findings.join(" ")).toMatch(/DUPLICATE_CONTENT: sections\.hero\.blocks\[1\]/);
+  });
+});
+
+describe("duplication: exact cross-route repeats in functional or FAQ sections are warnings", () => {
+  const CTA_LINE =
+    "Book a visit online or call us and we will confirm a time that suits your schedule.";
+  const sections = [
+    { id: "story", component: "prose" },
+    { id: "cta", component: "cta" },
+  ];
+  const routeWith = (id: string, section: string, text: string, faqs: string[] = []) => ({
+    ...route(id, [
+      { id: "story", blocks: section === "story" ? [{ kind: "paragraph" as const, text }] : [] },
+      { id: "cta", blocks: section === "cta" ? [{ kind: "paragraph" as const, text }] : [] },
+    ]),
+    faqs: faqs.map((answer) => ({ question: "How do I book a visit?", answer })),
+  });
+  const report = (first: StructuredContentRoute, second: StructuredContentRoute) =>
+    findContentReport(
+      second,
+      contractRoute(second.route_id, sections),
+      contentUnits(first, contractRoute(first.route_id, sections)),
+    );
+
+  it("the same CTA line in the CTA section of two routes is a warning", () => {
+    const result = report(routeWith("home", "cta", CTA_LINE), routeWith("about", "cta", CTA_LINE));
+    expect(result.findings).toEqual([]);
+    expect(result.warnings.join(" ")).toMatch(/DUPLICATE_CONTENT: sections\.cta\.blocks\[0\]/);
+  });
+
+  it("the same FAQ answer on two routes is a warning", () => {
+    const result = report(
+      routeWith("home", "none", "", [CTA_LINE]),
+      routeWith("about", "none", "", [CTA_LINE]),
+    );
+    expect(result.findings).toEqual([]);
+    expect(result.warnings.join(" ")).toMatch(/DUPLICATE_CONTENT: faqs\[0\]\.answer/);
+  });
+
+  it("the same line in a prose section of two routes still fails", () => {
+    const result = report(
+      routeWith("home", "story", CTA_LINE),
+      routeWith("about", "story", CTA_LINE),
+    );
+    expect(result.warnings).toEqual([]);
+    expect(result.findings.join(" ")).toMatch(/DUPLICATE_CONTENT: sections\.story\.blocks\[0\]/);
+  });
+
+  it("a line repeated from a prose section into a CTA section still fails (both must be functional or FAQ)", () => {
+    const result = report(
+      routeWith("home", "story", CTA_LINE),
+      routeWith("about", "cta", CTA_LINE),
+    );
+    expect(result.warnings).toEqual([]);
+    expect(result.findings).toHaveLength(1);
+  });
+
+  it("an earlier route's units without a contract are never tolerated", () => {
+    const result = findContentReport(
+      routeWith("about", "cta", CTA_LINE),
+      contractRoute("about", sections),
+      contentUnits(routeWith("home", "cta", CTA_LINE)),
+    );
+    expect(result.warnings).toEqual([]);
+    expect(result.findings).toHaveLength(1);
   });
 });
 

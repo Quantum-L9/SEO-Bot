@@ -409,7 +409,16 @@ describe("canary8 regression — cross-route duplicates across the QAP routes", 
 
     // The copied draft is repaired once, with the exact evidence, and seals.
     const repair = seen.find((call) => call.routeId === "crm-transformation" && call.repair);
-    expect(repair?.evidence.filter((line) => line.startsWith("DUPLICATE_CONTENT"))).toHaveLength(5);
+    // Four findings: the copied process steps and intro. The copied route-level
+    // FAQ answer is no longer one of them — under the converged no-repeat rule
+    // (campaign 8 CTO directive) an exact repeat across routes is a warning when
+    // both copies are FAQ answers, so it fails nothing and is not repair evidence.
+    expect(repair?.evidence.filter((line) => line.startsWith("DUPLICATE_CONTENT"))).toHaveLength(4);
+    expect(
+      repair?.evidence.filter(
+        (line) => line.startsWith("DUPLICATE_CONTENT") && line.includes("faqs["),
+      ),
+    ).toEqual([]);
     expect(evidence.repaired_route_ids).toEqual(["crm-transformation"]);
 
     // No body unit of 8+ words repeats anywhere in the sealed package.

@@ -626,6 +626,7 @@ export const FUNCTIONAL_COMPONENT_CLASSES: ReadonlySet<string> = new Set([
   "final_cta",
   "map",
   "location_map",
+  "service_area",
   "service_area_map",
   "contact_details",
   "contact_info",
