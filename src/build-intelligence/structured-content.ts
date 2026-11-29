@@ -24,6 +24,7 @@ import {
   assertIntelligenceArtifactIntegrity,
   type PageContentContractArtifact,
   type PageContentContractRoute,
+  type PageContentContractV1,
   refForArtifact,
   type SEOContentBlueprintArtifact,
   type StructuredContentPackageArtifact,
@@ -66,6 +67,7 @@ import {
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
+import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
 import {
   type SchemaFailure,
   STRUCTURED_CONTENT_OUTPUT_CONTRACT,
@@ -1020,6 +1022,7 @@ async function generateRoute(
       ),
       ...earlierRouteCopy(priorUnits),
       ...routeSpecificFraming(contractRoute, earlierContractRoutes(request, contractRoute)),
+      ...renderedSiteRulesBlock(request.page_content_contract.payload, contractRoute.route_id),
       ...repairBlock,
     },
     null,
@@ -2085,4 +2088,17 @@ function routePassed(
 
 function dedupe(values: string[]): string[] {
   return [...new Set(values)].sort(byCodeUnit);
+}
+
+/**
+ * The rendered-site rules the page-content contract carries for this route
+ * (rendered-site-rules-prompt.ts), as a prompt block; empty when the contract
+ * carries none, so an older contract's prompt is unchanged.
+ */
+function renderedSiteRulesBlock(
+  contract: PageContentContractV1,
+  routeId: string,
+): { rendered_site_rules?: ReturnType<typeof renderedSiteRulesPrompt> } {
+  const rules = renderedSiteRulesPrompt(contract, routeId);
+  return rules ? { rendered_site_rules: rules } : {};
 }
