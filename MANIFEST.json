@@ -2847,6 +2847,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/structured-content-resume.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/structured-content.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3693,6 +3702,24 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/fixtures/thin-facts-plumbing.replies.json",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/fixtures/thin-facts-plumbing.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/grounding-honest-prose.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3810,6 +3837,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/section-substance-and-contact-duplication.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/seo-blueprint-output-contract.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3883,6 +3919,15 @@
     },
     {
       "path": "tests/build-intelligence/structured-content-repair-regression.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/structured-content-resume.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4638,5 +4683,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "c249de69619f06900e197171e07fe649ef31809c3273bf1db1874393094db4fc"
+  "inventory_digest": "a75afa588b18726ccbcb6ab8b2396a2f7b10855290871b86074a9dff491f517f"
 }
