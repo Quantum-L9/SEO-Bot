@@ -238,6 +238,44 @@ describe("LLM port: usage rows and memory", () => {
     expect(recordUsage.mock.calls[0]?.[0].cost).toBeCloseTo(bound, 12);
   });
 
+  it("keeps a completed call when its usage row cannot be written", async () => {
+    const warn = vi.fn();
+    const recordUsage = vi.fn(async () => {
+      throw new Error("database unavailable");
+    });
+    const { port: p, deepseek } = port({ recordUsage, warn });
+    const response = await p.complete(request());
+    expect(response.content).toBe('{"ok":true}');
+    expect(deepseek.calls).toHaveLength(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("could not be written"),
+      expect.objectContaining({ error: "database unavailable" }),
+    );
+  });
+
+  it("reports a provider cost it was not given instead of passing it off silently", async () => {
+    const config = withProfile(
+      "aeo-content",
+      { provider: "router", model: "content-medium", parameters: { max_output_tokens: 1000 } },
+      { models: { "content-medium": { task_type: "content_generation", complexity: "medium" } } },
+    );
+    const warn = vi.fn();
+    const router = fakeAdapter("router", [reply({ costUsd: null })]);
+    const p = new LlmPort({
+      config,
+      deepseekPricing,
+      adapters: async () => router,
+      recordUsage: async () => undefined,
+      warn,
+    });
+    const response = await p.complete(request("aeo-content"));
+    expect(response.costUsd).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("cost not reported"),
+      expect.objectContaining({ provider: "router" }),
+    );
+  });
+
   it("appends memory context to the system prompt", async () => {
     const { port: p, deepseek } = port({ hydrateMemory: async () => "\n[memory]" });
     await p.complete(request());

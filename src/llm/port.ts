@@ -67,6 +67,16 @@ export interface LlmPortDependencies {
   /** Memory context appended to the system prompt. */
   hydrateMemory?: (clientId: string, request: LlmRequest) => Promise<string>;
   recordUsage?: (record: LlmUsageRecord) => Promise<void>;
+  /**
+   * Receives conditions the port reports but never fails a call on: a usage
+   * row that could not be written, or a cost the provider did not report.
+   * Defaults to `process.emitWarning`.
+   */
+  warn?: (message: string, detail: Record<string, unknown>) => void;
+}
+
+function defaultWarn(message: string, detail: Record<string, unknown>): void {
+  process.emitWarning(`${message} ${JSON.stringify(detail)}`, { code: "LLM_PORT_WARNING" });
 }
 
 export interface LlmJsonOptions<T> {
@@ -96,9 +106,11 @@ function usageCost(
   reply: ProviderReply,
   promptBytes: number,
   maxOutputTokens: number,
-): number {
+): number | null {
   if (reply.costUsd !== null) return reply.costUsd;
-  if (resolved.provider !== "deepseek") return 0;
+  // The router reports a cost on every reply; an unpriced provider with no
+  // reported cost has no honest figure, so the caller is told it is unknown.
+  if (resolved.provider !== "deepseek") return null;
   return (
     (promptBytes * resolved.pricing.input_per_mtok +
       maxOutputTokens * resolved.pricing.output_per_mtok) /
@@ -186,15 +198,7 @@ export class LlmPort {
     const promptBytes =
       Buffer.byteLength(systemPrompt, "utf8") + Buffer.byteLength(request.userPrompt, "utf8");
     const costUsd = usageCost(resolved, reply, promptBytes, maxOutputTokens);
-    await this.deps.recordUsage?.({
-      clientId: request.clientId,
-      module: request.module,
-      tier: request.usageTier ?? "standard",
-      purpose: `[${request.module}] ${request.purpose}`,
-      inputTokens: reply.inputTokens ?? 0,
-      outputTokens: reply.outputTokens ?? 0,
-      cost: costUsd,
-    });
+    await this.recordUsage(request, resolved, reply, costUsd);
     if (structured && incomplete(reply, maxOutputTokens)) {
       throw new LlmOutputTruncatedError({
         operation: `profile:${resolved.profile}`,
@@ -248,6 +252,45 @@ export class LlmPort {
         true,
       );
       return options.validate(parseJsonFromLlm<unknown>(second.content));
+    }
+  }
+
+  /**
+   * Best effort, as `LlmService.logUsage` was: the call has already been made
+   * and charged, so a failed usage write is reported, never turned into a
+   * failed call that a retried job would pay for again.
+   */
+  private async recordUsage(
+    request: LlmRequest,
+    resolved: ResolvedProfile,
+    reply: ProviderReply,
+    costUsd: number | null,
+  ): Promise<void> {
+    if (!this.deps.recordUsage) return;
+    const warn = this.deps.warn ?? defaultWarn;
+    if (costUsd === null) {
+      warn("LLM cost not reported by the provider; usage row records 0", {
+        provider: resolved.provider,
+        profile: resolved.profile,
+        purpose: request.purpose,
+      });
+    }
+    try {
+      await this.deps.recordUsage({
+        clientId: request.clientId,
+        module: request.module,
+        tier: request.usageTier ?? "standard",
+        purpose: `[${request.module}] ${request.purpose}`,
+        inputTokens: reply.inputTokens ?? 0,
+        outputTokens: reply.outputTokens ?? 0,
+        cost: costUsd ?? 0,
+      });
+    } catch (error) {
+      warn("LLM usage row could not be written; the completed call stands", {
+        profile: resolved.profile,
+        purpose: request.purpose,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 }
