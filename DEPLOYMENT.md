@@ -23,8 +23,16 @@ The project is structured as a simple monorepo:
 git clone <your-repo>
 cd l9-seo-bot
 cp .env.example .env
-nano .env # Add your API keys (OpenRouter, Perplexity, DataForSEO)
+nano .env # Infisical machine identity (INFISICAL_*), or every required key for a vault-less run
 ```
+
+Production boots from Infisical: set only `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`
+and `INFISICAL_PROJECT_ID` (plus `INFISICAL_ENV`), and keep every other secret in the
+SEO-Bot Infisical project. With the bootstrap set the bot fails closed: it stops with
+`InfisicalBootError` if the vault cannot be read, and no other line of `.env` is used. The
+keys required at boot, and the ones that are optional (`OPENROUTER_API_KEY`,
+`PERPLEXITY_API_KEY`, `DEEPSEEK_API_KEY`), are listed in `RUNBOOK.md` under "Infisical".
+`.env` is git-ignored; never commit it.
 
 ### 2. Automated Deployment
 
