@@ -24,6 +24,7 @@ import {
   assertIntelligenceArtifactIntegrity,
   type PageContentContractArtifact,
   type PageContentContractRoute,
+  type PageContentContractV1,
   refForArtifact,
   type SEOContentBlueprintArtifact,
   type StructuredContentPackageArtifact,
@@ -66,6 +67,7 @@ import {
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
+import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
 import {
   type SchemaFailure,
   STRUCTURED_CONTENT_OUTPUT_CONTRACT,
@@ -271,7 +273,7 @@ export async function createStructuredContentPackageWithEvidence(
       path: contractRoute.path,
       position,
       prior_digest: priorDigest(acceptedRecordDigests),
-      requirements_digest: routeRequirementsDigest(contractRoute),
+      requirements_digest: routeRequirementsDigest(contractRoute, contract),
     };
     const stored = resume ? resumedRoute(resume, lookup, contractRoute, accepted, now()) : null;
     let produced: ProducedRoute;
@@ -399,10 +401,18 @@ export async function createStructuredContentPackageWithEvidence(
 
 /**
  * The rule surface a route is generated and judged against: its rendered
- * requirement checklist and the output contract. A change to either (a new
- * gate vocabulary, a new presentation limit) invalidates a stored route.
+ * requirement checklist, the output contract and, when the contract carries
+ * them, the rendered-site rules the prompt states for the route. A change to
+ * any of them (a new gate vocabulary, a new presentation limit, a new rule the
+ * prompt states) invalidates a stored route, so a route written without an
+ * instruction is never resumed into a run that gives it. A route with no
+ * rendered-site rules keeps the digest it always had.
  */
-function routeRequirementsDigest(contractRoute: PageContentContractRoute): string {
+export function routeRequirementsDigest(
+  contractRoute: PageContentContractRoute,
+  contract: PageContentContractV1,
+): string {
+  const renderedRules = renderedSiteRulesPrompt(contract, contractRoute.route_id);
   return requirementsDigest([
     JSON.stringify(
       renderRequirementChecklist(
@@ -411,6 +421,7 @@ function routeRequirementsDigest(contractRoute: PageContentContractRoute): strin
       ),
     ),
     STRUCTURED_CONTENT_OUTPUT_CONTRACT,
+    ...(renderedRules ? [JSON.stringify(renderedRules)] : []),
   ]);
 }
 
@@ -1020,6 +1031,7 @@ async function generateRoute(
       ),
       ...earlierRouteCopy(priorUnits),
       ...routeSpecificFraming(contractRoute, earlierContractRoutes(request, contractRoute)),
+      ...renderedSiteRulesBlock(request.page_content_contract.payload, contractRoute.route_id),
       ...repairBlock,
     },
     null,
@@ -2085,4 +2097,17 @@ function routePassed(
 
 function dedupe(values: string[]): string[] {
   return [...new Set(values)].sort(byCodeUnit);
+}
+
+/**
+ * The rendered-site rules the page-content contract carries for this route
+ * (rendered-site-rules-prompt.ts), as a prompt block; empty when the contract
+ * carries none, so an older contract's prompt is unchanged.
+ */
+function renderedSiteRulesBlock(
+  contract: PageContentContractV1,
+  routeId: string,
+): { rendered_site_rules?: ReturnType<typeof renderedSiteRulesPrompt> } {
+  const rules = renderedSiteRulesPrompt(contract, routeId);
+  return rules ? { rendered_site_rules: rules } : {};
 }
