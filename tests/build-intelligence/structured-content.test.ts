@@ -1213,6 +1213,7 @@ describe("StructuredContentPackage — per-route generation ownership", () => {
         repair_attempts: 0,
         semantic_validation_calls: 1,
         schema_failure_count: 0,
+        resumed: false,
       },
     ]);
   });
@@ -1233,6 +1234,7 @@ describe("StructuredContentPackage — per-route generation ownership", () => {
         repair_attempts: 1,
         semantic_validation_calls: 2,
         schema_failure_count: 0,
+        resumed: false,
       },
       {
         route_id: "services",
@@ -1241,6 +1243,7 @@ describe("StructuredContentPackage — per-route generation ownership", () => {
         repair_attempts: 0,
         semantic_validation_calls: 1,
         schema_failure_count: 0,
+        resumed: false,
       },
     ]);
     // The package total is the SUM of the per-route counts — never their source.

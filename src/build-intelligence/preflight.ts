@@ -26,7 +26,10 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { WEBSITE_INTELLIGENCE_PROTOCOL } from "@quantum-l9/bot-interop";
+import {
+  BOT_INTEROP_CONTRACT_DIGEST,
+  WEBSITE_INTELLIGENCE_PROTOCOL,
+} from "@quantum-l9/bot-interop";
 
 const require = createRequire(import.meta.url);
 
@@ -48,6 +51,13 @@ export interface PreflightReport {
   service: string;
   version: string;
   bot_interop_version?: string;
+  /**
+   * Digest of the bot-interop contract source set this build was compiled
+   * from (contracts/BOT_INTEROP_PARITY.json set_digest). Website-Bot rejects a
+   * peer whose digest differs from its own, so two bots on different contract
+   * revisions stop at preflight instead of failing mid-run.
+   */
+  bot_interop_contract_digest: string;
   llm_router_version?: string;
   capabilities: {
     competitive_landscape: boolean;
@@ -294,6 +304,7 @@ export function runPreflight(contractSeen: boolean): PreflightReport {
     service: "SEO-Bot",
     version: packageVersion("l9-seo-bot") ?? "unknown",
     bot_interop_version: packageVersion("@quantum-l9/bot-interop"),
+    bot_interop_contract_digest: BOT_INTEROP_CONTRACT_DIGEST,
     llm_router_version: packageVersion("@quantum-l9/llm-router"),
     capabilities: {
       competitive_landscape: pass("competitive_landscape_capability"),
