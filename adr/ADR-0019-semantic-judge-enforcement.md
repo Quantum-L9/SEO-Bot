@@ -142,6 +142,22 @@ In advisory mode a judge objection does not set
 enforce, and a package is sealed only when they pass. The judge's own verdict
 is carried by its report, never folded into the block.
 
+### 7. Delivery and order of checks
+- The structured-content endpoint returns the producer's report beside the
+  sealed artifact, as one additive top-level field `structured_content_report`
+  (`l9.seo-bot-structured-content-report/v1`: `judge_enforcement`,
+  `judge_reports`, `content_warnings`). The artifact's own fields and its
+  integrity are unchanged; the report is never inside the sealed payload.
+  The typed 422 bodies `CONTENT_REQUIREMENT_UNSATISFIED` and
+  `STRUCTURED_CONTENT_SHAPE_INVALID` keep their fields and add the same report,
+  covering every route judged before the failure. Each judge report delivered
+  this way records `disposition.returned_to_caller: true`.
+- `content_warnings` are the deterministic warnings on the accepted routes
+  (cross-route near-duplicates; exact repeats in functional or FAQ sections):
+  reported, failing nothing.
+- The duplication and copy-hygiene check runs before the judge. A draft it
+  already fails is not judged, and its report is `not_run` with the reason.
+
 ## Rationale
 - An LLM verdict without a located reason can neither be acted on by a repair
   nor checked by a person. Requiring a verifiable location and evidence before
