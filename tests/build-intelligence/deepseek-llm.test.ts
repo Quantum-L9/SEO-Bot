@@ -190,6 +190,10 @@ describe("build-intelligence DeepSeek client", () => {
   it("uses a transport error name structured-content treats as terminal", () => {
     const source = readFileSync("src/build-intelligence/structured-content.ts", "utf8");
     expect(source).toContain('"DeepSeekTransportError"');
+    // Blank replies and ledger I/O failures are provider/infrastructure faults:
+    // the producer must treat them as terminal, never spend a repair on them.
+    expect(source).toContain('"DeepSeekBlankReplyError"');
+    expect(source).toContain('"SpendLedgerIoError"');
     const error = new DeepSeekTransportError("down");
     expect(error.name).toBe("DeepSeekTransportError");
     expect(error).toBeInstanceOf(ProviderRequestError);
