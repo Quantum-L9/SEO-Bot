@@ -5,7 +5,7 @@
  */
 
 /**
- * Semantic-judge enforcement and the evidence-bound judge (ADR-0018; campaign 8
+ * Semantic-judge enforcement and the evidence-bound judge (ADR-0019; campaign 8
  * lane SB-2b, operator decisions D7 and D8).
  *
  * Every run goes through the real build-intelligence DeepSeek client on a fake

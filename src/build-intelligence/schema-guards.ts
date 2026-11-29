@@ -365,7 +365,7 @@ export type _StructuredRouteParity =
 /* ── Semantic content-validation verdict (model-produced) ───────────────────── */
 
 /**
- * One critique entry from the semantic judge (ADR-0018). A finding is located
+ * One critique entry from the semantic judge (ADR-0019). A finding is located
  * by a contract section id plus a span quoted from the judged route, or by a
  * contract requirement id; `observed` is the evidence. The judge's location is
  * a claim: the report verifies it against the judged text and the contract,

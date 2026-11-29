@@ -14,7 +14,7 @@
  *
  * SEMANTIC (CONTENT_VALIDATION, requiresSearch=false): an LLM judge reviews
  * topic, entity, question, proof, claim and search-intent coverage against the
- * clamped contract requirements and returns a critique (ADR-0018). Under the
+ * clamped contract requirements and returns a critique (ADR-0019). Under the
  * default `advisory` enforcement it blocks nothing; under `blocking` only its
  * located, evidenced critical/major findings block.
  *
@@ -45,7 +45,7 @@ import {
  * `unsupported_claims` are deterministic findings only. The semantic judge's
  * critique travels in its judge report; in blocking mode its supported
  * critical/major findings are also listed in `judge_failed_requirements`
- * (ADR-0018). A record written before ADR-0018 omits the field: no judge
+ * (ADR-0019). A record written before ADR-0019 omits the field: no judge
  * finding blocked it.
  */
 export interface RouteValidationVerdict {
@@ -134,7 +134,7 @@ function structuralFailures(
  * already removed what the facts cannot satisfy) and the route's search
  * intent. The raw `search_context.topics` and `entities` are deliberately NOT
  * sent: they re-import demands the contract filtered out, and the judge then
- * failed routes on exactly those (ADR-0018). The raw SEO blueprint route is
+ * failed routes on exactly those (ADR-0019). The raw SEO blueprint route is
  * withheld for the same reason.
  */
 export function judgeRequirementView(
@@ -194,7 +194,7 @@ const JUDGE_SYSTEM_PROMPT =
  * Semantic validation for a single route (CONTENT_VALIDATION op, no search).
  * The model receives only the generated route + the clamped contract
  * requirements + the allowed facts — never raw competitor pages. It returns a
- * per-route critique (ADR-0018).
+ * per-route critique (ADR-0019).
  */
 export async function validateRouteSemantics(
   route: StructuredContentRoute,
@@ -267,7 +267,7 @@ export interface RouteValidation {
  * deterministic finding the caller holds, such as a cross-route duplicate).
  *
  * The judge is then asked once. Its reply never clears a deterministic
- * failure. In blocking mode its supported critical/major findings (ADR-0018)
+ * failure. In blocking mode its supported critical/major findings (ADR-0019)
  * become `judge_failed_requirements`; in advisory mode they block nothing. A
  * reply that cannot be parsed or validated (after the client's own schema
  * retry) is recorded as an unusable, inconclusive verdict and blocks nothing.

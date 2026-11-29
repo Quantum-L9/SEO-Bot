@@ -131,7 +131,7 @@ const ROUTE_PROSE: Readonly<Record<string, string>> = {
 /**
  * A repair rewrites the copy: the fakes return this revision when the prompt
  * carries repair instructions. A judge is never re-asked about identical text
- * (ADR-0018), so a fake repair that returned the first draft unchanged would
+ * (ADR-0019), so a fake repair that returned the first draft unchanged would
  * be judged by the first verdict again.
  */
 function revised(route: StructuredContentRoute): StructuredContentRoute {
@@ -182,7 +182,7 @@ const pass: ContentValidationVerdict = {
   failed_requirements: [],
 };
 /**
- * An evidenced judge objection (ADR-0018): located by a span quoted from the
+ * An evidenced judge objection (ADR-0019): located by a span quoted from the
  * hero prose of every generated route, with what was observed. It blocks only
  * under blocking enforcement; the two bare strings beside it are recorded as
  * unsupported opinions and block nothing.
@@ -753,8 +753,8 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(userPrompts[1]).toContain("Fix ONLY the items below");
   });
 
-  it("an acceptance-test-shaped judge flag with no location neither repairs nor vetoes, in either mode (golden run #47; ADR-0018)", async () => {
-    // Before ADR-0018 this unlocated flag spent the route's one repair and
+  it("an acceptance-test-shaped judge flag with no location neither repairs nor vetoes, in either mode (golden run #47; ADR-0019)", async () => {
+    // Before ADR-0019 this unlocated flag spent the route's one repair and
     // was then filtered at the seal. A bare flag is now an unsupported
     // opinion: kept in the judge report, never fed to a repair.
     const acceptanceFail: ContentValidationVerdict = {
@@ -820,7 +820,7 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(counts.gen).toBe(2);
   });
 
-  it("a bare proof-requirement echo neither repairs nor vetoes the seal (golden run #50; ADR-0018)", async () => {
+  it("a bare proof-requirement echo neither repairs nor vetoes the seal (golden run #50; ADR-0019)", async () => {
     const proofEcho: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
@@ -837,7 +837,7 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(evidence.judge_reports?.[0]?.findings[0]?.unsupported_opinion).toBe(true);
   });
 
-  it("aggregated coverage/proof echoes cannot veto the seal or spend the repair (golden run #52; ADR-0018)", async () => {
+  it("aggregated coverage/proof echoes cannot veto the seal or spend the repair (golden run #52; ADR-0019)", async () => {
     const aggregated: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
@@ -858,7 +858,7 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(evidence.judge_reports?.[0]?.findings).toHaveLength(3);
   });
 
-  it("a requirement-id finding with evidence drives the repair and still vetoes in blocking mode; a bare id does not (golden run #53; ADR-0018)", async () => {
+  it("a requirement-id finding with evidence drives the repair and still vetoes in blocking mode; a bare id does not (golden run #53; ADR-0019)", async () => {
     // A contract requirement id is a location. Named as a finding, with what
     // was observed, it is evidence; listed bare it is an unsupported opinion.
     const reqFinding: ContentValidationVerdict = {
@@ -901,7 +901,7 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(evidence.repair_attempts).toBe(0);
   });
 
-  it("an evidenced missing-proof finding still vetoes the seal in blocking mode when the section lacks the proof (ADR-0018)", async () => {
+  it("an evidenced missing-proof finding still vetoes the seal in blocking mode when the section lacks the proof (ADR-0019)", async () => {
     const payload = structuredClone(makeContract().payload);
     payload.routes[0]!.sections[0]!.proof_requirements = ["bondedlicensure"];
     const contract = sealIntelligenceArtifact({

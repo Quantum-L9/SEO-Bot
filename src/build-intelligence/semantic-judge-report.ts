@@ -6,7 +6,7 @@
 
 /**
  * The semantic judge's critique, in the shared `l9.judge-report/v1` shape
- * (ADR-0018; campaign 8 section 10a, operator decision D8).
+ * (ADR-0019; campaign 8 section 10a, operator decision D8).
  *
  * The judge's reply is a claim about the route, not a fact about it. This
  * module verifies every finding against the judged text and the contract

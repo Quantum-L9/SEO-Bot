@@ -174,7 +174,7 @@ export interface StructuredContentEvidence {
    * totals above count only calls made in this run.
    */
   resumed_route_ids?: string[];
-  /** Semantic-judge enforcement the run was produced under (ADR-0018). */
+  /** Semantic-judge enforcement the run was produced under (ADR-0019). */
   judge_enforcement?: JudgeEnforcement;
   /**
    * One shared `l9.judge-report/v1` report per judged (or deliberately not
@@ -637,7 +637,7 @@ async function produceRoute(args: {
   // Validation of each exact text already validated for this route. The
   // verdict on a text is a function of that text and the contract, so a draft
   // identical to an earlier one (a repair that returned the same copy) reuses
-  // it: the judge is never asked twice about the same text (ADR-0018).
+  // it: the judge is never asked twice about the same text (ADR-0019).
   const validatedTexts = new Map<string, RouteValidation>();
   const validateFinalText = async (route: StructuredContentRoute): Promise<RouteValidation> => {
     scrubIdentifierFactValues(route, contractRoute.business_facts);
@@ -723,7 +723,7 @@ async function produceRoute(args: {
   //    never both, so a route consumes at most two generation calls. The
   //    repair prompt carries the exact failure evidence and the output
   //    contract again. Judge findings reach it only in blocking mode, and only
-  //    the supported ones (ADR-0018).
+  //    the supported ones (ADR-0019).
   const judgeFailures = verdict.judge_failed_requirements ?? [];
   const lastDraft = drafts.at(-1);
   if (lastDraft && judgeFailures.length > 0) lastDraft.fedToRepair = true;
@@ -778,7 +778,7 @@ async function produceRoute(args: {
   //    ungrounded credential phrases, then re-validate once. No LLM authoring,
   //    no second repair. A remediation that changed nothing is not
   //    re-validated: the verdict on that exact text is already known, and the
-  //    judge is never re-asked about unchanged text (ADR-0018).
+  //    judge is never re-asked about unchanged text (ADR-0019).
   let acceptedRoute = repaired;
   if (!routePassed(repaired, contractRoute, verdict)) {
     const before = JSON.stringify(repaired);
@@ -2195,7 +2195,7 @@ function routePassed(
   enforceAcceptanceTests = false,
 ): boolean {
   // Judge findings that block (blocking mode only) are not subject to the
-  // grounding filters below: they are already evidence-checked (ADR-0018).
+  // grounding filters below: they are already evidence-checked (ADR-0019).
   if ((verdict.judge_failed_requirements ?? []).length > 0) return false;
   const grounded = groundedVerdict(route, contractRoute, verdict, { enforceAcceptanceTests });
   return grounded.contract_passed && grounded.seo_blueprint_passed;
