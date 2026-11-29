@@ -244,8 +244,50 @@ describe("SEOContentBlueprint — requirements target only available slots", () 
     }
   });
 
+  it("constrains only the routes that carry available_slots in a mixed batch", async () => {
+    // home and revops are unconstrained; their requirements target faq,
+    // which no constrained route could present, and the batch still seals.
+    const mixed = QAP_ROUTES.map((route) =>
+      route.route_id === "home" || route.route_id === "revops"
+        ? { route_id: route.route_id, path: route.path, purpose: route.purpose }
+        : route,
+    );
+    const { result, prompts, transport } = await run(
+      () => (routeId) =>
+        routeId === "home" || routeId === "revops" ? ["faq"] : available(routeId).slice(0, 1),
+      mixed,
+    );
+    await result;
+    expect(transport).toHaveBeenCalledTimes(3);
+    for (const prompt of prompts) expect(prompt).not.toContain(REJECTED);
+    const batchOne = JSON.parse(prompts[1] ?? "{}") as {
+      output_contract: { rules: string[]; available_slots_by_route: Record<string, unknown> };
+    };
+    expect(Object.keys(batchOne.output_contract.available_slots_by_route).sort()).toEqual([
+      "crm-transformation",
+      "how-it-works",
+    ]);
+    // The rule the model reads says an unlisted route is unconstrained.
+    expect(AVAILABLE_SLOTS_RULE).toContain("not listed there is unconstrained");
+    expect(batchOne.output_contract.rules).toContain(AVAILABLE_SLOTS_RULE);
+  });
+
+  it("keeps a __proto__ route id in the serialized slot map", () => {
+    const contract = batchOutputContract({
+      availableSlotsByRoute: new Map([["__proto__", ["conversion"] as ContentSlot[]]]),
+    });
+    const serialized = JSON.parse(JSON.stringify(contract)) as {
+      available_slots_by_route: Record<string, unknown>;
+    };
+    expect(Object.keys(serialized.available_slots_by_route)).toEqual(["__proto__"]);
+    expect(contract.rules).toContain(AVAILABLE_SLOTS_RULE);
+  });
+
   it("renders the unconstrained batch contract exactly when no route is constrained", () => {
     expect(batchOutputContract({})).toEqual(batchOutputContract());
+    expect(batchOutputContract({ availableSlotsByRoute: new Map() })).toEqual(
+      batchOutputContract(),
+    );
     expect(batchOutputContract().rules).not.toContain(AVAILABLE_SLOTS_RULE);
     expect(batchOutputContract()).not.toHaveProperty("available_slots_by_route");
   });

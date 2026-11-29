@@ -699,7 +699,7 @@ function reconcileBatch(
   intentById: Map<string, GlobalRouteIntentRoute>,
   options: {
     firstParty: boolean;
-    availableSlotsByRoute?: Readonly<Record<string, readonly ContentSlot[]>>;
+    availableSlotsByRoute?: ReadonlyMap<string, readonly ContentSlot[]>;
   },
 ): SEOContentBlueprintRoute[] {
   // Slot vocabulary is enforced here: `target_slots` is a zod enum over the
@@ -756,7 +756,7 @@ function reconcileBatch(
       );
     }
   }
-  assertTargetSlotsAvailable(routes, options.availableSlotsByRoute ?? {});
+  assertTargetSlotsAvailable(routes, options.availableSlotsByRoute ?? new Map());
   return routes;
 }
 
@@ -767,10 +767,12 @@ function reconcileBatch(
  */
 function availableSlotsForBatch(
   batch: SEOContentBlueprintRequestRoute[],
-): Record<string, readonly ContentSlot[]> {
-  const byRoute: Record<string, readonly ContentSlot[]> = {};
+): Map<string, readonly ContentSlot[]> {
+  // A Map, not an object: route ids are request data, and an object would
+  // route a "__proto__" id through the prototype setter.
+  const byRoute = new Map<string, readonly ContentSlot[]>();
   for (const route of batch) {
-    if (route.available_slots !== undefined) byRoute[route.route_id] = route.available_slots;
+    if (route.available_slots !== undefined) byRoute.set(route.route_id, route.available_slots);
   }
   return byRoute;
 }
@@ -784,11 +786,11 @@ function availableSlotsForBatch(
  */
 function assertTargetSlotsAvailable(
   routes: SEOContentBlueprintRoute[],
-  availableSlotsByRoute: Readonly<Record<string, readonly ContentSlot[]>>,
+  availableSlotsByRoute: ReadonlyMap<string, readonly ContentSlot[]>,
 ): void {
   const violations: string[] = [];
   for (const route of routes) {
-    const available = availableSlotsByRoute[route.route_id];
+    const available = availableSlotsByRoute.get(route.route_id);
     if (available === undefined) continue;
     for (const requirement of route.requirements) {
       const unavailable = unavailableTargetSlots(requirement.target_slots, available);

@@ -127,7 +127,7 @@ export const FIRST_PARTY_COMPETITIVE_GAPS_HINT =
  * field, so it renames with it.
  */
 export const AVAILABLE_SLOTS_RULE =
-  "route_shape.requirements[].target_slots: choose every slot from available_slots_by_route[route_id]; a slot that route cannot present is rejected";
+  "route_shape.requirements[].target_slots: for a route_id listed in available_slots_by_route, choose every slot from that route's list; a slot that route cannot present is rejected. A route_id not listed there is unconstrained";
 
 export interface BatchOutputContractOptions {
   /** No competitive landscape: render `competitive_gaps` as the empty array. */
@@ -137,7 +137,7 @@ export interface BatchOutputContractOptions {
    * that carry it. Absent (or naming no route), the contract is exactly the
    * unconstrained one an older requester always received.
    */
-  availableSlotsByRoute?: Readonly<Record<string, readonly ContentSlot[]>>;
+  availableSlotsByRoute?: ReadonlyMap<string, readonly ContentSlot[]>;
 }
 
 export function batchOutputContract(options: BatchOutputContractOptions = {}): {
@@ -148,8 +148,7 @@ export function batchOutputContract(options: BatchOutputContractOptions = {}): {
   available_slots_by_route?: Readonly<Record<string, readonly ContentSlot[]>>;
 } {
   const { availableSlotsByRoute } = options;
-  const constrained =
-    availableSlotsByRoute !== undefined && Object.keys(availableSlotsByRoute).length > 0;
+  const constrained = availableSlotsByRoute !== undefined && availableSlotsByRoute.size > 0;
   const routeHints: OutputShapeHints = options.firstParty
     ? { ...BATCH_ROUTE_HINTS, competitive_gaps: FIRST_PARTY_COMPETITIVE_GAPS_HINT }
     : BATCH_ROUTE_HINTS;
@@ -164,6 +163,8 @@ export function batchOutputContract(options: BatchOutputContractOptions = {}): {
       ...(constrained ? [AVAILABLE_SLOTS_RULE] : []),
     ],
     content_slots: SEO_BLUEPRINT_CONTENT_SLOTS,
-    ...(constrained ? { available_slots_by_route: availableSlotsByRoute } : {}),
+    // Object.fromEntries defines own properties, so any route_id (even
+    // "__proto__") survives into the serialized prompt.
+    ...(constrained ? { available_slots_by_route: Object.fromEntries(availableSlotsByRoute) } : {}),
   };
 }
