@@ -555,16 +555,36 @@ Do **not** ask humans for a second PAT when AWS `openclaw-igorbot/github#token` 
 
 ## Infisical
 
-Secrets hydrate via `src/core/secrets.ts` → `@quantum-l9/infisical-config`
-(`hydrateSecretsIfConfigured`, `overwrite: false` — same contract as Website-Bot ADR-0009).
-See `adr/ADR-0009-infisical-secrets-plane.md`.
+Secrets hydrate via `bootstrapEnvironment()` (`src/core/boot.ts`) →
+`src/core/secrets.ts` → `@quantum-l9/infisical-config`, before any configuration is
+validated, on every entry point. See `adr/ADR-0009-infisical-secrets-plane.md` and its
+2026-11-29 amendment.
 
-**Bootstrap (required for vault hydration):** `INFISICAL_CLIENT_ID`,
-`INFISICAL_CLIENT_SECRET`, `INFISICAL_PROJECT_ID` (+ optional `INFISICAL_ENV=prod`).
+**Bootstrap:** `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET`, `INFISICAL_PROJECT_ID`
+(+ optional `INFISICAL_ENV=prod`, `INFISICAL_SECRET_PATH`, and `INFISICAL_SITE_URL`, which
+must be https).
+
+**Boot requirements:**
+
+- With the bootstrap set the secrets plane is **fail-closed**: a partial bootstrap, a
+  failed login or fetch, or an http `INFISICAL_SITE_URL` stops the process with
+  `InfisicalBootError (INFISICAL_BOOT_FAILED <failure>)`. The bot does not fall back to a
+  local `.env`; in this mode only the `INFISICAL_*` lines of `.env` are read.
+- Configuration then validates the hydrated environment and exits naming every missing
+  or invalid key. Required at boot: `DATABASE_URL`, `REDIS_URL`, `POSTHOG_API_URL`,
+  `POSTHOG_PERSONAL_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD`,
+  `PAGESPEED_API_KEY`, and with `L9_MEMORY_MODE=required` (the default) `L9_MEMORY_URL`
+  and `L9_MEMORY_TOKEN`. `L9_MEMORY_URL` and `DEEPSEEK_BASE_URL` must be https (memory may
+  use plain http on loopback only).
+- Optional at boot: `OPENROUTER_API_KEY`, `PERPLEXITY_API_KEY` (the router modules and the
+  AEO Perplexity observation fail when called, naming the key) and `DEEPSEEK_API_KEY`
+  (build-intelligence preflight and producers refuse without it).
+- A handoff's `env://NAME` credential reference resolves only `GITHUB_TOKEN`,
+  `VERCEL_DEPLOY_HOOK` or a name listed in `SITE_CREDENTIAL_ENV_NAMES`.
 
 | Surface | Source |
 |---|---|
-| GitHub Actions | Repo secrets `INFISICAL_*` injected into `autonomy-ops.yml` (and any runtime job) |
+| GitHub Actions | Repo secrets `INFISICAL_*` injected into any runtime job that boots the bot (none today: `autonomy-ops.yml` is a secret-free verification gate) |
 | Agents / local | AWS `openclaw-igorbot/infisical-seo-bot#client_id|client_secret|project_id` via `l9-aws-secrets` → export `INFISICAL_*` |
 | Vault contents | SEO-Bot Infisical project only — **not** the Website-Bot project |
 
