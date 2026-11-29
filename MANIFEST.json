@@ -426,6 +426,15 @@
       "source_of_generation": null
     },
     {
+      "path": "adr/ADR-0019-semantic-judge-enforcement.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "adr/README.md",
       "owner": "architecture",
       "purpose": "Architecture decision records",
@@ -537,6 +546,15 @@
       "path": "docker-compose.yml",
       "owner": "repository-governance",
       "purpose": "Root repository policy, entrypoint, or configuration",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "docker/compose.local.yml",
+      "owner": "runtime-platform",
+      "purpose": "Container build and database initialization assets",
       "classification": "configuration",
       "status": "active",
       "generated": false,
@@ -975,6 +993,15 @@
       "source_of_generation": null
     },
     {
+      "path": "packages/bot-interop/src/seo-blueprint-request.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "packages/bot-interop/src/website-intelligence.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
@@ -1021,6 +1048,15 @@
     },
     {
       "path": "packages/bot-interop/tests/posthog-events.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/tests/seo-blueprint-request.test.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
       "classification": "runtime",
@@ -2721,6 +2757,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/judge-enforcement.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/llm-audit.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3756,6 +3801,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/judge-enforcement-setting.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/llm-audit.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3847,6 +3901,15 @@
     },
     {
       "path": "tests/build-intelligence/section-substance-and-contact-duplication.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/seo-blueprint-available-slots.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4710,5 +4773,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "c11125b18eb77cbe930d8f2c75d7c626add2da47cd34a55ae559bb9a2d1c2014"
+  "inventory_digest": "1f8a021e4ee9245b5dd7970a153d85a411519550dfe56c08ba79e589690b71ef"
 }
