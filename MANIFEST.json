@@ -417,6 +417,15 @@
       "source_of_generation": null
     },
     {
+      "path": "adr/ADR-0017-deepseek-transport-retry.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "adr/README.md",
       "owner": "architecture",
       "purpose": "Architecture decision records",
@@ -903,6 +912,33 @@
       "source_of_generation": null
     },
     {
+      "path": "packages/bot-interop/src/content-rules.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/src/contract-identity.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/src/converged-rules.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "packages/bot-interop/src/handoff.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
@@ -913,6 +949,15 @@
     },
     {
       "path": "packages/bot-interop/src/index.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/src/judge-report.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
       "classification": "runtime",
@@ -939,7 +984,34 @@
       "source_of_generation": null
     },
     {
+      "path": "packages/bot-interop/tests/content-rules.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "packages/bot-interop/tests/contracts.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/tests/converged-rules.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/tests/judge-report.test.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
       "classification": "runtime",
@@ -2622,6 +2694,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/deepseek-provider-config.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/domain-classification.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -2784,6 +2865,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/core/boot.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/core/budget-guard.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -2794,6 +2884,15 @@
     },
     {
       "path": "src/core/compensation.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/core/config-keys.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -2920,6 +3019,15 @@
     },
     {
       "path": "src/core/schema-additions.sql",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/core/secrets-plane.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3495,7 +3603,34 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/content-rules-parity.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/deepseek-llm.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/deepseek-production-config.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/deepseek-transport-recovery.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -3541,6 +3676,15 @@
     },
     {
       "path": "tests/build-intelligence/fixtures/route-prompt-model.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/grounding-honest-prose.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -3765,6 +3909,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/core/boot.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/core/config-reporting.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3802,6 +3955,15 @@
     },
     {
       "path": "tests/core/scheduler.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/secrets-plane.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4431,5 +4593,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "805743316706e5a7cbfa3995c2a52b2debb698b93185dd1863ed1fdf0abe0c27"
+  "inventory_digest": "0c21b4398aacf82c91c4166d48a33c52b93cdd89e93d9af3a8d798f4f3cc6e18"
 }

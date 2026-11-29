@@ -16,6 +16,7 @@ import {
 } from "@quantum-l9/llm-router";
 import type { FullSiteQAConfig, VisualQATask } from "@quantum-l9/llm-router/vision";
 import { getConfig } from "../core/config.js";
+import { requireConfigKey } from "../core/config-keys.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import type { ModuleName } from "../types/index.js";
@@ -112,8 +113,8 @@ export class LlmService {
       surgeThreshold: config.SURGE_THRESHOLD,
     };
     this.router = new L9LLMRouter({
-      perplexityApiKey: config.PERPLEXITY_API_KEY,
-      openrouterApiKey: config.OPENROUTER_API_KEY,
+      perplexityApiKey: requireConfigKey(config, "PERPLEXITY_API_KEY", "the LLM router"),
+      openrouterApiKey: requireConfigKey(config, "OPENROUTER_API_KEY", "the LLM router"),
       appName: "L9-SEO-Bot",
       budget,
       providerTimeoutMs: LLM_PROVIDER_TIMEOUT_MS,

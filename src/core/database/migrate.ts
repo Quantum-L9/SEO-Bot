@@ -20,8 +20,8 @@
 import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { bootstrapEnvironment } from "../boot.js";
 import { createModuleLogger } from "../logger.js";
-import { hydrateSecretsIfConfigured } from "../secrets.js";
 import { closeDb, getDb } from "./index.js";
 
 const logger = createModuleLogger("migrate");
@@ -82,7 +82,8 @@ async function runMigrations(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  await hydrateSecretsIfConfigured();
+  // Infisical hydration before getDb() validates configuration.
+  await bootstrapEnvironment();
 
   const checkOnly = process.argv.includes("--check");
 

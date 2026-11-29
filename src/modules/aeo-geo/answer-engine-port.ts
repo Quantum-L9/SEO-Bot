@@ -22,6 +22,7 @@
 
 import axios from "axios";
 import { getConfig } from "../../core/config.js";
+import { requireConfigKey } from "../../core/config-keys.js";
 import { publishDirectProviderBypass } from "../../services/llm-run-recorder.js";
 
 /** Stable identifier for this bypass site in run evidence. */
@@ -73,7 +74,9 @@ export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
         return_citations: true,
       },
       {
-        headers: { Authorization: `Bearer ${config.PERPLEXITY_API_KEY}` },
+        headers: {
+          Authorization: `Bearer ${requireConfigKey(config, "PERPLEXITY_API_KEY", "the Perplexity answer-engine observation")}`,
+        },
         timeout: 30000,
         signal,
       },

@@ -14,6 +14,7 @@
  */
 
 import readline from "node:readline";
+import { bootstrapEnvironment } from "../src/core/boot.js";
 import { loadConfig } from "../src/core/config.js";
 import { closeDb, getDb, schema } from "../src/core/database/index.js";
 
@@ -21,6 +22,8 @@ const rl = readline.createInterface({ input: process.stdin, output: process.stdo
 const ask = (q: string): Promise<string> => new Promise((r) => rl.question(q, r));
 
 async function main() {
+  // Infisical hydration before configuration is validated.
+  await bootstrapEnvironment();
   loadConfig();
   const db = getDb();
 
@@ -121,5 +124,9 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  console.error(error);
+  // Release the prompt so a failed boot (e.g. InfisicalBootError) exits non-zero
+  // instead of waiting on stdin.
+  rl.close();
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
 }
