@@ -93,9 +93,14 @@ npm run build:router
 # 3. Build the SEO Bot
 npm run build
 
-# 4. Start the stack
-docker compose up -d
+# 4. Start the stack through the Infisical launcher
+./scripts/deploy.sh start
 ```
+
+Do not start production with a bare `docker compose up -d`. No bootstrap or sibling
+secrets would reach Compose, and the bot container (`INFISICAL_REQUIRED=true`) stops by
+design with `InfisicalBootError`. `deploy.sh start` is the supported production start. For
+a vault-less local stack, use the override in "Local development without Infisical" above.
 
 ## Accessing the Dashboard
 

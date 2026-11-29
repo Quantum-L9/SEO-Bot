@@ -31,7 +31,15 @@ describe("env:// references resolve only allowed site credentials", () => {
   });
 
   it("refuses the bot's own secrets with the same message whether or not they are set", () => {
-    for (const name of ["DATABASE_URL", "DEEPSEEK_API_KEY", "INFISICAL_CLIENT_SECRET"]) {
+    for (const name of [
+      "DATABASE_URL",
+      "DEEPSEEK_API_KEY",
+      "INFISICAL_CLIENT_SECRET",
+      // The sibling containers' credentials share this process's environment.
+      "POSTGRES_PASSWORD",
+      "CLICKHOUSE_PASSWORD",
+      "POSTHOG_SECRET_KEY",
+    ]) {
       const message = (env: NodeJS.ProcessEnv) => {
         try {
           resolveSecretRef(`env://${name}`, env);
