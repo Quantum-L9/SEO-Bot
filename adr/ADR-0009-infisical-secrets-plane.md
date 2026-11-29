@@ -63,3 +63,11 @@ differ; the rest stands.
 - **Secret references.** `env://NAME` references in a handoff resolve only allowed
   site-credential names (`GITHUB_TOKEN`, `VERCEL_DEPLOY_HOOK`, and `SITE_CREDENTIAL_ENV_NAMES`);
   this bot's own secrets are never resolvable.
+- **No secrets file in the checkout (operator-approved compose change).** `docker-compose.yml`
+  no longer reads `env_file: .env`: the bot container receives only the Infisical bootstrap
+  plus `INFISICAL_REQUIRED=true`, which makes an absent bootstrap fail closed too. The
+  sibling containers' interpolated `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` and
+  `POSTHOG_SECRET_KEY` come from Infisical through the CLI in `scripts/deploy.sh`, in the
+  `docker compose` process environment only. The host keeps the machine identity outside the
+  checkout (`/etc/l9/seo-bot/bootstrap.env`, mode 600). Local development passes an explicit
+  git-ignored env file through `docker/compose.local.yml`.

@@ -31,15 +31,18 @@ import {
   assertFirstPartyAuthorityRecord,
   assertIntelligenceArtifactIntegrity,
   type CompetitiveLandscapeArtifact,
+  type ContentSlot,
   type FirstPartyAuthorityRecord,
   readMarketAuthority,
   refForArtifact,
   type SEOContentBlueprintArtifact,
+  type SEOContentBlueprintRequestRoute,
   type SEOContentBlueprintRoute,
   type SEOContentBlueprintV1,
   sameArtifactRef,
   sameMarketAuthority,
   sealIntelligenceArtifact,
+  unavailableTargetSlots,
   type VerifiedBusinessFact,
   WEBSITE_INTELLIGENCE_SCHEMAS,
 } from "@quantum-l9/bot-interop";
@@ -207,7 +210,11 @@ export interface SEOContentBlueprintRequest {
   competitive_landscape?: CompetitiveLandscapeArtifact;
   /** Exclusive with competitive_landscape. Routes and verified facts are sufficient. */
   first_party_authority?: FirstPartyAuthorityRecord;
-  routes: Array<{ route_id: string; path: string; purpose: string; keywords?: string[] }>;
+  /**
+   * Route identity. `available_slots`, when present, is the set of content
+   * slots the route can present; every requirement must target only those.
+   */
+  routes: SEOContentBlueprintRequestRoute[];
   business_facts: VerifiedBusinessFact[];
   seo_config?: {
     brand_voice?: string;
@@ -409,6 +416,7 @@ export async function createSEOContentBlueprintWithEvidence(
     // The validator's own rejections, observed so a failed batch can be told
     // apart from a failed call (see describeBatchFailure).
     const batchValidation: { lastError: unknown } = { lastError: undefined };
+    const availableSlotsByRoute = availableSlotsForBatch(batch);
     try {
       batchRoutes = await llm.strategizeJson<SEOContentBlueprintRoute[]>({
         clientId: request.client_id,
@@ -430,7 +438,7 @@ export async function createSEOContentBlueprintWithEvidence(
             verified_business_facts: request.business_facts,
             seo_config: request.seo_config ?? {},
             output_contract: {
-              ...batchOutputContract({ firstParty: !landscape }),
+              ...batchOutputContract({ firstParty: !landscape, availableSlotsByRoute }),
               one_entry_per_route_id: batch.map((route) => route.route_id),
               note: `Return a single JSON object whose only top-level key is "routes": an array of exactly one route object per route_id in the current_batch, in the same order, matching route_shape exactly. The global strategy is already decided — do not silently change it in this batch. The verified business facts are COMPLETE: never demand case studies, substantiated innovations, client examples, metrics, credentials, or industry-specific proof the facts cannot support — such requirements make the contract unsatisfiable and the build fails closed.${
                 landscape
@@ -446,6 +454,7 @@ export async function createSEOContentBlueprintWithEvidence(
           try {
             return reconcileBatch(value, batch, allRouteIds, intentById, {
               firstParty: !landscape,
+              availableSlotsByRoute,
             });
           } catch (validationError) {
             batchValidation.lastError = validationError;
@@ -688,7 +697,10 @@ function reconcileBatch(
   batch: Array<{ route_id: string; path: string; purpose: string }>,
   allRouteIds: Set<string>,
   intentById: Map<string, GlobalRouteIntentRoute>,
-  options: { firstParty: boolean },
+  options: {
+    firstParty: boolean;
+    availableSlotsByRoute?: ReadonlyMap<string, readonly ContentSlot[]>;
+  },
 ): SEOContentBlueprintRoute[] {
   // Slot vocabulary is enforced here: `target_slots` is a zod enum over the
   // shared ContentSlot union, so an invented slot name fails the parse.
@@ -744,7 +756,53 @@ function reconcileBatch(
       );
     }
   }
+  assertTargetSlotsAvailable(routes, options.availableSlotsByRoute ?? new Map());
   return routes;
+}
+
+/**
+ * The requester's `available_slots` for the batch routes that carry it, keyed
+ * by route_id. A route without the field (an older requester) is absent from
+ * the map and stays unconstrained.
+ */
+function availableSlotsForBatch(
+  batch: SEOContentBlueprintRequestRoute[],
+): Map<string, readonly ContentSlot[]> {
+  // A Map, not an object: route ids are request data, and an object would
+  // route a "__proto__" id through the prototype setter.
+  const byRoute = new Map<string, readonly ContentSlot[]>();
+  for (const route of batch) {
+    if (route.available_slots !== undefined) byRoute.set(route.route_id, route.available_slots);
+  }
+  return byRoute;
+}
+
+/**
+ * Every requirement targets only slots its route can present. It runs inside
+ * the batch's validator, so a violation is fed back to the model through the
+ * batch's one bounded repair; a repair that still violates it fails the batch
+ * typed (SEO_CONTENT_BLUEPRINT_BATCH_INVALID). Without it the violation only
+ * surfaces in Website-Bot's contract compiler, after the paid call.
+ */
+function assertTargetSlotsAvailable(
+  routes: SEOContentBlueprintRoute[],
+  availableSlotsByRoute: ReadonlyMap<string, readonly ContentSlot[]>,
+): void {
+  const violations: string[] = [];
+  for (const route of routes) {
+    const available = availableSlotsByRoute.get(route.route_id);
+    if (available === undefined) continue;
+    for (const requirement of route.requirements) {
+      const unavailable = unavailableTargetSlots(requirement.target_slots, available);
+      if (unavailable.length === 0) continue;
+      violations.push(
+        `route "${route.route_id}" requirement "${requirement.requirement_id}" targets ${unavailable.join(", ")}, which the route cannot present (available_slots: ${available.length > 0 ? available.join(", ") : "none"})`,
+      );
+    }
+  }
+  if (violations.length > 0) {
+    throw new Error(`Requirement target_slots outside available_slots: ${violations.join("; ")}`);
+  }
 }
 
 /**

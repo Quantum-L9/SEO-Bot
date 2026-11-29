@@ -435,6 +435,15 @@
       "source_of_generation": null
     },
     {
+      "path": "adr/ADR-0019-semantic-judge-enforcement.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "adr/README.md",
       "owner": "architecture",
       "purpose": "Architecture decision records",
@@ -546,6 +555,15 @@
       "path": "docker-compose.yml",
       "owner": "repository-governance",
       "purpose": "Root repository policy, entrypoint, or configuration",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "docker/compose.local.yml",
+      "owner": "runtime-platform",
+      "purpose": "Container build and database initialization assets",
       "classification": "configuration",
       "status": "active",
       "generated": false,
@@ -2748,6 +2766,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/judge-enforcement.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/llm-audit.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3828,6 +3855,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/judge-enforcement-setting.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/llm-audit.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3919,6 +3955,15 @@
     },
     {
       "path": "tests/build-intelligence/section-substance-and-contact-duplication.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/seo-blueprint-available-slots.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4791,5 +4836,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "b068a628671ea10474220aae4e650dc7cdb4a911cdd0b0b609b4ad77b5ffe43f"
+  "inventory_digest": "38e7f973e2b609af38e991f50d78c3c17cc92cb6c92902d83e61165b0bf475fa"
 }
