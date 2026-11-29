@@ -26,6 +26,7 @@ import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
+import { safeErrorMessage } from "../../core/redact.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { getNotificationService } from "../../services/notifications.js";
 
@@ -81,10 +82,12 @@ async function fetchPageSpeedInsights(
     const response = await axios.get("https://www.googleapis.com/pagespeedonline/v5/runPagespeed", {
       params: {
         url,
-        key: config.PAGESPEED_API_KEY,
         strategy: device,
         category: "performance",
       },
+      // The key travels in a header, not the query string, so it is not part of
+      // the request URL an HTTP client error carries into logs.
+      headers: { "X-Goog-Api-Key": config.PAGESPEED_API_KEY },
       timeout: 60000,
     });
 
@@ -99,10 +102,7 @@ async function fetchPageSpeedInsights(
       ttfb: metrics["server-response-time"]?.numericValue || null,
     };
   } catch (error: unknown) {
-    logger.error(
-      { url, device, error: error instanceof Error ? error.message : String(error) },
-      "PSI fetch failed",
-    );
+    logger.error({ url, device, error: safeErrorMessage(error) }, "PSI fetch failed");
     return null;
   }
 }
@@ -123,7 +123,7 @@ async function fetchCruxData(
 
   try {
     const response = await axios.post(
-      `https://chromeuxreport.googleapis.com/v1/records:queryRecord?key=${config.PAGESPEED_API_KEY}`,
+      "https://chromeuxreport.googleapis.com/v1/records:queryRecord",
       {
         origin,
         formFactor: device,
@@ -135,7 +135,7 @@ async function fetchCruxData(
           "experimental_time_to_first_byte",
         ],
       },
-      { timeout: 30000 },
+      { headers: { "X-Goog-Api-Key": config.PAGESPEED_API_KEY }, timeout: 30000 },
     );
 
     const record = response.data.record?.metrics;
@@ -162,10 +162,7 @@ async function fetchCruxData(
     if (status === 404) {
       logger.debug({ origin }, "No CrUX data available (insufficient traffic)");
     } else {
-      logger.error(
-        { origin, error: error instanceof Error ? error.message : String(error) },
-        "CrUX fetch failed",
-      );
+      logger.error({ origin, error: safeErrorMessage(error) }, "CrUX fetch failed");
     }
     return null;
   }

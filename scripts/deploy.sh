@@ -32,6 +32,23 @@ log() { local message="$1"; echo -e "${GREEN}[L9 SEO Bot]${NC} $message"; }
 warn() { local message="$1"; echo -e "${YELLOW}[WARNING]${NC} $message"; }
 error() { local message="$1"; echo -e "${RED}[ERROR]${NC} $message" >&2; exit 1; }
 
+# ─── Secrets file guard ───────────────────────────────────────────────────────
+
+# .env holds secrets (or the Infisical bootstrap): refuse to proceed if git
+# tracks it or would not ignore it, and keep it owner-only.
+check_env_file() {
+  local env_file="$PROJECT_DIR/.env"
+  [[ -f "$env_file" ]] || return 0
+  if git -C "$PROJECT_DIR" ls-files --error-unmatch .env >/dev/null 2>&1; then
+    error ".env is tracked by git. Remove it from the index (git rm --cached .env) and rotate its secrets."
+  fi
+  if git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1 \
+    && ! git -C "$PROJECT_DIR" check-ignore -q .env; then
+    error ".env is not git-ignored. Restore the .env rule in .gitignore before deploying."
+  fi
+  chmod 600 "$env_file"
+}
+
 # ─── Commands ─────────────────────────────────────────────────────────────────
 
 cmd_setup() {
@@ -51,13 +68,19 @@ cmd_setup() {
     error "Docker Compose V2 not found. Install with: sudo apt install docker-compose-plugin"
   fi
 
-  # Check .env
+  # Check .env. docker-compose.yml reads it from the project directory
+  # (env_file: .env), so it lives in the checkout; it must never be tracked and
+  # is readable by its owner only. Production keeps secrets in Infisical: put
+  # only the INFISICAL_* machine identity here (see RUNBOOK.md "Infisical").
+  # Moving this file out of the checkout needs a docker-compose.yml change that
+  # is held for operator approval (Campaign 8, SB-3a item 4).
   if [[ ! -f "$PROJECT_DIR/.env" ]]; then
     warn ".env file not found. Copying from .env.example..."
-    cp "$PROJECT_DIR/.env.example" "$PROJECT_DIR/.env"
-    warn "IMPORTANT: Edit .env with your API keys before starting!"
+    (umask 077 && cp "$PROJECT_DIR/.env.example" "$PROJECT_DIR/.env")
+    warn "IMPORTANT: set the INFISICAL_* machine identity in .env before starting!"
     exit 0
   fi
+  check_env_file
 
   # Create data directories
   mkdir -p "$PROJECT_DIR/data/postgres"
@@ -80,6 +103,7 @@ cmd_setup() {
 }
 
 cmd_start() {
+  check_env_file
   log "Starting L9 SEO Bot stack..."
   docker compose -f "$COMPOSE_FILE" up -d
   log "Stack started. Checking health..."
@@ -116,6 +140,7 @@ cmd_status() {
 }
 
 cmd_update() {
+  check_env_file
   log "Updating L9 SEO Bot..."
 
   # Back up before anything else. An update that ships a migration is the one

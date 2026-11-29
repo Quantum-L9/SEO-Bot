@@ -98,6 +98,21 @@ describe("hydrateSecretsIfConfigured", () => {
     );
   });
 
+  it("fails closed before login when INFISICAL_SITE_URL is plain http", async () => {
+    process.env.INFISICAL_CLIENT_ID = "id";
+    process.env.INFISICAL_CLIENT_SECRET = "secret";
+    process.env.INFISICAL_PROJECT_ID = "proj";
+    process.env.INFISICAL_SITE_URL = "http://vault.example";
+    try {
+      await expect(hydrateSecretsIfConfigured()).rejects.toMatchObject({
+        failure: "insecure_site_url",
+      });
+      expect(loadInfisicalSecrets).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.INFISICAL_SITE_URL;
+    }
+  });
+
   it("fails closed on a partial bootstrap, naming the missing variables", async () => {
     process.env.INFISICAL_CLIENT_ID = "id";
     const error = await hydrateSecretsIfConfigured().catch((caught: unknown) => caught);
