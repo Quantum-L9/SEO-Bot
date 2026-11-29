@@ -2784,6 +2784,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/core/boot.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/core/budget-guard.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -2794,6 +2803,15 @@
     },
     {
       "path": "src/core/compensation.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/core/config-keys.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -2920,6 +2938,15 @@
     },
     {
       "path": "src/core/schema-additions.sql",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/core/secrets-plane.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3765,6 +3792,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/core/boot.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/core/config-reporting.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3802,6 +3838,15 @@
     },
     {
       "path": "tests/core/scheduler.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/secrets-plane.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4431,5 +4476,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "805743316706e5a7cbfa3995c2a52b2debb698b93185dd1863ed1fdf0abe0c27"
+  "inventory_digest": "a4ba8a9b19ad93504c60ce40228cd108e46f18a920a2dcf579754b5e72db09af"
 }

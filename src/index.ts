@@ -4,13 +4,15 @@
  * status: active
  * version: 2.1.0
  */
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { eq } from "drizzle-orm";
 import { startApiServer } from "./api/index.js";
+import { bootstrapEnvironment } from "./core/boot.js";
 import { loadConfig } from "./core/config.js";
 import { closeDb, getDb, schema } from "./core/database/index.js";
 import { createModuleLogger } from "./core/logger.js";
 import { getScheduler } from "./core/scheduler.js";
-import { hydrateSecretsIfConfigured } from "./core/secrets.js";
 import { registerIntelligenceHandlers } from "./intelligence/index.js";
 import { registerAeoHandlers } from "./modules/aeo-geo/index.js";
 import { registerBehaviorHandlers } from "./modules/behavior-intelligence/index.js";
@@ -18,28 +20,28 @@ import { registerLinkHandlers } from "./modules/link-building/index.js";
 import { registerSerpHandlers } from "./modules/serp-intelligence/index.js";
 import { registerVitalsHandlers } from "./modules/web-vitals/index.js";
 import { registerOutcomeReportHandlers } from "./reporting/outcome-report-job.js";
-import { getLlmService } from "./services/llm.js";
 import { registerMemoryHandlers } from "./services/memory.js";
 import { registerPlanExecutorHandlers } from "./services/plan-executor.js";
 
 const logger = createModuleLogger("main");
 
+// The LLM router is not constructed at boot: it needs OPENROUTER_API_KEY and
+// PERPLEXITY_API_KEY, which are optional at boot (the build path calls DeepSeek
+// directly). The first module that routes a task constructs it, and fails with
+// MissingConfigKeyError naming the absent key. The reservation sweep this used
+// to run here (`recoverExpiredBudgetReservations`) is a no-op returning 0.
 async function initializeActiveClientBudgets(): Promise<void> {
   const activeClients = await getDb()
     .select({ id: schema.clients.id })
     .from(schema.clients)
     .where(eq(schema.clients.active, true));
-  const llm = getLlmService();
-  const expiredReservations = await llm.recoverExpiredBudgetReservations();
 
-  logger.info(
-    { clientCount: activeClients.length, expiredReservations },
-    "Persistent LLM budget accounts initialized",
-  );
+  logger.info({ clientCount: activeClients.length }, "Active client budget accounts counted");
 }
 
-async function main() {
-  const secretsMeta = await hydrateSecretsIfConfigured();
+export async function main(): Promise<void> {
+  // Infisical hydration runs before any configuration is validated or cached.
+  const secretsMeta = await bootstrapEnvironment();
   logger.info(
     { source_mode: secretsMeta.source_mode, bootstrap_present: secretsMeta.bootstrap_present },
     "Secrets plane ready",
@@ -78,9 +80,13 @@ async function main() {
   );
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error("Fatal startup error:", error);
-  process.exit(1);
+// Run only as the process entry point, so tests can import main().
+const entry = process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "";
+if (entry === import.meta.url) {
+  try {
+    await main();
+  } catch (error) {
+    console.error("Fatal startup error:", error);
+    process.exit(1);
+  }
 }
