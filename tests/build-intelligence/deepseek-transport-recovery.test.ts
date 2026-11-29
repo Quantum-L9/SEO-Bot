@@ -30,6 +30,7 @@ import {
   DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
   DeepSeekProviderConfigError,
   loadDeepSeekProviderConfig,
+  validateDeepSeekProviderConfig,
 } from "../../src/build-intelligence/deepseek-provider-config.js";
 import { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 
@@ -285,5 +286,85 @@ describe("DeepSeek models and pricing from configuration", () => {
     expect(() =>
       loadDeepSeekProviderConfig({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: invalid }),
     ).toThrow(DeepSeekProviderConfigError);
+  });
+});
+
+describe("validateDeepSeekProviderConfig — boot-time check", () => {
+  const failure = (env: NodeJS.ProcessEnv) => {
+    try {
+      validateDeepSeekProviderConfig(env);
+    } catch (error) {
+      return error as DeepSeekProviderConfigError;
+    }
+    throw new Error("expected the configuration to be refused");
+  };
+  const withConfig = (document: unknown) => {
+    const file = join(dir, `provider-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(file, typeof document === "string" ? document : JSON.stringify(document));
+    return file;
+  };
+
+  it("accepts the shipped default and a valid configured file", () => {
+    expect(validateDeepSeekProviderConfig({})).toBe(DEFAULT_DEEPSEEK_PROVIDER_CONFIG);
+    const file = withConfig(DEFAULT_DEEPSEEK_PROVIDER_CONFIG);
+    expect(
+      validateDeepSeekProviderConfig({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: file }).default_model,
+    ).toBe(DEFAULT_DEEPSEEK_PROVIDER_CONFIG.default_model);
+  });
+
+  it("names the path and reason for a missing file", () => {
+    const file = join(dir, "absent.json");
+    const error = failure({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: file });
+    expect(error).toBeInstanceOf(DeepSeekProviderConfigError);
+    expect(error.reason).toBe("missing_file");
+    expect(error.path).toBe(file);
+    expect(error.message).toContain(file);
+  });
+
+  it("names the path and reason for an unreadable file", () => {
+    // A directory exists but cannot be read as a file.
+    const error = failure({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: dir });
+    expect(error.reason).toBe("unreadable");
+    expect(error.path).toBe(dir);
+  });
+
+  it("names the path and reason for a file that is not JSON", () => {
+    const file = withConfig("{not json");
+    const error = failure({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: file });
+    expect(error.reason).toBe("not_json");
+    expect(error.path).toBe(file);
+  });
+
+  it("names the path, reason and field for a schema-invalid file", () => {
+    const file = withConfig({
+      ...DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
+      transport_retry: { max_retries: 50, base_delay_ms: 1, max_delay_ms: 2 },
+    });
+    const error = failure({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: file });
+    expect(error.reason).toBe("schema_invalid");
+    expect(error.path).toBe(file);
+    expect(error.message).toContain("transport_retry.max_retries");
+  });
+
+  it("refuses a default or explicit model the configuration does not price", () => {
+    const file = withConfig({
+      ...DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
+      default_model: "deepseek-unpriced",
+    });
+    const unpricedDefault = failure({ [DEEPSEEK_PROVIDER_CONFIG_PATH_ENV]: file });
+    expect(unpricedDefault.reason).toBe("model_without_pricing");
+    expect(unpricedDefault.path).toBe(file);
+    expect(unpricedDefault.message).toContain("deepseek-unpriced");
+
+    const unpricedExplicit = failure({ DEEPSEEK_MODEL: "deepseek-other" });
+    expect(unpricedExplicit.reason).toBe("model_without_pricing");
+    expect(unpricedExplicit.path).toBeNull();
+    // The adapter's lazy use skips the model check; per-call refusal owns it.
+    expect(() =>
+      validateDeepSeekProviderConfig(
+        { DEEPSEEK_MODEL: "deepseek-other" },
+        { requireModelPricing: false },
+      ),
+    ).not.toThrow();
   });
 });
