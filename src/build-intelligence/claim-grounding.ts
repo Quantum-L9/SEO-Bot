@@ -357,7 +357,7 @@ export const CREDENTIAL_CLAIM_TOKENS: readonly string[] = [
 ];
 
 /** Content that was never actually written. */
-const PLACEHOLDER_MARKERS: readonly string[] = [
+export const PLACEHOLDER_MARKERS: readonly string[] = [
   "lorem ipsum",
   "todo",
   "tbd",
@@ -369,6 +369,25 @@ const PLACEHOLDER_MARKERS: readonly string[] = [
   "coming soon",
   "xxxx",
 ];
+
+/**
+ * How a placeholder marker is matched: `token` — a whole word anywhere in the
+ * route's prose; `whole_value` — the entire value of one prose field (e.g. a
+ * heading that is just "N/A"). The shared marker list (the union of SEO-Bot's
+ * and Website-Bot's markers, each typed this way) replaces
+ * PLACEHOLDER_MARKER_RULES when lane X-1 publishes it in bot-interop.
+ */
+export type PlaceholderMatch = "token" | "whole_value";
+
+export interface PlaceholderMarkerRule {
+  marker: string;
+  match: PlaceholderMatch;
+}
+
+/** The local marker list, every marker matched as a token. */
+export const PLACEHOLDER_MARKER_RULES: readonly PlaceholderMarkerRule[] = PLACEHOLDER_MARKERS.map(
+  (marker) => ({ marker, match: "token" as const }),
+);
 
 const STOPWORDS = new Set([
   "the",
@@ -437,6 +456,22 @@ function claimContext(text: string, index: number, length: number): string {
  * whole words. "todo" is the English word in "our todo list"; as a marker it
  * is written TODO or "todo:". A run of four or more x's is a masked value.
  */
+/**
+ * Whether one placeholder rule hits the route: a token rule over the route's
+ * joined prose, a whole-value rule against each prose field on its own.
+ */
+export function placeholderRuleHits(
+  rule: PlaceholderMarkerRule,
+  text: string,
+  fields: readonly string[],
+): boolean {
+  if (rule.match === "whole_value") {
+    const wanted = normalize(rule.marker).trim();
+    return fields.some((field) => normalize(field).trim() === wanted);
+  }
+  return containsPlaceholderMarker(text, rule.marker);
+}
+
 export function containsPlaceholderMarker(text: string, marker: string): boolean {
   if (marker === "todo") {
     return wholeWordPattern("TODO", "u").test(text) || /(?<![\p{L}\p{N}])todo\s*:/iu.test(text);
@@ -508,9 +543,10 @@ export function checkRouteGrounding(
   }
 
   // 5. Placeholder / unwritten content.
-  for (const marker of checklist.placeholder_markers) {
-    if (containsPlaceholderMarker(text, marker)) {
-      failures.push(`${route.route_id}: contains placeholder content "${marker}"`);
+  const fields = collectRouteText(route).split("\n");
+  for (const rule of checklist.placeholder_marker_rules) {
+    if (placeholderRuleHits(rule, text, fields)) {
+      failures.push(`${route.route_id}: contains placeholder content "${rule.marker}"`);
     }
   }
 
@@ -562,6 +598,12 @@ export function checkRouteGrounding(
 export function isFaqContractSection(
   section: PageContentContractRoute["sections"][number],
 ): boolean {
+  // Converged rule (campaign 8): a section is an FAQ section if and only if
+  // the contract's renderer for it is the faq renderer. Until the shared
+  // contract carries that renderer (lane X-1), the component class or the
+  // `faq` slot is the fallback.
+  const renderer = (section as { renderer?: unknown }).renderer;
+  if (typeof renderer === "string") return renderer.trim().toLowerCase() === "faq";
   return section.component_class.trim().toLowerCase() === "faq" || section.slots.includes("faq");
 }
 
@@ -713,6 +755,8 @@ export interface RouteRequirementChecklist {
   metadata: { title: string[]; description: string[] };
   forbidden_claims: string[];
   placeholder_markers: readonly string[];
+  /** How each placeholder marker is matched (token or whole field value). */
+  placeholder_marker_rules: readonly PlaceholderMarkerRule[];
   /** Credential/guarantee tokens no verified fact grounds. */
   ungrounded_claim_tokens: string[];
   /** Magnitude phrases no verified fact grounds. */
@@ -886,7 +930,8 @@ export function routeRequirementChecklist(
       description: [...contractRoute.metadata_requirements.description],
     },
     forbidden_claims: contractRoute.forbidden_claims.filter((claim) => normalize(claim)),
-    placeholder_markers: PLACEHOLDER_MARKERS,
+    placeholder_markers: PLACEHOLDER_MARKER_RULES.map((rule) => rule.marker),
+    placeholder_marker_rules: PLACEHOLDER_MARKER_RULES,
     ungrounded_claim_tokens: CREDENTIAL_CLAIM_TOKENS.filter(
       (token) => !containsWholeWord(corpus, token),
     ),
