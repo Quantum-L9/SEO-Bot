@@ -86,7 +86,10 @@ if (entry === import.meta.url) {
   try {
     await main();
   } catch (error) {
-    console.error("Fatal startup error:", error);
+    // Name and message only: never the error object, whose properties may hold
+    // request configuration or environment-derived values.
+    const reason = error instanceof Error ? `${error.name}: ${error.message}` : "unknown error";
+    console.error(`Fatal startup error: ${reason}`);
     process.exit(1);
   }
 }
