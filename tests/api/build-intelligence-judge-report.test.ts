@@ -277,6 +277,42 @@ describe("structured-content response carries the judge reports and warnings (ad
   });
 });
 
+describe("accepted routes keep their section roles (review fix on #184)", () => {
+  it("an exact repeat in the CTA sections of two routes is a warning, not a repair", async () => {
+    const line = "Call Harbor Lane Plumbing to book a visit this week.";
+    let generations = 0;
+    const { llm } = fakeDeepSeekLlm(
+      ({ system, user }) => {
+        if (!system.startsWith(GENERATION_SYSTEM)) {
+          return { seo_blueprint_passed: true, contract_passed: true };
+        }
+        generations += 1;
+        const routeId = (
+          JSON.parse(user.split("\n\n---\n")[0] as string) as {
+            contract_route: { route_id: string };
+          }
+        ).contract_route.route_id;
+        const index = THIN_FACTS_CONTRACT.findIndex((route) => route.route_id === routeId);
+        const reply = structuredClone(THIN_FACTS_REPLIES[index]) as StructuredContentRoute;
+        reply.sections
+          .find((section) => section.section_id === "cta")
+          ?.blocks.push({ kind: "paragraph", text: line });
+        return reply;
+      },
+      join(dir, "ledger"),
+    );
+    holder.llm = llm;
+    const { response, body } = await post(THIN_FACTS_CONTRACT.slice(0, 2));
+    expect(response.statusCode).toBe(201);
+    expect(generations).toBe(2);
+    const report = body.structured_content_report as DeliveredReport;
+    expect(report.content_warnings).toContainEqual({
+      route_id: THIN_FACTS_CONTRACT[1]?.route_id,
+      warning: expect.stringMatching(/^DUPLICATE_CONTENT: sections\.cta\./),
+    });
+  });
+});
+
 describe("the duplication check runs before the judge", () => {
   it("a draft that already fails duplication is not judged", async () => {
     // Route 2 repeats route 1's first prose paragraph exactly: a deterministic

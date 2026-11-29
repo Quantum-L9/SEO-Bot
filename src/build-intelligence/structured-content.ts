@@ -411,7 +411,10 @@ export async function createStructuredContentPackageWithEvidence(
     for (const warning of findContentReport(produced.route, contractRoute, accepted).warnings) {
       contentWarnings.push({ route_id: contractRoute.route_id, warning });
     }
-    accepted.push(...contentUnits(produced.route));
+    // With its contract route, so each unit keeps its section role: an exact
+    // repeat between two functional or FAQ sections is then a warning, as
+    // findContentReport intends, not a finding.
+    accepted.push(...contentUnits(produced.route, contractRoute));
 
     routes.push(produced.route);
     verdicts.push(produced.verdict);
