@@ -78,6 +78,7 @@ import {
 import {
   buildSemanticJudgeReport,
   initialDisposition,
+  SEMANTIC_JUDGE_RUBRIC_VERSION,
   type SemanticJudgeOutcome,
   type VerifiedJudgeFinding,
 } from "./semantic-judge-report.js";
@@ -293,7 +294,7 @@ export async function createStructuredContentPackageWithEvidence(
       path: contractRoute.path,
       position,
       prior_digest: priorDigest(acceptedRecordDigests),
-      requirements_digest: routeRequirementsDigest(contractRoute),
+      requirements_digest: routeRequirementsDigest(contractRoute, enforcement),
     };
     const stored = resume ? resumedRoute(resume, lookup, contractRoute, accepted, now()) : null;
     let produced: ProducedRoute;
@@ -440,10 +441,14 @@ export async function createStructuredContentPackageWithEvidence(
 
 /**
  * The rule surface a route is generated and judged against: its rendered
- * requirement checklist and the output contract. A change to either (a new
- * gate vocabulary, a new presentation limit) invalidates a stored route.
+ * requirement checklist, the output contract, and the judge's rubric and
+ * enforcement (ADR-0019). A change to any (a new gate vocabulary, a new
+ * presentation limit, advisory to blocking) invalidates a stored route.
  */
-function routeRequirementsDigest(contractRoute: PageContentContractRoute): string {
+function routeRequirementsDigest(
+  contractRoute: PageContentContractRoute,
+  enforcement: JudgeEnforcement,
+): string {
   return requirementsDigest([
     JSON.stringify(
       renderRequirementChecklist(
@@ -452,6 +457,9 @@ function routeRequirementsDigest(contractRoute: PageContentContractRoute): strin
       ),
     ),
     STRUCTURED_CONTENT_OUTPUT_CONTRACT,
+    // A route accepted under one judge policy is not reused under another:
+    // an advisory acceptance can carry findings blocking mode would refuse.
+    `judge:${SEMANTIC_JUDGE_RUBRIC_VERSION}:${enforcement}`,
   ]);
 }
 
