@@ -27,6 +27,8 @@
 import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-l9/bot-interop";
 import {
   buildFactCorpus,
+  isFaqContractSection,
+  isFunctionalContractSection,
   stripVerifiedUrls,
   verifiedUrlHosts,
   withoutUrls,
@@ -66,7 +68,16 @@ export interface ContentUnit {
   location: string;
   kind: HeadingKind | BodyKind;
   text: string;
+  /**
+   * What renders the unit's section, when the route's contract was known:
+   * `functional` (form, CTA band, map, contact details), `faq`, or `prose`.
+   * Route-level FAQ answers are always `faq`. Absent when the caller did not
+   * pass the contract; an absent role never relaxes a rule.
+   */
+  section_role?: SectionRole;
 }
+
+export type SectionRole = "functional" | "faq" | "prose";
 
 const HEADING_KINDS: ReadonlySet<string> = new Set(["heading", "subheading", "eyebrow"]);
 
@@ -128,18 +139,43 @@ function blockUnits(routeId: string, location: string, block: unknown): ContentU
 }
 
 /** Every heading and body unit of a route, in reading order. */
-export function contentUnits(route: StructuredContentRoute): ContentUnit[] {
+/** The role of each contract section of a route, by section id. */
+function sectionRoles(contractRoute: PageContentContractRoute): Map<string, SectionRole> {
+  return new Map(
+    contractRoute.sections.map((section) => [
+      section.section_id,
+      isFaqContractSection(section)
+        ? "faq"
+        : isFunctionalContractSection(section)
+          ? "functional"
+          : "prose",
+    ]),
+  );
+}
+
+/**
+ * Every heading and body unit of a route, in reading order. With the route's
+ * contract, each unit also carries its section's role.
+ */
+export function contentUnits(
+  route: StructuredContentRoute,
+  contractRoute?: PageContentContractRoute,
+): ContentUnit[] {
+  const roles = contractRoute ? sectionRoles(contractRoute) : undefined;
   const units: ContentUnit[] = [];
   for (const section of route.sections) {
     const at = `sections.${section.section_id}`;
+    const role = roles?.get(section.section_id);
+    const withRole = (unit: ContentUnit): ContentUnit =>
+      role ? { ...unit, section_role: role } : unit;
     for (const kind of ["eyebrow", "heading", "subheading"] as const) {
       const text = section[kind];
       if (typeof text === "string" && text.trim()) {
-        units.push({ route_id: route.route_id, location: `${at}.${kind}`, kind, text });
+        units.push(withRole({ route_id: route.route_id, location: `${at}.${kind}`, kind, text }));
       }
     }
     section.blocks.forEach((block, index) => {
-      units.push(...blockUnits(route.route_id, `${at}.blocks[${index}]`, block));
+      units.push(...blockUnits(route.route_id, `${at}.blocks[${index}]`, block).map(withRole));
     });
   }
   route.faqs.forEach((faq, index) => {
@@ -148,9 +184,19 @@ export function contentUnits(route: StructuredContentRoute): ContentUnit[] {
       location: `faqs[${index}].answer`,
       kind: "faq_answer",
       text: faq.answer,
+      section_role: "faq",
     });
   });
   return units;
+}
+
+/**
+ * Whether a unit sits where a repeated line is legitimate on a small site: a
+ * shared call-to-action or contact line in a functional section, or a shared
+ * answer in an FAQ section.
+ */
+function repeatTolerant(unit: ContentUnit): boolean {
+  return unit.section_role === "functional" || unit.section_role === "faq";
 }
 
 function snippet(text: string): string {
@@ -210,34 +256,140 @@ function mechanicsFindings(
   return findings;
 }
 
+/* ── Verified contact facts ──────────────────────────────────────────────────
+ * A sentence that only restates the business's verified contact facts (name,
+ * address, phone, email, hours, service area) is legitimately identical on
+ * every route ("Call Acme Plumbing at 555-0100, Monday to Friday."). It is
+ * left out of the duplicate comparison. A sentence with any word that is
+ * neither a contact-fact word nor contact framing ("call", "visit", "open",
+ * weekdays, …) is compared as before, at the same threshold and unit size.
+ */
+
+const CONTACT_FACT_KEY =
+  /name|address|street|city|state|zip|postal|phone|telephone|tel|email|hours|opening|schedule|service_area|area|location|region|contact|url|website|site/;
+
+/** Words that frame a contact detail without saying anything else. */
+const CONTACT_FRAMING_WORDS: ReadonlySet<string> = new Set([
+  ..."a an and or the to at in on of for by from with is are we our us you your".split(" "),
+  ..."call phone text email reach contact visit book find write message us".split(" "),
+  ..."open hours closed office located serve serving serves service area areas".split(" "),
+  ..."monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun".split(
+    " ",
+  ),
+  ..."am pm through daily weekdays weekends noon".split(" "),
+]);
+
+/** Every word of the route's verified contact facts. */
+export function contactFactWords(contractRoute: PageContentContractRoute): Set<string> {
+  const words = new Set<string>();
+  for (const fact of contractRoute.business_facts) {
+    if (!CONTACT_FACT_KEY.test(fact.key.toLowerCase())) continue;
+    const values = Array.isArray(fact.value) ? fact.value : [fact.value];
+    for (const value of values) for (const word of contentWords(String(value))) words.add(word);
+  }
+  return words;
+}
+
+/** Whether `sentence` says nothing but verified contact facts and framing. */
+export function isContactFactSentence(sentence: string, factWords: ReadonlySet<string>): boolean {
+  const words = contentWords(sentence);
+  return (
+    words.length > 0 &&
+    words.some((word) => factWords.has(word)) &&
+    words.every(
+      (word) => factWords.has(word) || CONTACT_FRAMING_WORDS.has(word) || /^\d+$/.test(word),
+    )
+  );
+}
+
+/** A unit's text with its contact-fact-only sentences removed. */
+function comparableText(text: string, factWords: ReadonlySet<string>): string {
+  if (factWords.size === 0) return text;
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => !isContactFactSentence(sentence, factWords))
+    .join(" ");
+}
+
+/** Findings fail the route; warnings are reported and fail nothing. */
+export interface ContentReport {
+  findings: string[];
+  warnings: string[];
+}
+
+/** Whether two texts are the same words in the same order (an exact repeat). */
+function isExactRepeat(left: string, right: string): boolean {
+  const words = contentWords(left);
+  return words.length >= DUPLICATE_MIN_WORDS && words.join(" ") === contentWords(right).join(" ");
+}
+
+/**
+ * Duplication and copy-hygiene report for one generated route. `accepted`
+ * holds the units of routes accepted earlier in the same package (generation
+ * is sequential per route).
+ *
+ * Converged no-repeat scope (campaign 8): a near-duplicate WITHIN the route
+ * and an exact repeat ACROSS routes are findings; a near-duplicate across
+ * routes (a reworded paragraph at or above the same 0.6 similarity) is a
+ * warning, and so is an exact repeat across routes when BOTH copies sit in a
+ * functional or FAQ section (a shared CTA line or FAQ answer). An accepted
+ * unit without a section role (contract not passed to contentUnits) is never
+ * tolerated, except a route-level FAQ answer. Sentences that only restate
+ * verified contact facts are compared by neither.
+ */
+export function findContentReport(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+  accepted: readonly ContentUnit[],
+): ContentReport {
+  const units = contentUnits(route, contractRoute);
+  const body = units.filter((unit) => !isHeadingUnit(unit));
+  const headings = units.filter(isHeadingUnit);
+  const findings: string[] = [];
+  const warnings: string[] = [];
+  const factWords = contactFactWords(contractRoute);
+  const comparable = (candidate: ContentUnit) => comparableText(candidate.text, factWords);
+  const nearDuplicate = (text: string, others: readonly ContentUnit[]) => {
+    for (const other of others) {
+      const similarity = shingleSimilarity(text, comparable(other));
+      if (similarity !== null && similarity >= DUPLICATE_SIMILARITY) return { other, similarity };
+    }
+    return undefined;
+  };
+
+  body.forEach((unit, index) => {
+    const text = comparable(unit);
+    // Within the route: an earlier body unit, or any heading, restated.
+    const inRoute = nearDuplicate(text, [...headings, ...body.slice(0, index)]);
+    if (inRoute) {
+      findings.push(duplicateFinding(unit, inRoute.other, inRoute.similarity));
+      return;
+    }
+    // Across routes: an exact repeat fails — unless both copies sit in
+    // functional or FAQ sections, where it is a warning; a near-duplicate is
+    // a warning.
+    const exact = accepted.find((other) => isExactRepeat(text, comparable(other)));
+    if (exact) {
+      const tolerated = repeatTolerant(unit) && repeatTolerant(exact);
+      (tolerated ? warnings : findings).push(duplicateFinding(unit, exact, 1));
+      return;
+    }
+    const crossRoute = nearDuplicate(text, accepted);
+    if (crossRoute) warnings.push(duplicateFinding(unit, crossRoute.other, crossRoute.similarity));
+  });
+
+  findings.push(...mechanicsFindings(units, contractRoute));
+  return { findings, warnings };
+}
+
 /**
  * Every duplication and copy-hygiene finding for one generated route, as
- * repair evidence. `accepted` holds the units of routes already accepted
- * earlier in the same package (generation is sequential per route).
+ * repair evidence (the failing part of findContentReport).
  */
 export function findContentFindings(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
 ): string[] {
-  const units = contentUnits(route);
-  const body = units.filter((unit) => !isHeadingUnit(unit));
-  const headings = units.filter(isHeadingUnit);
-  const findings: string[] = [];
-
-  body.forEach((unit, index) => {
-    // Within the route: an earlier body unit, or any heading, restated.
-    const earlier = [...headings, ...body.slice(0, index)];
-    // Across routes: anything an earlier accepted route already said.
-    for (const other of [...earlier, ...accepted]) {
-      const similarity = shingleSimilarity(unit.text, other.text);
-      if (similarity !== null && similarity >= DUPLICATE_SIMILARITY) {
-        findings.push(duplicateFinding(unit, other, similarity));
-        break;
-      }
-    }
-  });
-
-  findings.push(...mechanicsFindings(units, contractRoute));
-  return findings;
+  return findContentReport(route, contractRoute, accepted).findings;
 }
