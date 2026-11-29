@@ -21,11 +21,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll } from "vitest";
 import { _setRunEvidenceStateRootForTests } from "../../src/build-intelligence/run-evidence-store.js";
+import { _setStructuredContentResumeRootForTests } from "../../src/build-intelligence/structured-content-resume.js";
 
 const root = mkdtempSync(path.join(tmpdir(), "seo-bot-run-evidence-"));
 _setRunEvidenceStateRootForTests(root);
+// The structured-content resume store is per-file too: a test whose package
+// fails mid-way must not leave accepted routes for another file to resume.
+_setStructuredContentResumeRootForTests(path.join(root, "structured-content-resume"));
 
 afterAll(() => {
   _setRunEvidenceStateRootForTests(undefined);
+  _setStructuredContentResumeRootForTests(undefined);
   rmSync(root, { recursive: true, force: true });
 });

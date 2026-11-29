@@ -95,6 +95,12 @@ const routeResultSchema = z
     generation_calls: z.number().int().min(1),
     repair_attempts: z.number().int().min(0).max(MAX_REPAIR_ATTEMPTS_PER_ROUTE),
     semantic_validation_calls: z.number().int().min(0),
+    /**
+     * Taken from the resume store: accepted by an earlier request for the same
+     * contract, so its counters describe that request and this run made no
+     * call for it. Absent on evidence written before resume existed.
+     */
+    resumed: z.boolean().optional(),
   })
   .strict();
 
@@ -369,14 +375,24 @@ function routeResultViolations(audit: RunLlmAuditV1): string[] {
   }
 
   // Two independent measurements of the same thing must agree: the per-route
-  // counters incremented at the LLM boundary, and the router decisions
-  // attributed to STRUCTURED_CONTENT_GENERATION.
-  const routeTotal = content.route_results.reduce((sum, route) => sum + route.generation_calls, 0);
+  // counters incremented at the LLM boundary, and the decisions attributed to
+  // each operation in THIS run. A resumed route made no call in this run, so
+  // it is left out of both sums; its counters describe the accepting request.
+  const ranHere = content.route_results.filter((route) => route.resumed !== true);
+  const routeTotal = ranHere.reduce((sum, route) => sum + route.generation_calls, 0);
   const attributed = audit.operations.STRUCTURED_CONTENT_GENERATION.length;
   if (routeTotal !== attributed) {
     violations.push(
       `route_results account for ${routeTotal} generation call(s) but ${attributed} router ` +
         `decision(s) were attributed to STRUCTURED_CONTENT_GENERATION`,
+    );
+  }
+  const validationTotal = ranHere.reduce((sum, route) => sum + route.semantic_validation_calls, 0);
+  const validationAttributed = audit.operations.CONTENT_VALIDATION.length;
+  if (validationTotal !== validationAttributed) {
+    violations.push(
+      `route_results account for ${validationTotal} semantic validation call(s) but ` +
+        `${validationAttributed} decision(s) were attributed to CONTENT_VALIDATION`,
     );
   }
   return violations;
@@ -400,6 +416,25 @@ function routeIdentityViolations(routes: readonly RunLlmAuditRouteResult[]): str
   return violations;
 }
 
+/**
+ * Most semantic-validation calls one validation pass can make: the judge call
+ * plus the validator's one bounded schema retry (content-validator runs
+ * CONTENT_VALIDATION at the client's default `schemaRepairAttempts: 1`).
+ */
+export const MAX_SEMANTIC_CALLS_PER_VALIDATION_PASS = 2;
+
+/**
+ * Most validation passes a route can run: one per generation call, plus the
+ * one re-validation of the deterministic remediation that follows a failed
+ * repair. So `generation_calls + repair_attempts` (1 unrepaired, 3 repaired).
+ */
+export function maxSemanticValidationCalls(route: {
+  generation_calls: number;
+  repair_attempts: number;
+}): number {
+  return MAX_SEMANTIC_CALLS_PER_VALIDATION_PASS * (route.generation_calls + route.repair_attempts);
+}
+
 /** One route's counters, re-checked against the one-repair invariant. */
 function routeAccountingViolations(route: RunLlmAuditRouteResult): string[] {
   const violations: string[] = [];
@@ -410,10 +445,15 @@ function routeAccountingViolations(route: RunLlmAuditRouteResult): string[] {
         `means generation_calls must equal repair_attempts + 1`,
     );
   }
-  if (route.semantic_validation_calls > route.generation_calls) {
+  // The bound counts what the producer can truthfully do: a judge re-ask (the
+  // validator's schema retry) and the post-remediation re-validation are real
+  // calls, not evidence of a broken run.
+  const maxSemantic = maxSemanticValidationCalls(route);
+  if (route.semantic_validation_calls > maxSemantic) {
     violations.push(
       `route "${route.route_id}" reports ${route.semantic_validation_calls} semantic validation ` +
-        `call(s) for ${route.generation_calls} generation call(s)`,
+        `call(s); ${route.generation_calls} generation call(s) and ${route.repair_attempts} ` +
+        `repair(s) permit at most ${maxSemantic}`,
     );
   }
   return violations;
