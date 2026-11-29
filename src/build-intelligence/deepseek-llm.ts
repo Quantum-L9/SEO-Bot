@@ -25,6 +25,7 @@ import type {
 import {
   DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
   type DeepSeekProviderConfig,
+  DeepSeekProviderConfigError,
   loadDeepSeekProviderConfig,
   pricingFor,
 } from "./deepseek-provider-config.js";
@@ -223,6 +224,19 @@ export class SpendLedgerIoError extends ProviderRequestError {
 }
 
 /**
+ * The provider configuration (DEEPSEEK_PROVIDER_CONFIG_PATH) is unreadable or
+ * invalid, so the client cannot price or bound a request. A typed provider
+ * failure (503), never a generic one; nothing is dispatched.
+ */
+export class DeepSeekProviderConfigInvalidError extends ProviderRequestError {
+  override readonly code = "DEEPSEEK_PROVIDER_CONFIG_INVALID";
+  constructor(message: string) {
+    super(message);
+    this.name = "DeepSeekProviderConfigInvalidError";
+  }
+}
+
+/**
  * A DeepSeek reply stopped at its output cap. Same code and contract as
  * `LlmOutputTruncatedError` (never parsed, never repaired), plus the token
  * measurements that show where the budget went.
@@ -388,11 +402,18 @@ function reserveSpend(
   }
 }
 
-function settingsFromConfig(providerConfig: DeepSeekProviderConfig): DeepSeekSettings {
+function settingsFromConfig(
+  providerConfig: DeepSeekProviderConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): DeepSeekSettings {
   const config = getConfig();
+  // The canonical config gives DEEPSEEK_MODEL a default of its own, which would
+  // always shadow the provider configuration's `default_model`. Only an
+  // explicitly set DEEPSEEK_MODEL overrides the provider configuration.
+  const explicitModel = env.DEEPSEEK_MODEL?.trim() ? config.DEEPSEEK_MODEL : undefined;
   return settingsFromParts(
     config.DEEPSEEK_API_KEY,
-    config.DEEPSEEK_MODEL,
+    explicitModel,
     config.DEEPSEEK_BASE_URL,
     {
       monthlyUsd: config.DEFAULT_CLIENT_MONTHLY_BUDGET,
@@ -423,6 +444,18 @@ function refusalOutcome(error: Error, fallback: ProviderAttemptOutcome): Provide
   if (error instanceof BudgetExhaustedError) return "SPEND_CAP_REFUSED";
   if (error instanceof SpendLedgerIoError) return "SPEND_LEDGER_ERROR";
   return fallback;
+}
+
+/** Load the provider configuration, typing a failure as a provider error. */
+function providerConfigFrom(env: NodeJS.ProcessEnv): DeepSeekProviderConfig {
+  try {
+    return loadDeepSeekProviderConfig(env);
+  } catch (error) {
+    if (error instanceof DeepSeekProviderConfigError) {
+      throw new DeepSeekProviderConfigInvalidError(error.message);
+    }
+    throw error;
+  }
 }
 
 /** HTTP statuses DeepSeek documents as transient (quick_start/error_codes). */
@@ -471,8 +504,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
   const now = options?.now ?? (() => new Date());
   const sleep = options?.sleep ?? defaultSleep;
   const clock = options?.clock ?? (() => performance.now());
-  const providerConfig =
-    options?.providerConfig ?? loadDeepSeekProviderConfig(options?.env ?? process.env);
+  const providerConfig = options?.providerConfig ?? providerConfigFrom(options?.env ?? process.env);
   const settings = options?.env
     ? settingsFromParts(
         options.env.DEEPSEEK_API_KEY,
@@ -649,6 +681,9 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
         );
       }
       if (!response.ok) {
+        // Release the error body so a retry does not leave this connection
+        // pinned until the body completes or the request deadline fires.
+        await response.body?.cancel().catch(() => undefined);
         return failed(
           `DeepSeek HTTP ${response.status} for ${operation}`,
           isRetryableStatus(response.status),
