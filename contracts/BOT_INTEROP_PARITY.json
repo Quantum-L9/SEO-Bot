@@ -3,16 +3,18 @@
   "note": "Canonical bot-interop source set. Every repo in the website-intelligence seam commits this identical manifest and validates its vendored copy against it. Regenerate with --write, then copy this file to every peer.",
   "peers": ["Quantum-L9/Website-Bot", "Quantum-L9/SEO-Bot"],
   "canonical_source_set": "packages/bot-interop/src/*.ts",
+  "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "54431d373910852af36e803ae453426eb080cf287f529b1e660e2d272ae131b8",
+  "set_digest": "9b95cf33c4577fc489852667ef9e1dfd04ae7ea56e0a43d60807e56434c70c68",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
+    "content-rules.ts": "0922f167c5bfa844cf1db4f65ad0fa3b1fe2d25bb5ec4633adfcd389cd7d410f",
     "handoff.ts": "cc7bb1986dd7423985a7a3f48c75bb466fee53a341788852d1e8b950e03f309c",
-    "index.ts": "aa3b1621111ba919102544848b1fafd04aafb3a788f34e8b8d9a24ceb4728eeb",
+    "index.ts": "01de418df1118d42945ac1bef0bc7d7b65b7e5fd8445f67998ed4facc2025504",
     "posthog-events.ts": "de753249339d34a6d90d9da91e2e136f1a8f850b419555d221363ffd088b397d",
-    "website-intelligence.ts": "54b368e1dfa0bb330f7a5a213107f026a6083370b1056c7231a07697310f73d0"
+    "website-intelligence.ts": "9d7b0109562e1f906986f6f5022e9c1852c813c58ecd030768f7f2dd53eef8d0"
   },
   "shared_contracts": {
-    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "99c07e52609279c7e741d893f950de20cc4f3ff8832dbd69f052abeb89ac82bf"
+    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "aafbaeb75523ea3f845b83229bccf74280ca3714fc87b184fd6b65932a36a16e"
   }
 }
