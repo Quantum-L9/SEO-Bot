@@ -32,6 +32,7 @@ import path, { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertIntelligenceArtifactIntegrity,
+  availableSlotsErrors,
   type CompetitiveLandscapeArtifact,
   FIRST_PARTY_AUTHORITY_SCHEMA,
   type IntelligenceArtifactType,
@@ -188,15 +189,6 @@ const competitiveLandscapeBody = z
   })
   .strict();
 
-const routeIdentitySchema = z
-  .object({
-    route_id: z.string().min(1),
-    path: z.string().min(1),
-    purpose: z.string().min(1),
-    keywords: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
-  })
-  .strict();
-
 const seoConfigSchema = z
   .object({
     brand_voice: z.string().optional(),
@@ -227,6 +219,27 @@ const contentSlotSchema = z.enum([
   "conversion",
   "metadata",
 ]);
+// `available_slots` (bot-interop 1.5.0): the content slots the route's
+// sections can present. Optional, so an older Website-Bot is accepted
+// unchanged; when present, every requirement the blueprint writes for the
+// route must target only these slots (seo-content-blueprint.ts).
+const routeIdentitySchema = z
+  .object({
+    route_id: z.string().min(1),
+    path: z.string().min(1),
+    purpose: z.string().min(1),
+    keywords: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+    available_slots: z
+      .array(contentSlotSchema)
+      .optional()
+      .superRefine((value, ctx) => {
+        for (const message of availableSlotsErrors(value)) {
+          ctx.addIssue({ code: "custom", message });
+        }
+      }),
+  })
+  .strict();
+
 const verifiedBusinessFactSchema = z
   .object({
     fact_id: z.string().min(1),
