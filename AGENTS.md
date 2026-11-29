@@ -66,7 +66,8 @@ points at a `seed.ts` that does not exist. Follow the code; don't propagate the 
 | Install | `npm ci --no-audit --no-fund` | Lockfile is committed. `@quantum-l9/*` is `file:` / public git — no `NODE_AUTH_TOKEN`. |
 | Build | `npm run build` | `tsc` → `dist/` |
 | Typecheck | `npx tsc --noEmit` | **Blocking CI gate.** `strict:true`. |
-| Test | `npx vitest run` | **Blocking CI gate.** Vitest; `NODE_ENV=test`. |
+| Test | `npx vitest run` (`make test`) | Whole suite; Vitest, `NODE_ENV=test`. CI runs it nightly and on `workflow_dispatch` (`ci-full.yml`), with Gate 5. |
+| Test (PR) | `make test-fast` | **Blocking CI gate** on pushes and PRs (`ci.yml`) and the make-v2 phase the required `Analyze (central Core)` check runs: the bounded `REPO_TEST_FAST` selection in `Repo.mk`. |
 | Preflight | `npm run verify:all` | preflight+source+build only — **not** typecheck/tests. A smoke check, not the gate. |
 | DB migrate | `npm run migrate` / `verify:db` (`--check`) | Mutates the DB — treat as stateful (§9). |
 | Dev | `npm run dev` | `tsx watch` |
@@ -83,7 +84,7 @@ points at a `seed.ts` that does not exist. Follow the code; don't propagate the 
 
 ## 6. Validation
 
-- **The gate = `npx tsc --noEmit` && `npx vitest run`** (mirrors CI). tsc must stay at 0.
+- **The gate = `npx tsc --noEmit` && `npx vitest run`** (the whole suite; CI blocks PRs on `make test-fast` and runs the whole suite nightly). tsc must stay at 0.
 - Run the narrowest command that proves the change, then the full gate before handoff.
 - Establish baseline vs. new failures — don't fix or hide pre-existing failures under an unrelated task.
 - Evidence required: paste actual command output. Credential-bound checks that can't run (no
