@@ -209,7 +209,7 @@ one step at a time and lowered in one step.
 change, no migration, no data loss:
 
 ```bash
-# In .env
+# In the SEO-Bot Infisical project (or your local env file); the bot re-hydrates on restart
 INTELLIGENCE_MODE=off
 ./scripts/deploy.sh restart
 ```
@@ -276,7 +276,7 @@ SELECT count(*) FROM intelligence_runs;
 ### Phase 1 — observe
 
 ```bash
-# .env
+# Infisical (or your local env file)
 INTELLIGENCE_MODE=observe
 INTELLIGENCE_LLM_PLANNING_ENABLED=false
 INTELLIGENCE_ALLOW_OUTREACH_ROUTING=false
@@ -454,7 +454,7 @@ In order, and safe to stop after any step.
 ### Scenario A: Bot is burning too many tokens
 1. Check current usage: `curl http://localhost:3100/api/token-budget`
 2. The circuit breaker will automatically pause LLM calls at $5/day.
-3. To lower the limit, edit `.env` (add `DAILY_BUDGET_LIMIT=2.00`) and restart:
+3. To lower the limit, set `DAILY_BUDGET_LIMIT=2.00` in Infisical and restart:
    `./scripts/deploy.sh restart`
 
 ### Scenario B: PostHog is using too much memory
@@ -569,9 +569,14 @@ must be https).
 - With the bootstrap set the secrets plane is **fail-closed**: a partial bootstrap, a
   failed login or fetch, or an http `INFISICAL_SITE_URL` stops the process with
   `InfisicalBootError (INFISICAL_BOOT_FAILED <failure>)`. The bot does not fall back to a
-  local `.env`; in this mode only the `INFISICAL_*` lines of `.env` are read. Under
-  `docker-compose.yml` every `.env` line still reaches the container (`env_file`), so keep
-  `.env` bootstrap-only; `deploy.sh` refuses one that is not, naming the keys.
+  local `.env`; in this mode only the `INFISICAL_*` lines of `.env` are read. With
+  `INFISICAL_REQUIRED=true` (what `docker-compose.yml` sets) an absent bootstrap fails
+  the same way, as `bootstrap_incomplete`.
+- **Compose launch.** No secrets file lives in the checkout. The bot container receives
+  only the bootstrap; `scripts/deploy.sh` reads it from the environment or the owner-only
+  `/etc/l9/seo-bot/bootstrap.env` (`SEO_BOT_BOOTSTRAP_FILE`), and passes
+  `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD` and `POSTHOG_SECRET_KEY` from Infisical to
+  `docker compose` through the Infisical CLI, in memory only. See `DEPLOYMENT.md`.
 - Configuration then validates the hydrated environment and exits naming every missing
   or invalid key. Required at boot: `DATABASE_URL`, `REDIS_URL`, `POSTHOG_API_URL`,
   `POSTHOG_PERSONAL_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD`,

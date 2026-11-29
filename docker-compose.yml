@@ -10,7 +10,20 @@ services:
       dockerfile: docker/Dockerfile
     container_name: l9-seo-bot
     restart: unless-stopped
-    env_file: .env
+    # Only the Infisical bootstrap reaches this container; the app hydrates
+    # every other value in-process before reading config (src/core/boot.ts).
+    # No secrets file is read from the repository. Production launches go
+    # through scripts/deploy.sh; local development adds docker/compose.local.yml
+    # (DEPLOYMENT.md, "Local development without Infisical").
+    environment:
+      INFISICAL_CLIENT_ID: ${INFISICAL_CLIENT_ID:-}
+      INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET:-}
+      INFISICAL_PROJECT_ID: ${INFISICAL_PROJECT_ID:-}
+      INFISICAL_ENV: ${INFISICAL_ENV:-prod}
+      INFISICAL_SECRET_PATH: ${INFISICAL_SECRET_PATH:-/}
+      INFISICAL_SITE_URL: ${INFISICAL_SITE_URL:-}
+      INFISICAL_RECURSIVE: ${INFISICAL_RECURSIVE:-false}
+      INFISICAL_REQUIRED: ${INFISICAL_REQUIRED:-true}
     depends_on:
       postgres:
         condition: service_healthy

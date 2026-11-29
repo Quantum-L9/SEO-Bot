@@ -20,6 +20,7 @@ const BOOTSTRAP_KEYS = [
   "INFISICAL_CLIENT_ID",
   "INFISICAL_CLIENT_SECRET",
   "INFISICAL_PROJECT_ID",
+  "INFISICAL_REQUIRED",
 ] as const;
 
 beforeEach(() => {
@@ -121,5 +122,22 @@ describe("hydrateSecretsIfConfigured", () => {
     expect((error as Error).message).toContain("INFISICAL_CLIENT_SECRET");
     expect((error as Error).message).toContain("INFISICAL_PROJECT_ID");
     expect(loadInfisicalSecrets).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when INFISICAL_REQUIRED is set and the bootstrap is absent", async () => {
+    process.env.INFISICAL_REQUIRED = "true";
+    const error = await hydrateSecretsIfConfigured().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(InfisicalBootError);
+    expect((error as InfisicalBootError).failure).toBe("bootstrap_incomplete");
+    expect((error as Error).message).toContain("INFISICAL_REQUIRED");
+    expect((error as Error).message).toContain("INFISICAL_CLIENT_ID");
+    expect(loadInfisicalSecrets).not.toHaveBeenCalled();
+  });
+
+  it("keeps the process-env path when INFISICAL_REQUIRED is false or unset", async () => {
+    loadInfisicalSecrets.mockResolvedValue({ loaded: false, injected: 0, source: "none" });
+    process.env.INFISICAL_REQUIRED = "false";
+    const meta = await hydrateSecretsIfConfigured();
+    expect(meta.source_mode).toBe("process_env_only");
   });
 });

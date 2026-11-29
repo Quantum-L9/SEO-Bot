@@ -1,0 +1,15 @@
+# Local development without Infisical (DEPLOYMENT.md).
+#
+#   SEO_BOT_LOCAL_ENV_FILE=./.env.local \
+#     docker compose -f docker-compose.yml -f docker/compose.local.yml \
+#       --env-file ./.env.local up
+#
+# The developer names the env file explicitly; it must be git-ignored (.env.*
+# is). It feeds the seo-bot container and, through --env-file, the
+# POSTGRES_PASSWORD / CLICKHOUSE_PASSWORD / POSTHOG_SECRET_KEY interpolation.
+# Never use this override in production: scripts/deploy.sh is the launcher.
+services:
+  seo-bot:
+    env_file: ${SEO_BOT_LOCAL_ENV_FILE:?set SEO_BOT_LOCAL_ENV_FILE to your git-ignored local env file}
+    environment:
+      INFISICAL_REQUIRED: "false"
