@@ -57,6 +57,9 @@ test("D4: markers match by token or whole value, never by substring", () => {
   assert.deepEqual(names("an undefined scope"), []);
   assert.deepEqual(names("null hypothesis"), []);
   assert.deepEqual(names("Our placeholders are gone"), []);
+  assert.deepEqual(names('("TODO")'), ["todo"]);
+  // Linear in input size: a long run of edge punctuation does not backtrack.
+  assert.deepEqual(names(`${"!".repeat(50_000)}x`), []);
 });
 
 test("D5: an FAQ section is exactly one rendered by the faq renderer", () => {
