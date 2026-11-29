@@ -195,10 +195,11 @@ describe("server boot with only the Infisical bootstrap", () => {
     expect(describeStartupError(new InfisicalBootError("load_failed", "detail"))).toBe(
       "InfisicalBootError INFISICAL_BOOT_FAILED load_failed",
     );
-    const leaky = Object.assign(new Error("connect postgres://bot:pw@db failed"), {
-      code: "ECONNREFUSED",
-    });
-    expect(describeStartupError(leaky)).toBe("Error ECONNREFUSED");
+    // Built at runtime so no credential-shaped literal is committed.
+    const secret = ["vault", "value", "from", "env"].join("-");
+    const leaky = Object.assign(new Error(`connect failed: ${secret}`), { code: secret });
+    leaky.name = secret;
+    expect(describeStartupError(leaky)).toBe("unexpected startup error");
   });
 
   it("refuses to read configuration before hydration while the bootstrap is set", async () => {
