@@ -1,0 +1,333 @@
+{
+  "routes": [
+    {
+      "route_id": "home",
+      "path": "/",
+      "sections": [
+        {
+          "id": "hero",
+          "component": "hero"
+        },
+        {
+          "id": "services",
+          "component": "services_overview"
+        },
+        {
+          "id": "cta",
+          "component": "cta"
+        }
+      ]
+    },
+    {
+      "route_id": "water-heaters",
+      "path": "/water-heaters",
+      "sections": [
+        {
+          "id": "hero",
+          "component": "hero"
+        },
+        {
+          "id": "details",
+          "component": "prose"
+        },
+        {
+          "id": "cta",
+          "component": "cta-banner"
+        }
+      ]
+    },
+    {
+      "route_id": "drain-cleaning",
+      "path": "/drain-cleaning",
+      "sections": [
+        {
+          "id": "hero",
+          "component": "hero"
+        },
+        {
+          "id": "details",
+          "component": "prose"
+        },
+        {
+          "id": "cta",
+          "component": "cta-banner"
+        }
+      ]
+    },
+    {
+      "route_id": "about",
+      "path": "/about",
+      "sections": [
+        {
+          "id": "hero",
+          "component": "hero"
+        },
+        {
+          "id": "story",
+          "component": "about-story"
+        }
+      ]
+    },
+    {
+      "route_id": "contact",
+      "path": "/contact",
+      "sections": [
+        {
+          "id": "hero",
+          "component": "hero"
+        },
+        {
+          "id": "form",
+          "component": "contact_form"
+        },
+        {
+          "id": "details",
+          "component": "contact_details"
+        }
+      ]
+    }
+  ],
+  "replies": [
+    {
+      "route_id": "home",
+      "path": "/",
+      "metadata": {
+        "title": "Plumbing repairs in Eastport, Perry and Pembroke",
+        "description": "Plumbing repairs in Eastport, Perry and Pembroke from Harbor Lane Plumbing in Eastport, Maine."
+      },
+      "sections": [
+        {
+          "section_id": "hero",
+          "heading": "Local plumbing repairs in Eastport",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Harbor Lane Plumbing repairs water heaters, clears drains and fixes leaks for homes in Eastport, Perry and Pembroke."
+            },
+            {
+              "kind": "paragraph",
+              "text": "Call Harbor Lane Plumbing at (555) 010-4477, Monday to Friday, 8am to 5pm."
+            }
+          ]
+        },
+        {
+          "section_id": "services",
+          "heading": "What we work on",
+          "blocks": [
+            {
+              "kind": "bullets",
+              "items": [
+                "Water heater repair and replacement for tank units in older homes",
+                "Drain cleaning for kitchen sinks, showers and main lines",
+                "Leak repair under sinks, behind walls and at the water meter"
+              ]
+            },
+            {
+              "kind": "paragraph",
+              "text": "We will come the same day when the schedule allows. Visit https://harborlaneplumbing.com to book."
+            }
+          ]
+        },
+        {
+          "section_id": "cta",
+          "heading": "Book a visit",
+          "blocks": [],
+          "cta": {
+            "label": "Request a visit",
+            "action": "/contact"
+          }
+        }
+      ],
+      "faqs": [],
+      "internal_links": [],
+      "schema_content_inputs": {}
+    },
+    {
+      "route_id": "water-heaters",
+      "path": "/water-heaters",
+      "metadata": {
+        "title": "Water heater repair and replacement",
+        "description": "Water heater repair and replacement from Harbor Lane Plumbing in Eastport, Maine."
+      },
+      "sections": [
+        {
+          "section_id": "hero",
+          "heading": "Water heater repair and replacement",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "When a water heater stops making hot water, the cause is usually a failed element, a worn thermostat or sediment in the tank."
+            },
+            {
+              "kind": "paragraph",
+              "text": "Call Harbor Lane Plumbing at (555) 010-4477, Monday to Friday, 8am to 5pm."
+            }
+          ]
+        },
+        {
+          "section_id": "details",
+          "heading": "Repair or replace?",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "A tank water heater older than 10 years is near the end of its service life. A repair can still make sense when the tank itself is dry and sound."
+            },
+            {
+              "kind": "paragraph",
+              "text": "We do not offer a warranty beyond what the manufacturer provides. We explain the manufacturer's terms before any new unit goes in."
+            }
+          ]
+        },
+        {
+          "section_id": "cta",
+          "heading": "Talk to us about your water heater",
+          "blocks": [],
+          "cta": {
+            "label": "Request a visit",
+            "action": "/contact"
+          }
+        }
+      ],
+      "faqs": [],
+      "internal_links": [],
+      "schema_content_inputs": {}
+    },
+    {
+      "route_id": "drain-cleaning",
+      "path": "/drain-cleaning",
+      "metadata": {
+        "title": "Drain cleaning",
+        "description": "Drain cleaning from Harbor Lane Plumbing in Eastport, Maine."
+      },
+      "sections": [
+        {
+          "section_id": "hero",
+          "heading": "Drain cleaning for slow and blocked drains",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Slow drains usually come from grease, hair or soap build-up a few feet from the fixture; a main line backup is a different problem with a different fix."
+            },
+            {
+              "kind": "paragraph",
+              "text": "Call Harbor Lane Plumbing at (555) 010-4477, Monday to Friday, 8am to 5pm."
+            }
+          ]
+        },
+        {
+          "section_id": "details",
+          "heading": "How we clear a drain",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "We start at the fixture, work out how far the blockage sits, and clear it with a cable sized for that pipe. We cannot guarantee a time for same-week work."
+            },
+            {
+              "kind": "paragraph",
+              "text": "The price depends on where the blockage is and how the pipe can be reached, and we tell you what it is before we start."
+            }
+          ]
+        },
+        {
+          "section_id": "cta",
+          "heading": "Book drain cleaning",
+          "blocks": [],
+          "cta": {
+            "label": "Request a visit",
+            "action": "/contact"
+          }
+        }
+      ],
+      "faqs": [],
+      "internal_links": [],
+      "schema_content_inputs": {}
+    },
+    {
+      "route_id": "about",
+      "path": "/about",
+      "metadata": {
+        "title": "About Harbor Lane Plumbing",
+        "description": "About Harbor Lane Plumbing from Harbor Lane Plumbing in Eastport, Maine."
+      },
+      "sections": [
+        {
+          "section_id": "hero",
+          "heading": "A plumbing shop on Harbor Lane",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Harbor Lane Plumbing works out of 418 Harbor Lane in Eastport and takes calls from Perry and Pembroke as well."
+            },
+            {
+              "kind": "paragraph",
+              "text": "Call Harbor Lane Plumbing at (555) 010-4477, Monday to Friday, 8am to 5pm."
+            }
+          ]
+        },
+        {
+          "section_id": "story",
+          "heading": "How we work",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Every visit starts with an explanation of what we found and what the options are, before any work begins."
+            },
+            {
+              "kind": "paragraph",
+              "text": "Never hire an unlicensed plumber for gas work. Ask anyone who works on a gas line to show their state licence first."
+            },
+            {
+              "kind": "paragraph",
+              "text": "The office is open 5 days a week for service calls. A shared online booking calendar is on our todo list for spring."
+            }
+          ]
+        }
+      ],
+      "faqs": [],
+      "internal_links": [],
+      "schema_content_inputs": {}
+    },
+    {
+      "route_id": "contact",
+      "path": "/contact",
+      "metadata": {
+        "title": "Contact Harbor Lane Plumbing",
+        "description": "Contact Harbor Lane Plumbing from Harbor Lane Plumbing in Eastport, Maine."
+      },
+      "sections": [
+        {
+          "section_id": "hero",
+          "heading": "Get in touch",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Tell us what is happening with your plumbing and where you are, and we will call you back to arrange a visit."
+            },
+            {
+              "kind": "paragraph",
+              "text": "Call Harbor Lane Plumbing at (555) 010-4477, Monday to Friday, 8am to 5pm."
+            }
+          ]
+        },
+        {
+          "section_id": "form",
+          "heading": "Send a request",
+          "blocks": []
+        },
+        {
+          "section_id": "details",
+          "heading": "Where to find us",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Harbor Lane Plumbing, 418 Harbor Lane, Eastport, ME 04631."
+            }
+          ]
+        }
+      ],
+      "faqs": [],
+      "internal_links": [],
+      "schema_content_inputs": {}
+    }
+  ]
+}
