@@ -418,6 +418,13 @@ function attemptCost(
   );
 }
 
+/** The receipt outcome a pre-dispatch refusal records. */
+function refusalOutcome(error: Error, fallback: ProviderAttemptOutcome): ProviderAttemptOutcome {
+  if (error instanceof BudgetExhaustedError) return "SPEND_CAP_REFUSED";
+  if (error instanceof SpendLedgerIoError) return "SPEND_LEDGER_ERROR";
+  return fallback;
+}
+
 /** HTTP statuses DeepSeek documents as transient (quick_start/error_codes). */
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status >= 500;
@@ -556,15 +563,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
       error: ProviderRequestError | TaskValidationError | BudgetExhaustedError,
     ) => {
       error.site = site;
-      record(args, {
-        ...base,
-        outcome:
-          error instanceof BudgetExhaustedError
-            ? "SPEND_CAP_REFUSED"
-            : error instanceof SpendLedgerIoError
-              ? "SPEND_LEDGER_ERROR"
-              : base.outcome,
-      });
+      record(args, { ...base, outcome: refusalOutcome(error, base.outcome) });
       return error;
     };
     if (!settings.apiKey) {
