@@ -129,6 +129,7 @@ vi.mock("../../src/build-intelligence/store.js", () => ({
 }));
 
 import {
+  BOT_INTEROP_CONTRACT_DIGEST,
   CONTENT_RULES_VERSION,
   routeQualityRules,
   sealIntelligenceArtifact,
@@ -405,6 +406,9 @@ describe("GET /api/build-intelligence/preflight", () => {
     expect(typeof body.preflight_id).toBe("string");
     expect(typeof body.version).toBe("string");
     expect(typeof body.bot_interop_version).toBe("string");
+    // The contract revision this build was compiled from, compared by
+    // Website-Bot's preflight against its own.
+    expect(body.bot_interop_contract_digest).toBe(BOT_INTEROP_CONTRACT_DIGEST);
     expect(typeof body.llm_router_version).toBe("string");
     expect(typeof body.configuration.dataforseo_configured).toBe("boolean");
     expect(typeof body.configuration.llm_provider_configured).toBe("boolean");

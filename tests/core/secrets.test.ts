@@ -10,7 +10,11 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 
-import { hydrateSecretsIfConfigured, loadSecrets } from "../../src/core/secrets.js";
+import {
+  hydrateSecretsIfConfigured,
+  InfisicalBootError,
+  loadSecrets,
+} from "../../src/core/secrets.js";
 
 const BOOTSTRAP_KEYS = [
   "INFISICAL_CLIENT_ID",
@@ -65,13 +69,42 @@ describe("hydrateSecretsIfConfigured", () => {
     expect(meta.source_mode).toBe("infisical_hydrated");
   });
 
-  it("reports infisical_unavailable when bootstrap present but load soft-fails", async () => {
+  it("fails closed with InfisicalBootError when bootstrap is present but nothing loads", async () => {
     process.env.INFISICAL_CLIENT_ID = "id";
     process.env.INFISICAL_CLIENT_SECRET = "secret";
     process.env.INFISICAL_PROJECT_ID = "proj";
-    loadInfisicalSecrets.mockResolvedValue({ loaded: false, injected: 0, source: "none" });
-    const meta = await hydrateSecretsIfConfigured();
-    expect(meta.bootstrap_present).toBe(true);
-    expect(meta.source_mode).toBe("infisical_unavailable");
+    loadInfisicalSecrets.mockResolvedValue({ loaded: false, injected: 0, source: "env" });
+    await expect(hydrateSecretsIfConfigured()).rejects.toMatchObject({
+      name: "InfisicalBootError",
+      code: "INFISICAL_BOOT_FAILED",
+      failure: "not_loaded",
+    });
+  });
+
+  it("asks the loader to fail hard, and does not leak its error text", async () => {
+    process.env.INFISICAL_CLIENT_ID = "id";
+    process.env.INFISICAL_CLIENT_SECRET = "secret";
+    process.env.INFISICAL_PROJECT_ID = "proj";
+    loadInfisicalSecrets.mockRejectedValue(
+      new Error("401 at https://vault.example/api?token=leaky-value"),
+    );
+    const error = await hydrateSecretsIfConfigured().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(InfisicalBootError);
+    expect((error as InfisicalBootError).failure).toBe("load_failed");
+    expect((error as Error).message).toMatch(/Infisical/);
+    expect((error as Error).message).not.toContain("leaky-value");
+    expect(loadInfisicalSecrets.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ required: true, overwrite: false }),
+    );
+  });
+
+  it("fails closed on a partial bootstrap, naming the missing variables", async () => {
+    process.env.INFISICAL_CLIENT_ID = "id";
+    const error = await hydrateSecretsIfConfigured().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(InfisicalBootError);
+    expect((error as InfisicalBootError).failure).toBe("bootstrap_incomplete");
+    expect((error as Error).message).toContain("INFISICAL_CLIENT_SECRET");
+    expect((error as Error).message).toContain("INFISICAL_PROJECT_ID");
+    expect(loadInfisicalSecrets).not.toHaveBeenCalled();
   });
 });
