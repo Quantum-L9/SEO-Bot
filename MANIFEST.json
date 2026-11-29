@@ -2784,6 +2784,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/rendered-site-rules-prompt.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/run-evidence-store.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3927,6 +3936,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/structured-content-rendered-rules-prompt.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/structured-content-repair-regression.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3973,6 +3991,15 @@
     },
     {
       "path": "tests/core/boot.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/config-registrations.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4692,5 +4719,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "56df8fcb35687f83b313de7ac46a288510af580b5df9b8be1a9d5c2b80c920c0"
+  "inventory_digest": "476b756b3c6a737e86474fa7f593ab7ad11f3a5e7d2998ed424bc471fe1c3c40"
 }
