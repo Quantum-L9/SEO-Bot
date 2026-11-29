@@ -22,7 +22,11 @@ import {
   loadSecrets as loadInfisicalSecrets,
 } from "@quantum-l9/infisical-config";
 import { createModuleLogger } from "./logger.js";
-import { INFISICAL_BOOTSTRAP_KEYS, infisicalBootstrapConfigured } from "./secrets-plane.js";
+import {
+  INFISICAL_BOOTSTRAP_KEYS,
+  infisicalBootstrapConfigured,
+  isSecureEndpoint,
+} from "./secrets-plane.js";
 
 export { INFISICAL_BOOTSTRAP_KEYS, infisicalBootstrapConfigured };
 
@@ -38,7 +42,11 @@ export type HydrateSecretsMetadata = {
   result: LoadSecretsResult;
 };
 
-export type InfisicalBootFailure = "bootstrap_incomplete" | "load_failed" | "not_loaded";
+export type InfisicalBootFailure =
+  | "bootstrap_incomplete"
+  | "insecure_site_url"
+  | "load_failed"
+  | "not_loaded";
 
 /**
  * The secrets plane could not be hydrated while Infisical was configured.
@@ -94,6 +102,12 @@ export async function hydrateSecretsIfConfigured(
       "bootstrap_incomplete",
       `bootstrap is partially set; missing ${missing.join(", ")}`,
     );
+  }
+
+  // The machine identity's client secret is sent to this endpoint.
+  const siteUrl = process.env.INFISICAL_SITE_URL;
+  if (isSet(siteUrl) && !isSecureEndpoint(siteUrl ?? "")) {
+    throw new InfisicalBootError("insecure_site_url", "INFISICAL_SITE_URL must be an https URL");
   }
 
   let result: LoadSecretsResult;

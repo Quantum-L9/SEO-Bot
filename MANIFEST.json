@@ -2928,6 +2928,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/core/redact.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/core/scheduler.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3837,6 +3846,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/core/redact.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/core/scheduler.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -3856,6 +3874,15 @@
     },
     {
       "path": "tests/core/secrets.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/secure-endpoints.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4224,7 +4251,25 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/services/notifications-redaction.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/services/plan-executor.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/services/secret-ref.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4476,5 +4521,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "a4ba8a9b19ad93504c60ce40228cd108e46f18a920a2dcf579754b5e72db09af"
+  "inventory_digest": "4a588958f99d66252bc7064dbcd12c4b65cedc33a0b531cc0df6265b1fdc86ba"
 }

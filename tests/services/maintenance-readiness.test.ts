@@ -84,7 +84,11 @@ describe("verifyMaintenanceReadiness", () => {
   it("proves repository, branch, manifest, editable page, and secret refs", async () => {
     const result = await verifyMaintenanceReadiness(contract(), {
       fetchImpl: githubFetch(),
-      env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+      env: {
+        SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+        CLIENT_GITHUB_TOKEN: "token",
+        CLIENT_VERCEL_HOOK: "https://hook.example.com",
+      },
       now: () => new Date("2026-07-20T12:01:00.000Z"),
     });
     expect(result.ready).toBe(true);
@@ -96,7 +100,11 @@ describe("verifyMaintenanceReadiness", () => {
     await expect(
       verifyMaintenanceReadiness(contract(), {
         fetchImpl: githubFetch({ repoStatus: 404 }),
-        env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+        env: {
+          SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+          CLIENT_GITHUB_TOKEN: "token",
+          CLIENT_VERCEL_HOOK: "https://hook.example.com",
+        },
       }),
     ).rejects.toMatchObject({ code: "REPOSITORY_NOT_FOUND" });
   });
@@ -107,7 +115,11 @@ describe("verifyMaintenanceReadiness", () => {
     await expect(
       verifyMaintenanceReadiness(payload, {
         fetchImpl: githubFetch(),
-        env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+        env: {
+          SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+          CLIENT_GITHUB_TOKEN: "token",
+          CLIENT_VERCEL_HOOK: "https://hook.example.com",
+        },
       }),
     ).rejects.toMatchObject({ code: "REPOSITORY_ID_MISMATCH" });
   });
@@ -116,7 +128,11 @@ describe("verifyMaintenanceReadiness", () => {
     await expect(
       verifyMaintenanceReadiness(contract(), {
         fetchImpl: githubFetch({ head: "d".repeat(40) }),
-        env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+        env: {
+          SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+          CLIENT_GITHUB_TOKEN: "token",
+          CLIENT_VERCEL_HOOK: "https://hook.example.com",
+        },
       }),
     ).rejects.toMatchObject({ code: "COMMIT_MISMATCH" });
   });
@@ -127,7 +143,11 @@ describe("verifyMaintenanceReadiness", () => {
     await expect(
       verifyMaintenanceReadiness(payload, {
         fetchImpl: githubFetch({ missingPath: "src/pages/services/index.astro" }),
-        env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+        env: {
+          SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+          CLIENT_GITHUB_TOKEN: "token",
+          CLIENT_VERCEL_HOOK: "https://hook.example.com",
+        },
       }),
     ).rejects.toMatchObject({ code: "REQUIRED_PATH_MISSING" });
   });
@@ -136,7 +156,11 @@ describe("verifyMaintenanceReadiness", () => {
     await expect(
       verifyMaintenanceReadiness(contract(), {
         fetchImpl: githubFetch({ missingPath: "src/pages/index.astro" }),
-        env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+        env: {
+          SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+          CLIENT_GITHUB_TOKEN: "token",
+          CLIENT_VERCEL_HOOK: "https://hook.example.com",
+        },
       }),
     ).rejects.toMatchObject({ code: "REQUIRED_PATH_MISSING" });
   });
@@ -148,6 +172,27 @@ describe("verifyMaintenanceReadiness", () => {
         env: {},
       }),
     ).rejects.toMatchObject({ code: "SECRET_UNRESOLVED" });
+  });
+
+  it("refuses a handoff naming env://DATABASE_URL, revealing nothing about it", async () => {
+    const refusal = async (env: NodeJS.ProcessEnv) => {
+      const payload = contract();
+      payload.site.maintenance.github_credential_ref = "env://DATABASE_URL";
+      const fetchImpl = vi.fn(githubFetch());
+      const error = await verifyMaintenanceReadiness(payload, { fetchImpl, env }).catch(
+        (caught: unknown) => caught,
+      );
+      expect(error).toMatchObject({ code: "SECRET_UNRESOLVED" });
+      // The bot's own secret never leaves: no GitHub probe is sent with it.
+      for (const [, init] of fetchImpl.mock.calls) {
+        expect(JSON.stringify(init)).not.toContain("postgres://");
+      }
+      return (error as Error).message;
+    };
+    const whenSet = await refusal({ DATABASE_URL: "postgres://bot:pw@db/seo" });
+    const whenUnset = await refusal({});
+    expect(whenSet).toBe(whenUnset);
+    expect(whenSet).not.toContain("postgres://");
   });
 });
 
@@ -178,7 +223,11 @@ describe("verifyMaintenanceReadiness — GitHub request envelope (GAP-002)", () 
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     await verifyMaintenanceReadiness(contract(), {
       fetchImpl: capturingFetch(calls),
-      env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+      env: {
+        SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+        CLIENT_GITHUB_TOKEN: "token",
+        CLIENT_VERCEL_HOOK: "https://hook.example.com",
+      },
     });
 
     // repo + branch + 2 required paths = 4 GitHub calls, all identically enveloped.
@@ -201,7 +250,11 @@ describe("verifyMaintenanceReadiness — GitHub request envelope (GAP-002)", () 
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     await verifyMaintenanceReadiness(contract(), {
       fetchImpl: capturingFetch(calls),
-      env: { CLIENT_GITHUB_TOKEN: "token", CLIENT_VERCEL_HOOK: "https://hook.example.com" },
+      env: {
+        SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN,CLIENT_VERCEL_HOOK",
+        CLIENT_GITHUB_TOKEN: "token",
+        CLIENT_VERCEL_HOOK: "https://hook.example.com",
+      },
     });
 
     // Every probe requested a 15_000ms timeout...

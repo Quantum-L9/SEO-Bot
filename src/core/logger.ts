@@ -19,6 +19,7 @@
  */
 
 import pino from "pino";
+import { LOG_REDACT_PATHS, REDACTED, redactText, safeErrorSummary } from "./redact.js";
 
 export const LOG_LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -28,6 +29,27 @@ function levelFromEnv(env: NodeJS.ProcessEnv = process.env): LogLevel {
   return (LOG_LEVELS as readonly string[]).includes(value ?? "") ? (value as LogLevel) : "info";
 }
 
+/** An Error becomes a scrubbed summary; a string is scrubbed; anything else passes. */
+function serializeError(value: unknown): unknown {
+  if (value instanceof Error) return safeErrorSummary(value);
+  if (typeof value === "string") return redactText(value);
+  return value;
+}
+
+/**
+ * Logger options shared by the process logger and tests: credential fields and
+ * Authorization headers are censored, and an error passed as `err` or `error`
+ * is reduced to a scrubbed summary instead of being serialized whole.
+ */
+export function buildLoggerOptions(env: NodeJS.ProcessEnv = process.env): pino.LoggerOptions {
+  return {
+    level: levelFromEnv(env),
+    base: { service: "l9-seo-bot" },
+    redact: { paths: LOG_REDACT_PATHS, censor: REDACTED },
+    serializers: { err: serializeError, error: serializeError },
+  };
+}
+
 let _logger: pino.Logger | null = null;
 const _moduleLoggers: pino.Logger[] = [];
 
@@ -35,7 +57,7 @@ export function getLogger(): pino.Logger {
   if (_logger) return _logger;
 
   _logger = pino({
-    level: levelFromEnv(),
+    ...buildLoggerOptions(),
     transport: {
       target: "pino-pretty",
       options: {
@@ -43,9 +65,6 @@ export function getLogger(): pino.Logger {
         translateTime: "SYS:standard",
         ignore: "pid,hostname",
       },
-    },
-    base: {
-      service: "l9-seo-bot",
     },
   });
 
