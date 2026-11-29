@@ -22,9 +22,9 @@ import {
   loadSecrets as loadInfisicalSecrets,
 } from "@quantum-l9/infisical-config";
 import { createModuleLogger } from "./logger.js";
-import { INFISICAL_BOOTSTRAP_KEYS, infisicalBootstrapConfigured } from "./secrets-plane.js";
+import { infisicalBootstrapConfigured } from "./secrets-plane.js";
 
-export { INFISICAL_BOOTSTRAP_KEYS, infisicalBootstrapConfigured };
+export { INFISICAL_BOOTSTRAP_KEYS, infisicalBootstrapConfigured } from "./secrets-plane.js";
 
 const logger = createModuleLogger("secrets");
 
