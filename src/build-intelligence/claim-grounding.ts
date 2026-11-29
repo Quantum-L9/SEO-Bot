@@ -59,7 +59,186 @@ export function collectRouteText(route: StructuredContentRoute): string {
 }
 
 function normalize(value: string): string {
-  return value.toLowerCase().replace(/\s+/g, " ");
+  return value
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/\s+/g, " ");
+}
+
+/* ── Whole-word matching ─────────────────────────────────────────────────────
+ * Every vocabulary check below matches a term as a whole word or token, never
+ * as a substring: "licensed" is not in "unlicensed", "todo" is not in "Todos".
+ * A boundary is only required at an end of the term that is itself a letter or
+ * digit, so non-word markers ("{{", "[insert") still match where they start.
+ */
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+/** A global pattern matching `term` as a whole word (case as given). */
+export function wholeWordPattern(term: string, flags = "gu"): RegExp {
+  const head = WORD_CHAR.test(term.charAt(0)) ? "(?<![\\p{L}\\p{N}])" : "";
+  const tail = WORD_CHAR.test(term.charAt(term.length - 1)) ? "(?![\\p{L}\\p{N}])" : "";
+  return new RegExp(
+    `${head}${escapeRegExp(term)}${tail}`,
+    flags.includes("u") ? flags : `${flags}u`,
+  );
+}
+
+/** Whether `text` contains `term` as a whole word. */
+export function containsWholeWord(text: string, term: string): boolean {
+  return wholeWordPattern(term, "u").test(text);
+}
+
+/* ── Verified URLs ───────────────────────────────────────────────────────────
+ * A URL whose host is one of the verified business facts (the business's own
+ * site, booking page, …) is a verified fact restated, not a claim and not
+ * build mechanics. Every other URL stays in the text and is checked as prose.
+ */
+
+const URL_PATTERN = /\bhttps?:\/\/[^\s<>"')\]]+/gi;
+const HOST_PATTERN = /^(?:https?:\/\/)?(?:www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:[/:?#]|$)/i;
+
+const TRAILING_PUNCTUATION: ReadonlySet<string> = new Set([".", ",", ";", ":", "!", "?"]);
+
+/** `value` without trailing sentence punctuation — a linear scan, no regex backtracking. */
+function trimTrailingPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(value.charAt(end - 1))) end -= 1;
+  return value.slice(0, end);
+}
+
+function hostOf(value: string): string | undefined {
+  return HOST_PATTERN.exec(trimTrailingPunctuation(value.trim()))?.[1]?.toLowerCase();
+}
+
+/** Hosts named by a verified fact value that is a URL or a bare domain. */
+export function verifiedUrlHosts(facts: VerifiedBusinessFact[]): Set<string> {
+  const hosts = new Set<string>();
+  for (const fact of facts) {
+    for (const value of Array.isArray(fact.value) ? fact.value : [fact.value]) {
+      if (typeof value !== "string") continue;
+      for (const token of value.split(/\s+/)) {
+        if (!/[a-z0-9-]\.[a-z]{2,}/i.test(token)) continue;
+        const host = hostOf(token);
+        if (host) hosts.add(host);
+      }
+    }
+  }
+  return hosts;
+}
+
+/** `text` with every URL whose host is verified replaced by a space. */
+export function stripVerifiedUrls(text: string, hosts: ReadonlySet<string>): string {
+  if (hosts.size === 0) return text;
+  return text.replace(URL_PATTERN, (url) => {
+    const host = hostOf(url);
+    return host && hosts.has(host) ? " " : url;
+  });
+}
+
+/** Every URL in `text`, whatever its host. */
+export function withoutUrls(text: string): string {
+  return text.replace(URL_PATTERN, " ");
+}
+
+/* ── Claim context ───────────────────────────────────────────────────────────
+ * A credential, warranty or availability word is a claim about the business
+ * only when the business asserts it. Two narrow readings are not assertions:
+ *   - negated: "We do not offer a warranty", "We cannot guarantee a time".
+ *     The negator must sit in the same clause, at most three words before the
+ *     token, and must not be a "not only" / "not just" intensifier.
+ *   - hedged availability: "same day when the schedule allows" promises
+ *     nothing. Only availability tokens accept a hedge; a hedged warranty or
+ *     licence is still a claim.
+ * Everything else — including every invented credential — still fails.
+ */
+
+const NEGATORS: ReadonlySet<string> = new Set([
+  "not",
+  "no",
+  "never",
+  "cannot",
+  "can't",
+  "cant",
+  "don't",
+  "dont",
+  "doesn't",
+  "won't",
+  "isn't",
+  "aren't",
+  "without",
+  "nor",
+]);
+
+/** Words after a negator that turn it into an intensifier, not a negation. */
+const NEGATION_RELEASERS: ReadonlySet<string> = new Set([
+  "only",
+  "just",
+  "merely",
+  "simply",
+  "one",
+  "doubt",
+  "question",
+  "matter",
+]);
+
+const NEGATION_WINDOW_WORDS = 3;
+
+/** Whether the token starting at `index` of `text` is negated in its clause. */
+export function isNegatedAt(text: string, index: number): boolean {
+  const clauseStart = Math.max(
+    ...[".", "!", "?", ";", ":", ",", "\n", "\u2014"].map((mark) =>
+      text.lastIndexOf(mark, index - 1),
+    ),
+  );
+  const window = text
+    .slice(clauseStart + 1, index)
+    .split(/\s+/)
+    .map((word) => word.replace(/[^\p{L}\p{N}']/gu, ""))
+    .filter(Boolean)
+    .slice(-NEGATION_WINDOW_WORDS);
+  return window.some(
+    (word, position) => NEGATORS.has(word) && !NEGATION_RELEASERS.has(window[position + 1] ?? ""),
+  );
+}
+
+/** Availability tokens: the only claims a scheduling hedge neutralizes. */
+export const AVAILABILITY_CLAIM_TOKENS: readonly string[] = [
+  "24/7",
+  "same-day",
+  "same day",
+  "emergency service",
+];
+
+const AVAILABILITY_HEDGE =
+  /\b(?:when|if|where|whenever) (?:the |our )?(?:schedule|calendar|availability) (?:allows|permits)\b|\b(?:when|where|whenever) possible\b|\bif available\b|\bsubject to availability\b|\b(?:when|if) we can\b/;
+
+function sentenceAround(text: string, index: number): string {
+  const start = Math.max(...[".", "!", "?", "\n"].map((mark) => text.lastIndexOf(mark, index - 1)));
+  const ends = [".", "!", "?", "\n"]
+    .map((mark) => text.indexOf(mark, index))
+    .filter((position) => position >= 0);
+  return text.slice(start + 1, ends.length > 0 ? Math.min(...ends) : text.length);
+}
+
+/** Whether a whole-word occurrence of `token` in `text` asserts it. */
+function assertsClaimToken(text: string, token: string): boolean {
+  for (const match of text.matchAll(wholeWordPattern(token))) {
+    const index = match.index ?? 0;
+    if (isNegatedAt(text, index)) continue;
+    if (
+      AVAILABILITY_CLAIM_TOKENS.includes(token) &&
+      AVAILABILITY_HEDGE.test(sentenceAround(text, index))
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 /** Everything the contract's verified facts actually assert, as one corpus. */
@@ -87,8 +266,29 @@ export function factNumbers(facts: VerifiedBusinessFact[]): Set<string> {
  * verified facts — the category is what makes the number a factual assertion
  * rather than incidental prose.
  */
-const QUANTIFIED_CLAIM_PATTERNS: ReadonlyArray<{ category: string; pattern: RegExp }> = [
-  { category: "years of experience", pattern: /\b(\d{1,4})(?:\s*\+)?\s*(?:years?|yrs?)\b/g },
+/**
+ * Words that make "N years" a statement about the business's own tenure
+ * ("over 20 years of experience", "we have served Dallas for 12 years"), as
+ * opposed to a fact about the world ("a tank older than 10 years"). Scoped
+ * the way the warranty and response-time patterns already are.
+ */
+const TENURE_CONTEXT =
+  /\b(?:experience[ds]?|in business|serving|served|in the (?:trade|industry|field|business)|family[- ]owned|operating|established|founded|track record|we(?:'ve| have| had)|our (?:team|crew|company|business|technicians?|founder|owner|family))\b/;
+
+/** Characters either side of a match that its context may come from. */
+const CLAIM_CONTEXT_CHARS = 40;
+
+const QUANTIFIED_CLAIM_PATTERNS: ReadonlyArray<{
+  category: string;
+  pattern: RegExp;
+  /** When set, a match is a claim only when its sentence window matches. */
+  context?: RegExp;
+}> = [
+  {
+    category: "years of experience",
+    pattern: /\b(\d{1,4})(?:\s*\+)?\s*(?:years?|yrs?)\b/g,
+    context: TENURE_CONTEXT,
+  },
   {
     category: "founding year",
     pattern: /\b(?:since|established(?: in)?|founded(?: in)?)\s+(\d{4})\b/g,
@@ -105,7 +305,8 @@ const QUANTIFIED_CLAIM_PATTERNS: ReadonlyArray<{ category: string; pattern: RegE
   {
     category: "response time",
     pattern:
-      /\b(\d{1,3})[- ]?(?:minute|hour|day)s?\b(?=[^.]{0,40}\b(?:response|arrival|callback|call back|on[- ]site|service)\b)/g,
+      // "5 days a week" is opening frequency, not a response time.
+      /\b(\d{1,3})[- ]?(?:minute|hour|day)s?\b(?!\s*(?:a|an|per|each|every)\s+(?:week|month|year)\b)(?=[^.]{0,40}\b(?:response|arrival|callback|call back|on[- ]site|service)\b)/g,
   },
   { category: "warranty term", pattern: /\b(\d{1,3})[- ]?year\b(?=[^.]{0,30}\bwarrant)/g },
   { category: "price", pattern: /\$\s?(\d[\d,]*(?:\.\d{2})?)/g },
@@ -156,7 +357,7 @@ export const CREDENTIAL_CLAIM_TOKENS: readonly string[] = [
 ];
 
 /** Content that was never actually written. */
-const PLACEHOLDER_MARKERS: readonly string[] = [
+export const PLACEHOLDER_MARKERS: readonly string[] = [
   "lorem ipsum",
   "todo",
   "tbd",
@@ -168,6 +369,25 @@ const PLACEHOLDER_MARKERS: readonly string[] = [
   "coming soon",
   "xxxx",
 ];
+
+/**
+ * How a placeholder marker is matched: `token` — a whole word anywhere in the
+ * route's prose; `whole_value` — the entire value of one prose field (e.g. a
+ * heading that is just "N/A"). The shared marker list (the union of SEO-Bot's
+ * and Website-Bot's markers, each typed this way) replaces
+ * PLACEHOLDER_MARKER_RULES when lane X-1 publishes it in bot-interop.
+ */
+export type PlaceholderMatch = "token" | "whole_value";
+
+export interface PlaceholderMarkerRule {
+  marker: string;
+  match: PlaceholderMatch;
+}
+
+/** The local marker list, every marker matched as a token. */
+export const PLACEHOLDER_MARKER_RULES: readonly PlaceholderMarkerRule[] = PLACEHOLDER_MARKERS.map(
+  (marker) => ({ marker, match: "token" as const }),
+);
 
 const STOPWORDS = new Set([
   "the",
@@ -223,11 +443,52 @@ export interface GroundingVerdict {
   failures: string[];
 }
 
+/** The sentence-bounded window around a match that its context may come from. */
+function claimContext(text: string, index: number, length: number): string {
+  const sentence = sentenceAround(text, index);
+  const sentenceStart = text.lastIndexOf(sentence, index);
+  const at = index - Math.max(sentenceStart, 0);
+  return sentence.slice(Math.max(0, at - CLAIM_CONTEXT_CHARS), at + length + CLAIM_CONTEXT_CHARS);
+}
+
+/**
+ * Whether `text` (author case) contains a placeholder marker. Markers match as
+ * whole words. "todo" is the English word in "our todo list"; as a marker it
+ * is written TODO or "todo:". A run of four or more x's is a masked value.
+ */
+/**
+ * Whether one placeholder rule hits the route: a token rule over the route's
+ * joined prose, a whole-value rule against each prose field on its own.
+ */
+export function placeholderRuleHits(
+  rule: PlaceholderMarkerRule,
+  text: string,
+  fields: readonly string[],
+): boolean {
+  if (rule.match === "whole_value") {
+    const wanted = normalize(rule.marker).trim();
+    return fields.some((field) => normalize(field).trim() === wanted);
+  }
+  return containsPlaceholderMarker(text, rule.marker);
+}
+
+export function containsPlaceholderMarker(text: string, marker: string): boolean {
+  if (marker === "todo") {
+    return wholeWordPattern("TODO", "u").test(text) || /(?<![\p{L}\p{N}])todo\s*:/iu.test(text);
+  }
+  if (marker === "xxxx") return /(?<![\p{L}\p{N}])x{4,}(?![\p{L}\p{N}])/iu.test(text);
+  return wholeWordPattern(marker, "iu").test(normalize(text));
+}
+
 export function checkRouteGrounding(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
 ): GroundingVerdict {
-  const text = collectRouteText(route);
+  // A URL whose host is a verified fact is that fact restated, not prose.
+  const text = stripVerifiedUrls(
+    collectRouteText(route),
+    verifiedUrlHosts(contractRoute.business_facts),
+  );
   const haystack = normalize(text);
   const numbers = factNumbers(contractRoute.business_facts);
 
@@ -242,10 +503,13 @@ export function checkRouteGrounding(
   };
 
   // 1. Quantified factual claims — the asserted number must be a verified number.
-  for (const { category, pattern } of QUANTIFIED_CLAIM_PATTERNS) {
+  for (const { category, pattern, context } of QUANTIFIED_CLAIM_PATTERNS) {
     for (const match of haystack.matchAll(new RegExp(pattern.source, pattern.flags))) {
       const value = (match[1] ?? "").replaceAll(",", "");
       if (!value || numbers.has(value)) continue;
+      if (context && !context.test(claimContext(haystack, match.index ?? 0, match[0].length))) {
+        continue;
+      }
       flag(
         `${route.route_id}: unsupported ${category} claim "${match[0].trim()}" — no verified fact asserts ${value}`,
       );
@@ -254,7 +518,7 @@ export function checkRouteGrounding(
 
   // 2. Unquantified magnitude claims — the phrase itself must be verified.
   for (const phrase of checklist.ungrounded_magnitude_phrases) {
-    if (haystack.includes(phrase)) {
+    if (containsWholeWord(haystack, phrase)) {
       flag(
         `${route.route_id}: unsupported magnitude claim "${phrase}" — no verified fact asserts it`,
       );
@@ -262,8 +526,9 @@ export function checkRouteGrounding(
   }
 
   // 3. Credential / warranty / availability claims — must be corroborated.
+  //    A negated or hedged mention asserts nothing (see assertsClaimToken).
   for (const token of checklist.ungrounded_claim_tokens) {
-    if (haystack.includes(token)) {
+    if (assertsClaimToken(haystack, token)) {
       flag(
         `${route.route_id}: unsupported credential/guarantee claim "${token}" — no verified fact asserts it`,
       );
@@ -272,15 +537,16 @@ export function checkRouteGrounding(
 
   // 4. Explicitly forbidden claims from the contract.
   for (const forbidden of checklist.forbidden_claims) {
-    if (haystack.includes(normalize(forbidden))) {
+    if (containsWholeWord(haystack, normalize(forbidden))) {
       failures.push(`${route.route_id}: contains forbidden claim "${forbidden}"`);
     }
   }
 
   // 5. Placeholder / unwritten content.
-  for (const marker of checklist.placeholder_markers) {
-    if (haystack.includes(marker)) {
-      failures.push(`${route.route_id}: contains placeholder content "${marker}"`);
+  const fields = collectRouteText(route).split("\n");
+  for (const rule of checklist.placeholder_marker_rules) {
+    if (placeholderRuleHits(rule, text, fields)) {
+      failures.push(`${route.route_id}: contains placeholder content "${rule.marker}"`);
     }
   }
 
@@ -441,6 +707,8 @@ export interface RouteRequirementChecklist {
   metadata: { title: string[]; description: string[] };
   forbidden_claims: string[];
   placeholder_markers: readonly string[];
+  /** How each placeholder marker is matched (token or whole field value). */
+  placeholder_marker_rules: readonly PlaceholderMarkerRule[];
   /** Credential/guarantee tokens no verified fact grounds. */
   ungrounded_claim_tokens: string[];
   /** Magnitude phrases no verified fact grounds. */
@@ -610,9 +878,14 @@ export function routeRequirementChecklist(
       description: [...contractRoute.metadata_requirements.description],
     },
     forbidden_claims: contractRoute.forbidden_claims.filter((claim) => normalize(claim)),
-    placeholder_markers: PLACEHOLDER_MARKERS,
-    ungrounded_claim_tokens: CREDENTIAL_CLAIM_TOKENS.filter((token) => !corpus.includes(token)),
-    ungrounded_magnitude_phrases: MAGNITUDE_PHRASES.filter((phrase) => !corpus.includes(phrase)),
+    placeholder_markers: PLACEHOLDER_MARKER_RULES.map((rule) => rule.marker),
+    placeholder_marker_rules: PLACEHOLDER_MARKER_RULES,
+    ungrounded_claim_tokens: CREDENTIAL_CLAIM_TOKENS.filter(
+      (token) => !containsWholeWord(corpus, token),
+    ),
+    ungrounded_magnitude_phrases: MAGNITUDE_PHRASES.filter(
+      (phrase) => !containsWholeWord(corpus, phrase),
+    ),
     verified_numbers: [...factNumbers(contractRoute.business_facts)],
     presentation_limits: { ...PRESENTATION_LIMITS },
     quote_attribution: quoteAttributionRules(contractRoute.business_facts),
