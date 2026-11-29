@@ -27,7 +27,12 @@
         "source": "packages/bot-interop/src/contract-identity.ts",
         "value": "contracts/BOT_INTEROP_PARITY.json set_digest",
         "preflight_field": "bot_interop_contract_digest",
-        "rule": "SEO-Bot reports the digest it was built from; Website-Bot rejects a missing or different digest at preflight with SEO_BOT_CAPABILITY_MISMATCH. The bot_interop_version equality check is kept."
+        "rule": "SEO-Bot's preflight must report the digest it was built from, and Website-Bot's preflight must reject a missing or different digest with SEO_BOT_CAPABILITY_MISMATCH. The bot_interop_version equality check is kept.",
+        "enforced_by": [
+          "SEO-Bot:src/build-intelligence/preflight.ts",
+          "Website-Bot:src/intelligence/SeoBuildIntelligenceHttpClient.ts assertBotInteropCompatible"
+        ],
+        "landing": "Added by the X-1 wiring layer, stacked on the package layer that introduces this entry; the four X-1 PRs merge together. Until the wiring layer is merged, only the version check applies."
       }
     },
     "@quantum-l9/llm-router": {

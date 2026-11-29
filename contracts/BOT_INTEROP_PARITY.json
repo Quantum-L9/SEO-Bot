@@ -5,10 +5,10 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "4d3c1cdcb43346038ee985241eb006c3245798ac6fe124fa9cfb46ab60e30bfa",
+  "set_digest": "baa62de66b057a9c1348556fc69b6401c960ec0746c0aed732edfb854d36469d",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
-    "content-rules.ts": "f796534e0c0e52d5ffb9c49acb6888225797646dcdcdb28e2287d458b7cbac26",
+    "content-rules.ts": "c897270037c4842358ec22d0dd971d11b29386108b6bcb5bcf7f54e6d2886aa5",
     "handoff.ts": "cc7bb1986dd7423985a7a3f48c75bb466fee53a341788852d1e8b950e03f309c",
     "index.ts": "4db42b394462b5796e5098955c9d2a5660c9a2645707bb0cf8cbb1cb4fa364a9",
     "judge-report.ts": "293a9496ed03750babfecdfbd8df51091278ed38907831f8d0063041af0ac63b",
@@ -16,6 +16,6 @@
     "website-intelligence.ts": "9d7b0109562e1f906986f6f5022e9c1852c813c58ecd030768f7f2dd53eef8d0"
   },
   "shared_contracts": {
-    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "aafbaeb75523ea3f845b83229bccf74280ca3714fc87b184fd6b65932a36a16e"
+    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "6e6e1d892fec34979001620f0c8d4d7226e5646ebbf937e5e77b72a301535ef8"
   }
 }
