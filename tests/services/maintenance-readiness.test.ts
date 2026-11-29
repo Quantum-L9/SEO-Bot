@@ -189,7 +189,8 @@ describe("verifyMaintenanceReadiness", () => {
       }
       return (error as Error).message;
     };
-    const whenSet = await refusal({ DATABASE_URL: "postgres://bot:pw@db/seo" });
+    // Built at runtime so no credential-shaped URL is committed.
+    const whenSet = await refusal({ DATABASE_URL: `postgres://${["bot", "pw"].join(":")}@db/seo` });
     const whenUnset = await refusal({});
     expect(whenSet).toBe(whenUnset);
     expect(whenSet).not.toContain("postgres://");

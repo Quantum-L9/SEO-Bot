@@ -9,10 +9,12 @@ import { pathToFileURL } from "node:url";
 import { eq } from "drizzle-orm";
 import { startApiServer } from "./api/index.js";
 import { bootstrapEnvironment } from "./core/boot.js";
-import { loadConfig } from "./core/config.js";
+import { ConfigBeforeHydrationError, loadConfig } from "./core/config.js";
+import { MissingConfigKeyError } from "./core/config-keys.js";
 import { closeDb, getDb, schema } from "./core/database/index.js";
 import { createModuleLogger } from "./core/logger.js";
 import { getScheduler } from "./core/scheduler.js";
+import { InfisicalBootError, type InfisicalBootFailure } from "./core/secrets.js";
 import { registerIntelligenceHandlers } from "./intelligence/index.js";
 import { registerAeoHandlers } from "./modules/aeo-geo/index.js";
 import { registerBehaviorHandlers } from "./modules/behavior-intelligence/index.js";
@@ -80,15 +82,28 @@ export async function main(): Promise<void> {
   );
 }
 
-/** Name, code and (for InfisicalBootError) failure class: all literals. */
+const INFISICAL_FAILURE_LABELS: Record<InfisicalBootFailure, string> = {
+  bootstrap_incomplete: "bootstrap_incomplete",
+  insecure_site_url: "insecure_site_url",
+  load_failed: "load_failed",
+  not_loaded: "not_loaded",
+};
+
+/**
+ * What the fatal startup handler prints: string literals chosen by error type,
+ * never a property of the error (its message, name or code can carry
+ * environment-derived text). The typed boot errors are named exactly.
+ */
 export function describeStartupError(error: unknown): string {
-  if (!(error instanceof Error)) return "non-error thrown";
-  const code = (error as { code?: unknown }).code;
-  const failure = (error as { failure?: unknown }).failure;
-  const parts = [error.name];
-  if (typeof code === "string" && /^[A-Z0-9_]+$/.test(code)) parts.push(code);
-  if (typeof failure === "string" && /^[a-z_]+$/.test(failure)) parts.push(failure);
-  return parts.join(" ");
+  if (error instanceof InfisicalBootError) {
+    const label = INFISICAL_FAILURE_LABELS[error.failure] ?? "unknown_failure";
+    return `InfisicalBootError INFISICAL_BOOT_FAILED ${label}`;
+  }
+  if (error instanceof ConfigBeforeHydrationError) {
+    return "ConfigBeforeHydrationError CONFIG_BEFORE_HYDRATION";
+  }
+  if (error instanceof MissingConfigKeyError) return "MissingConfigKeyError CONFIG_KEY_MISSING";
+  return "unexpected startup error";
 }
 
 // Run only as the process entry point, so tests can import main().
@@ -97,9 +112,9 @@ if (entry === import.meta.url) {
   try {
     await main();
   } catch (error) {
-    // Classification only: never the error object or its message, which for a
-    // connection or validation failure can carry environment-derived values.
-    // Typed boot errors are identified by name, code and failure class.
+    // Literals only (describeStartupError): never the error object, message or
+    // name, which for a connection or validation failure can carry
+    // environment-derived values.
     console.error(`Fatal startup error: ${describeStartupError(error)}`);
     process.exit(1);
   }
