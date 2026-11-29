@@ -128,6 +128,13 @@ vi.mock("../../src/build-intelligence/store.js", () => ({
   },
 }));
 
+import {
+  CONTENT_RULES_VERSION,
+  routeQualityRules,
+  sealIntelligenceArtifact,
+  sectionQualityRules,
+  WEBSITE_INTELLIGENCE_SCHEMAS,
+} from "@quantum-l9/bot-interop";
 import { registerBuildIntelligenceRoutes } from "../../src/api/build-intelligence.js";
 import { _resetRateLimiter, registerApiSecurity } from "../../src/api/security.js";
 import {
@@ -623,5 +630,67 @@ describe("build-intelligence API module load", () => {
     const audit = readFileSync("src/build-intelligence/llm-audit.ts", "utf8");
     expect(audit).not.toMatch(/from\s+["']@quantum-l9\/llm-router/);
     expect(audit).not.toMatch(/from\s+["']\.\.\/services\/llm\.js["']/);
+  });
+});
+
+describe("build-intelligence — structured-content admits a contract carrying quality rules", () => {
+  function contractWithRules() {
+    return sealIntelligenceArtifact({
+      artifact_type: "page_content_contract",
+      client_id: "client-1",
+      build_id: "build-1",
+      producer: { repo: "Website-Bot", version: "1.0.0" },
+      payload: {
+        schema: WEBSITE_INTELLIGENCE_SCHEMAS.pageContentContract,
+        compiler: { name: "website-content-contract-compiler", version: "1.0.0", warnings: [] },
+        inputs: {
+          website_build_blueprint: {
+            artifact_type: "website_build_blueprint",
+            artifact_id: "website_build_blueprint:a",
+            payload_digest: "a",
+          },
+          seo_content_blueprint: {
+            artifact_type: "seo_content_blueprint",
+            artifact_id: "seo_content_blueprint:b",
+            payload_digest: "b",
+          },
+          business_facts_digest: "c",
+        },
+        routes: [],
+        quality_rules: {
+          rules_version: CONTENT_RULES_VERSION,
+          routes: [
+            routeQualityRules({
+              route_id: "home",
+              path: "/",
+              sections: [sectionQualityRules({ section_id: "final_cta", renderer: "cta" })],
+            }),
+          ],
+        },
+      },
+    });
+  }
+
+  it("passes the request boundary and reaches the producer with the rules intact", async () => {
+    const producer = await import("../../src/build-intelligence/structured-content.js");
+    vi.mocked(producer.createStructuredContentPackageWithEvidence).mockRejectedValueOnce(
+      new Error("boundary reached"),
+    );
+    const contract = contractWithRules();
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/build-intelligence/structured-content",
+      headers: AUTH,
+      payload: { client_id: "client-1", build_id: "build-1", page_content_contract: contract },
+    });
+    expect(res.statusCode).not.toBe(400);
+    expect(producer.createStructuredContentPackageWithEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        page_content_contract: expect.objectContaining({
+          payload: expect.objectContaining({ quality_rules: contract.payload.quality_rules }),
+        }),
+      }),
+      expect.anything(),
+    );
   });
 });

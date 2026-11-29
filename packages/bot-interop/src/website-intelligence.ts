@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PageContentQualityRules } from "./content-rules.js";
 import { canonicalJson } from "./handoff.js";
 
 export const WEBSITE_INTELLIGENCE_PROTOCOL = "l9.website-intelligence" as const;
@@ -415,6 +416,13 @@ export interface PageContentContractV1 {
     business_facts_digest: string;
   };
   routes: PageContentContractRoute[];
+  /**
+   * Presentation and quality rules that apply to each route and section,
+   * keyed by route_id and section_id (content-rules.ts). Compiled by
+   * Website-Bot from the shared rule set; optional so a contract compiled
+   * before the rules existed still parses.
+   */
+  quality_rules?: PageContentQualityRules;
 }
 
 export interface PageContentContractRoute {
