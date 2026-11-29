@@ -210,6 +210,61 @@ function mechanicsFindings(
   return findings;
 }
 
+/* ── Verified contact facts ──────────────────────────────────────────────────
+ * A sentence that only restates the business's verified contact facts (name,
+ * address, phone, email, hours, service area) is legitimately identical on
+ * every route ("Call Acme Plumbing at 555-0100, Monday to Friday."). It is
+ * left out of the duplicate comparison. A sentence with any word that is
+ * neither a contact-fact word nor contact framing ("call", "visit", "open",
+ * weekdays, …) is compared as before, at the same threshold and unit size.
+ */
+
+const CONTACT_FACT_KEY =
+  /name|address|street|city|state|zip|postal|phone|telephone|tel|email|hours|opening|schedule|service_area|area|location|region|contact|url|website|site/;
+
+/** Words that frame a contact detail without saying anything else. */
+const CONTACT_FRAMING_WORDS: ReadonlySet<string> = new Set([
+  ..."a an and or the to at in on of for by from with is are we our us you your".split(" "),
+  ..."call phone text email reach contact visit book find write message us".split(" "),
+  ..."open hours closed office located serve serving serves service area areas".split(" "),
+  ..."monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun".split(
+    " ",
+  ),
+  ..."am pm through daily weekdays weekends noon".split(" "),
+]);
+
+/** Every word of the route's verified contact facts. */
+export function contactFactWords(contractRoute: PageContentContractRoute): Set<string> {
+  const words = new Set<string>();
+  for (const fact of contractRoute.business_facts) {
+    if (!CONTACT_FACT_KEY.test(fact.key.toLowerCase())) continue;
+    const values = Array.isArray(fact.value) ? fact.value : [fact.value];
+    for (const value of values) for (const word of contentWords(String(value))) words.add(word);
+  }
+  return words;
+}
+
+/** Whether `sentence` says nothing but verified contact facts and framing. */
+export function isContactFactSentence(sentence: string, factWords: ReadonlySet<string>): boolean {
+  const words = contentWords(sentence);
+  return (
+    words.length > 0 &&
+    words.some((word) => factWords.has(word)) &&
+    words.every(
+      (word) => factWords.has(word) || CONTACT_FRAMING_WORDS.has(word) || /^\d+$/.test(word),
+    )
+  );
+}
+
+/** A unit's text with its contact-fact-only sentences removed. */
+function comparableText(text: string, factWords: ReadonlySet<string>): string {
+  if (factWords.size === 0) return text;
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => !isContactFactSentence(sentence, factWords))
+    .join(" ");
+}
+
 /**
  * Every duplication and copy-hygiene finding for one generated route, as
  * repair evidence. `accepted` holds the units of routes already accepted
@@ -224,13 +279,16 @@ export function findContentFindings(
   const body = units.filter((unit) => !isHeadingUnit(unit));
   const headings = units.filter(isHeadingUnit);
   const findings: string[] = [];
+  const factWords = contactFactWords(contractRoute);
+  const comparable = (candidate: ContentUnit) => comparableText(candidate.text, factWords);
 
   body.forEach((unit, index) => {
     // Within the route: an earlier body unit, or any heading, restated.
     const earlier = [...headings, ...body.slice(0, index)];
+    const text = comparable(unit);
     // Across routes: anything an earlier accepted route already said.
     for (const other of [...earlier, ...accepted]) {
-      const similarity = shingleSimilarity(unit.text, other.text);
+      const similarity = shingleSimilarity(text, comparable(other));
       if (similarity !== null && similarity >= DUPLICATE_SIMILARITY) {
         findings.push(duplicateFinding(unit, other, similarity));
         break;
