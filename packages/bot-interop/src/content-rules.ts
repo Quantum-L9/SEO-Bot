@@ -106,24 +106,44 @@ export function routeClassForPath(
 /* ------------------------------------------------------------------ */
 
 /**
- * Exact and near-duplicate prose. Both bots enforce these values: Website-Bot
- * on rendered paragraphs within a page and across pages, SEO-Bot on produced
- * units within a route and across routes. Units shorter than `min_words` are
- * never compared; two units whose word-shingle Jaccard similarity is at least
- * `near_duplicate_similarity` are duplicates.
+ * Exact and near-duplicate prose. Both bots use the same values: units shorter
+ * than `min_words` are never compared, and two units whose word 3-shingle
+ * Jaccard similarity is at least `near_duplicate_similarity` are duplicates.
  *
- * The two bots tokenize words differently (see WORD_COUNT_METHODS), so the
- * same values can measure slightly different text.
+ * They apply them to different scopes, so the scopes are carried per bot and
+ * neither is picked:
+ *   - rendered (Website-Bot `checks.ts`): near-duplicate within a page, exact
+ *     repeat only across pages, over rendered paragraphs;
+ *   - producer (SEO-Bot `content-duplication.ts`): near-duplicate within a
+ *     route and across routes, over body units compared with earlier body
+ *     units and with headings.
+ * The two bots also tokenize words differently (see WORD_COUNT_METHODS).
  */
 export const NO_REPEAT_RULE = {
   min_words: 8,
   near_duplicate_similarity: 0.6,
   shingle_words: 3,
-  within_page: true,
-  across_pages: true,
+  rendered: {
+    within_page: "near_duplicate",
+    across_pages: "exact",
+    compares: "rendered paragraphs",
+  },
+  producer: {
+    within_route: "near_duplicate",
+    across_routes: "near_duplicate",
+    compares: "body units against earlier body units and headings",
+  },
 } as const;
 
 export type NoRepeatRule = typeof NO_REPEAT_RULE;
+
+function copyNoRepeatRule(): NoRepeatRule {
+  return {
+    ...NO_REPEAT_RULE,
+    rendered: { ...NO_REPEAT_RULE.rendered },
+    producer: { ...NO_REPEAT_RULE.producer },
+  };
+}
 
 /* ------------------------------------------------------------------ */
 /* Control, label and run-on limits                                   */
@@ -520,7 +540,7 @@ export function routeQualityRules(input: {
     path: input.path,
     route_class: routeClass,
     main_text_word_floor: RENDERED_MAIN_TEXT_WORD_FLOORS[routeClass],
-    no_repeat: { ...NO_REPEAT_RULE },
+    no_repeat: copyNoRepeatRule(),
     presentation_limits: {
       rendered: { ...RENDERED_CONTROL_LIMITS },
       producer: { ...PRODUCER_PRESENTATION_LIMITS },

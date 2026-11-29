@@ -68,11 +68,18 @@ test("the years-of-experience magnitude phrase is an unverifiable proof marker",
   assert.ok(PAGE_CONTRACT_UNVERIFIABLE_PROOF_MARKERS.includes("years of experience"));
 });
 
+test("no-repeat scopes are carried per bot: exact-only across rendered pages, near across routes", () => {
+  assert.equal(NO_REPEAT_RULE.rendered.within_page, "near_duplicate");
+  assert.equal(NO_REPEAT_RULE.rendered.across_pages, "exact");
+  assert.equal(NO_REPEAT_RULE.producer.across_routes, "near_duplicate");
+});
+
 test("route rules carry the class floor, no-repeat rule, both limit sets and the labels", () => {
   const home = routeQualityRules({ route_id: "home", path: "/", sections: [] });
   assert.equal(home.route_class, "home");
   assert.equal(home.main_text_word_floor, 300);
-  assert.deepEqual(home.no_repeat, { ...NO_REPEAT_RULE });
+  assert.deepEqual(home.no_repeat, NO_REPEAT_RULE);
+  assert.notEqual(home.no_repeat.rendered, NO_REPEAT_RULE.rendered);
   assert.deepEqual(home.presentation_limits.rendered, { ...RENDERED_CONTROL_LIMITS });
   assert.deepEqual(home.presentation_limits.producer, { ...PRODUCER_PRESENTATION_LIMITS });
   assert.deepEqual(home.internal_labels, [...RENDERED_INTERNAL_LABELS]);
