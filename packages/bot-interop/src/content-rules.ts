@@ -48,10 +48,12 @@ export const CONTENT_SLOTS = [
   "metadata",
 ] as const satisfies readonly ContentSlot[];
 
-/** Compile-time proof that CONTENT_SLOTS lists every ContentSlot. */
+/** Compile-time proof that CONTENT_SLOTS lists every ContentSlot: this alias fails to compile otherwise. */
+type AssertTrue<T extends true> = T;
 type MissingContentSlot = Exclude<ContentSlot, (typeof CONTENT_SLOTS)[number]>;
-const contentSlotsAreExhaustive: [MissingContentSlot] extends [never] ? true : never = true;
-void contentSlotsAreExhaustive;
+export type ContentSlotsAreExhaustive = AssertTrue<
+  [MissingContentSlot] extends [never] ? true : false
+>;
 
 /* ------------------------------------------------------------------ */
 /* Route classes and main-text word floors (Website-Bot, rendered)    */

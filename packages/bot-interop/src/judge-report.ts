@@ -273,6 +273,226 @@ function checkLocation(c: Checker, value: unknown, path: string): boolean {
   return present.length > 0;
 }
 
+const DISPOSITION_FLAGS = [
+  "written_to_evidence",
+  "returned_to_caller",
+  "shown_to_operator",
+  "fed_to_repair",
+  "changed_anything",
+];
+
+const FINDING_FIELDS = [
+  "finding_id",
+  "trial",
+  "criterion",
+  "location",
+  "observed",
+  "reason",
+  "severity",
+  "confidence",
+  "suggested_direction",
+  "unsupported_opinion",
+];
+
+function isScalarSetting(value: unknown): boolean {
+  return value === null || ["string", "number", "boolean"].includes(typeof value);
+}
+
+function checkProducer(c: Checker, value: unknown): void {
+  const producer = c.object(value, "producer", ["judge_id", "model", "rubric_version"]);
+  if (!producer) return;
+  c.oneOf(producer.judge_id, JUDGE_IDS, "producer.judge_id");
+  c.text(producer.rubric_version, "producer.rubric_version");
+  const model = c.object(producer.model, "producer.model", ["provider", "model", "settings"]);
+  if (!model) return;
+  c.text(model.provider, "producer.model.provider");
+  c.text(model.model, "producer.model.model");
+  // Settings are open-keyed: any name, scalar values only.
+  if (!isObj(model.settings)) {
+    c.fail("producer.model.settings", "must be an object");
+    return;
+  }
+  for (const [key, setting] of Object.entries(model.settings))
+    if (!isScalarSetting(setting))
+      c.fail(`producer.model.settings.${key}`, "must be a string, number, boolean or null");
+}
+
+function checkSubject(c: Checker, value: unknown): void {
+  const subject = c.object(value, "subject", [
+    "build_id",
+    "route",
+    "viewport",
+    "section",
+    "artifacts",
+  ]);
+  if (!subject) return;
+  c.text(subject.build_id, "subject.build_id");
+  c.nullableText(subject.route, "subject.route");
+  c.nullableText(subject.viewport, "subject.viewport");
+  c.nullableText(subject.section, "subject.section");
+  c.array(subject.artifacts, "subject.artifacts", 1).forEach((entry, index) => {
+    const artifact = c.object(entry, `subject.artifacts[${index}]`, ["artifact", "digest"]);
+    if (!artifact) return;
+    c.text(artifact.artifact, `subject.artifacts[${index}].artifact`);
+    c.digest(artifact.digest, `subject.artifacts[${index}].digest`);
+  });
+}
+
+interface CheckedVerdict {
+  overall: JudgeVerdict | null;
+  trials: Map<number, JudgeVerdict>;
+  disagreement: boolean;
+}
+
+function checkTrial(
+  c: Checker,
+  entry: unknown,
+  index: number,
+  trials: Map<number, JudgeVerdict>,
+): void {
+  const path = `verdict.per_trial[${index}]`;
+  const trial = c.object(entry, path, ["trial", "verdict"]);
+  if (!trial) return;
+  const number = trial.trial;
+  const valid = typeof number === "number" && Number.isInteger(number) && number >= 1;
+  if (!valid) c.fail(`${path}.trial`, "must be an integer >= 1");
+  else if (trials.has(number)) c.fail(`${path}.trial`, `trial ${number} is listed twice`);
+  if (c.oneOf(trial.verdict, JUDGE_VERDICTS, `${path}.verdict`) && valid)
+    trials.set(number, trial.verdict);
+}
+
+function checkVerdict(c: Checker, value: unknown): CheckedVerdict {
+  const result: CheckedVerdict = { overall: null, trials: new Map(), disagreement: false };
+  const verdict = c.object(value, "verdict", [
+    "overall",
+    "per_trial",
+    "aggregation",
+    "trial_disagreement",
+  ]);
+  if (!verdict) return result;
+  if (c.oneOf(verdict.overall, JUDGE_VERDICTS, "verdict.overall")) result.overall = verdict.overall;
+  c.bool(verdict.trial_disagreement, "verdict.trial_disagreement");
+  result.disagreement = verdict.trial_disagreement === true;
+  const minTrials = result.overall === "not_run" ? 0 : 1;
+  c.array(verdict.per_trial, "verdict.per_trial", minTrials).forEach((entry, index) => {
+    checkTrial(c, entry, index, result.trials);
+  });
+  const aggregation = c.object(verdict.aggregation, "verdict.aggregation", ["rule", "description"]);
+  if (aggregation) {
+    c.oneOf(aggregation.rule, JUDGE_AGGREGATION_RULES, "verdict.aggregation.rule");
+    c.text(aggregation.description, "verdict.aggregation.description");
+  }
+  return result;
+}
+
+function isConfidence(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+/** Checks one finding; returns the trial it belongs to when that trial was reported. */
+function checkFinding(
+  c: Checker,
+  entry: unknown,
+  path: string,
+  trials: Map<number, JudgeVerdict>,
+  ids: Set<string>,
+): number | null {
+  const finding = c.object(entry, path, FINDING_FIELDS);
+  if (!finding) return null;
+  if (c.text(finding.finding_id, `${path}.finding_id`)) {
+    if (ids.has(finding.finding_id))
+      c.fail(`${path}.finding_id`, `${finding.finding_id} is listed twice`);
+    ids.add(finding.finding_id);
+  }
+  c.text(finding.criterion, `${path}.criterion`);
+  c.text(finding.reason, `${path}.reason`);
+  c.oneOf(finding.severity, JUDGE_FINDING_SEVERITIES, `${path}.severity`);
+  c.oneOf(finding.suggested_direction, JUDGE_SUGGESTED_DIRECTIONS, `${path}.suggested_direction`);
+  if (!isConfidence(finding.confidence))
+    c.fail(`${path}.confidence`, "must be a number from 0 to 1");
+  checkOpinionFlag(c, finding, path);
+  const trial = finding.trial;
+  if (typeof trial === "number" && trials.has(trial)) return trial;
+  c.fail(`${path}.trial`, "must name a trial in verdict.per_trial");
+  return null;
+}
+
+/** unsupported_opinion must be true exactly when the finding lacks a location or evidence. */
+function checkOpinionFlag(c: Checker, finding: Obj, path: string): void {
+  const located =
+    finding.location !== null && checkLocation(c, finding.location, `${path}.location`);
+  const evidenced =
+    c.text(finding.observed, `${path}.observed`, true) && finding.observed.trim() !== "";
+  c.bool(finding.unsupported_opinion, `${path}.unsupported_opinion`);
+  if (typeof finding.unsupported_opinion !== "boolean") return;
+  const unsupported = !located || !evidenced;
+  if (finding.unsupported_opinion === unsupported) return;
+  c.fail(
+    `${path}.unsupported_opinion`,
+    unsupported
+      ? "must be true: the finding has no location or no evidence"
+      : "must be false: the finding is located and evidenced",
+  );
+}
+
+function checkNotAssessed(c: Checker, value: unknown): unknown[] {
+  const items = c.array(value, "not_assessed");
+  items.forEach((entry, index) => {
+    const item = c.object(entry, `not_assessed[${index}]`, ["what", "reason"]);
+    if (!item) return;
+    c.text(item.what, `not_assessed[${index}].what`);
+    c.text(item.reason, `not_assessed[${index}].reason`);
+  });
+  return items;
+}
+
+function checkPasses(c: Checker, value: unknown): unknown[] {
+  const passes = c.array(value, "passes");
+  passes.forEach((entry, index) => {
+    const item = c.object(entry, `passes[${index}]`, ["criterion", "detail"], ["location"]);
+    if (!item) return;
+    c.text(item.criterion, `passes[${index}].criterion`);
+    c.text(item.detail, `passes[${index}].detail`);
+    if ("location" in item) checkLocation(c, item.location, `passes[${index}].location`);
+  });
+  return passes;
+}
+
+function checkDisposition(c: Checker, value: unknown): void {
+  const disposition = c.object(value, "disposition", DISPOSITION_FLAGS, [
+    "evidence_ref",
+    "change_note",
+  ]);
+  if (!disposition) return;
+  for (const key of DISPOSITION_FLAGS) c.bool(disposition[key], `disposition.${key}`);
+  for (const key of ["evidence_ref", "change_note"])
+    if (key in disposition) c.text(disposition[key], `disposition.${key}`);
+}
+
+/** The report's own rules, applied over the parts checked above. */
+function checkReportRules(
+  c: Checker,
+  verdict: CheckedVerdict,
+  counts: { findings: number; passes: number; notAssessed: number },
+  findingTrials: Set<number>,
+): void {
+  const { overall } = verdict;
+  if (overall === "fail" && counts.findings === 0)
+    c.fail("findings", "a failing report must carry at least one finding (no bare verdict)");
+  for (const [trial, trialVerdict] of verdict.trials)
+    if (trialVerdict === "fail" && !findingTrials.has(trial))
+      c.fail("findings", `failing trial ${trial} has no finding`);
+  if (overall === "pass" && counts.passes === 0)
+    c.fail("passes", "a passing report must name what was checked and found acceptable");
+  if (overall === "inconclusive" && counts.notAssessed === 0 && !verdict.disagreement)
+    c.fail(
+      "not_assessed",
+      "an inconclusive report must say what could not be assessed, or that trials disagreed",
+    );
+  if (overall === "not_run" && counts.findings > 0)
+    c.fail("findings", "a report that did not run carries no findings");
+}
+
 /**
  * Validate an untrusted value as a JudgeReportV1. Strict: unknown fields are
  * errors. Beyond shape it enforces the report's rules: a failing report, and
@@ -297,195 +517,25 @@ export function validateJudgeReport(value: unknown): JudgeReportValidation {
   if (!report) return { ok: false, errors: c.errors };
   if (report.schema !== JUDGE_REPORT_SCHEMA)
     c.fail("report.schema", `must be ${JUDGE_REPORT_SCHEMA}`);
-
-  const producer = c.object(report.producer, "producer", ["judge_id", "model", "rubric_version"]);
-  if (producer) {
-    c.oneOf(producer.judge_id, JUDGE_IDS, "producer.judge_id");
-    c.text(producer.rubric_version, "producer.rubric_version");
-    const model = c.object(producer.model, "producer.model", ["provider", "model", "settings"]);
-    if (model) {
-      c.text(model.provider, "producer.model.provider");
-      c.text(model.model, "producer.model.model");
-      // Settings are open-keyed: any name, scalar values only.
-      if (!isObj(model.settings)) c.fail("producer.model.settings", "must be an object");
-      else
-        for (const [key, setting] of Object.entries(model.settings))
-          if (!["string", "number", "boolean"].includes(typeof setting) && setting !== null)
-            c.fail(`producer.model.settings.${key}`, "must be a string, number, boolean or null");
-    }
-  }
-
-  const subject = c.object(report.subject, "subject", [
-    "build_id",
-    "route",
-    "viewport",
-    "section",
-    "artifacts",
-  ]);
-  if (subject) {
-    c.text(subject.build_id, "subject.build_id");
-    c.nullableText(subject.route, "subject.route");
-    c.nullableText(subject.viewport, "subject.viewport");
-    c.nullableText(subject.section, "subject.section");
-    c.array(subject.artifacts, "subject.artifacts", 1).forEach((entry, index) => {
-      const artifact = c.object(entry, `subject.artifacts[${index}]`, ["artifact", "digest"]);
-      if (artifact) {
-        c.text(artifact.artifact, `subject.artifacts[${index}].artifact`);
-        c.digest(artifact.digest, `subject.artifacts[${index}].digest`);
-      }
-    });
-  }
-
-  let overall: JudgeVerdict | null = null;
-  const trialVerdicts = new Map<number, JudgeVerdict>();
-  const verdict = c.object(report.verdict, "verdict", [
-    "overall",
-    "per_trial",
-    "aggregation",
-    "trial_disagreement",
-  ]);
-  if (verdict) {
-    if (c.oneOf(verdict.overall, JUDGE_VERDICTS, "verdict.overall")) overall = verdict.overall;
-    c.bool(verdict.trial_disagreement, "verdict.trial_disagreement");
-    const minTrials = overall === "not_run" ? 0 : 1;
-    c.array(verdict.per_trial, "verdict.per_trial", minTrials).forEach((entry, index) => {
-      const trial = c.object(entry, `verdict.per_trial[${index}]`, ["trial", "verdict"]);
-      if (!trial) return;
-      if (typeof trial.trial !== "number" || !Number.isInteger(trial.trial) || trial.trial < 1)
-        c.fail(`verdict.per_trial[${index}].trial`, "must be an integer >= 1");
-      else if (trialVerdicts.has(trial.trial))
-        c.fail(`verdict.per_trial[${index}].trial`, `trial ${trial.trial} is listed twice`);
-      if (c.oneOf(trial.verdict, JUDGE_VERDICTS, `verdict.per_trial[${index}].verdict`))
-        if (typeof trial.trial === "number") trialVerdicts.set(trial.trial, trial.verdict);
-    });
-    const aggregation = c.object(verdict.aggregation, "verdict.aggregation", [
-      "rule",
-      "description",
-    ]);
-    if (aggregation) {
-      c.oneOf(aggregation.rule, JUDGE_AGGREGATION_RULES, "verdict.aggregation.rule");
-      c.text(aggregation.description, "verdict.aggregation.description");
-    }
-  }
-
+  checkProducer(c, report.producer);
+  checkSubject(c, report.subject);
+  const verdict = checkVerdict(c, report.verdict);
   const findingTrials = new Set<number>();
   const findingIds = new Set<string>();
   const findings = c.array(report.findings, "findings");
   findings.forEach((entry, index) => {
-    const path = `findings[${index}]`;
-    const finding = c.object(entry, path, [
-      "finding_id",
-      "trial",
-      "criterion",
-      "location",
-      "observed",
-      "reason",
-      "severity",
-      "confidence",
-      "suggested_direction",
-      "unsupported_opinion",
-    ]);
-    if (!finding) return;
-    if (c.text(finding.finding_id, `${path}.finding_id`)) {
-      if (findingIds.has(finding.finding_id))
-        c.fail(`${path}.finding_id`, `${finding.finding_id} is listed twice`);
-      findingIds.add(finding.finding_id);
-    }
-    if (typeof finding.trial !== "number" || !trialVerdicts.has(finding.trial))
-      c.fail(`${path}.trial`, "must name a trial in verdict.per_trial");
-    else findingTrials.add(finding.trial);
-    c.text(finding.criterion, `${path}.criterion`);
-    c.text(finding.reason, `${path}.reason`);
-    c.oneOf(finding.severity, JUDGE_FINDING_SEVERITIES, `${path}.severity`);
-    c.oneOf(finding.suggested_direction, JUDGE_SUGGESTED_DIRECTIONS, `${path}.suggested_direction`);
-    if (
-      typeof finding.confidence !== "number" ||
-      !Number.isFinite(finding.confidence) ||
-      finding.confidence < 0 ||
-      finding.confidence > 1
-    )
-      c.fail(`${path}.confidence`, "must be a number from 0 to 1");
-    const located =
-      finding.location !== null && checkLocation(c, finding.location, `${path}.location`);
-    const evidenced =
-      c.text(finding.observed, `${path}.observed`, true) && finding.observed.trim() !== "";
-    c.bool(finding.unsupported_opinion, `${path}.unsupported_opinion`);
-    const unsupported = !located || !evidenced;
-    if (
-      typeof finding.unsupported_opinion === "boolean" &&
-      finding.unsupported_opinion !== unsupported
-    )
-      c.fail(
-        `${path}.unsupported_opinion`,
-        unsupported
-          ? "must be true: the finding has no location or no evidence"
-          : "must be false: the finding is located and evidenced",
-      );
+    const trial = checkFinding(c, entry, `findings[${index}]`, verdict.trials, findingIds);
+    if (trial !== null) findingTrials.add(trial);
   });
-
-  c.array(report.not_assessed, "not_assessed").forEach((entry, index) => {
-    const item = c.object(entry, `not_assessed[${index}]`, ["what", "reason"]);
-    if (item) {
-      c.text(item.what, `not_assessed[${index}].what`);
-      c.text(item.reason, `not_assessed[${index}].reason`);
-    }
-  });
-
-  const passes = c.array(report.passes, "passes");
-  passes.forEach((entry, index) => {
-    const item = c.object(entry, `passes[${index}]`, ["criterion", "detail"], ["location"]);
-    if (!item) return;
-    c.text(item.criterion, `passes[${index}].criterion`);
-    c.text(item.detail, `passes[${index}].detail`);
-    if ("location" in item) checkLocation(c, item.location, `passes[${index}].location`);
-  });
-
-  const disposition = c.object(
-    report.disposition,
-    "disposition",
-    [
-      "written_to_evidence",
-      "returned_to_caller",
-      "shown_to_operator",
-      "fed_to_repair",
-      "changed_anything",
-    ],
-    ["evidence_ref", "change_note"],
+  const notAssessed = checkNotAssessed(c, report.not_assessed);
+  const passes = checkPasses(c, report.passes);
+  checkDisposition(c, report.disposition);
+  checkReportRules(
+    c,
+    verdict,
+    { findings: findings.length, passes: passes.length, notAssessed: notAssessed.length },
+    findingTrials,
   );
-  if (disposition) {
-    for (const key of [
-      "written_to_evidence",
-      "returned_to_caller",
-      "shown_to_operator",
-      "fed_to_repair",
-      "changed_anything",
-    ])
-      c.bool(disposition[key], `disposition.${key}`);
-    if ("evidence_ref" in disposition) c.text(disposition.evidence_ref, "disposition.evidence_ref");
-    if ("change_note" in disposition) c.text(disposition.change_note, "disposition.change_note");
-  }
-
-  // Report rules.
-  if (overall === "fail" && findings.length === 0)
-    c.fail("findings", "a failing report must carry at least one finding (no bare verdict)");
-  for (const [trial, trialVerdict] of trialVerdicts)
-    if (trialVerdict === "fail" && !findingTrials.has(trial))
-      c.fail("findings", `failing trial ${trial} has no finding`);
-  if (overall === "pass" && passes.length === 0)
-    c.fail("passes", "a passing report must name what was checked and found acceptable");
-  if (
-    overall === "inconclusive" &&
-    Array.isArray(report.not_assessed) &&
-    report.not_assessed.length === 0 &&
-    verdict?.trial_disagreement !== true
-  )
-    c.fail(
-      "not_assessed",
-      "an inconclusive report must say what could not be assessed, or that trials disagreed",
-    );
-  if (overall === "not_run" && findings.length > 0)
-    c.fail("findings", "a report that did not run carries no findings");
-
   return c.errors.length === 0
     ? { ok: true, report: value as JudgeReportV1 }
     : { ok: false, errors: c.errors };
