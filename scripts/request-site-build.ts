@@ -22,7 +22,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { hydrateSecretsIfConfigured } from "../src/core/secrets.js";
+import { bootstrapEnvironment } from "../src/core/boot.js";
 import { requestSiteBuild } from "../src/services/site-deployment.js";
 
 async function main() {
@@ -37,7 +37,7 @@ async function main() {
     process.exit(1);
   }
 
-  await hydrateSecretsIfConfigured();
+  await bootstrapEnvironment();
 
   const result = await requestSiteBuild({ clientId, specPath });
 

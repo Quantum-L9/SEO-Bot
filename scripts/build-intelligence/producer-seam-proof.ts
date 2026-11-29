@@ -52,6 +52,7 @@ import {
 } from "../../src/build-intelligence/integrity-receipt.js";
 import { createSEOContentBlueprint } from "../../src/build-intelligence/seo-content-blueprint.js";
 import { createStructuredContentPackageWithEvidence } from "../../src/build-intelligence/structured-content.js";
+import { bootstrapEnvironment } from "../../src/core/boot.js";
 
 const require = createRequire(import.meta.url);
 
@@ -120,6 +121,8 @@ async function main(): Promise<number> {
     );
     return 2;
   }
+  // Infisical hydration before any producer reads configuration.
+  await bootstrapEnvironment();
   const config = JSON.parse(readFileSync(resolve(configPath), "utf8")) as SeamProofConfig;
   const outPath = resolve(arg("out") ?? "reports/seo-build-intelligence-receipt.json");
 

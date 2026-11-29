@@ -12,15 +12,26 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import * as dotenv from "dotenv";
 import { z } from "zod";
 // The rollout ladder's single definition. `mode.ts` is dependency-free, so this
 // import cannot cycle — and keeping the list beside the rank logic that reads it
 // is what stops the enum and the ladder drifting apart.
 import { INTELLIGENCE_MODES } from "../intelligence/mode.js";
 import { applyMemoryAliases } from "./memory-aliases.js";
+import {
+  applyLocalEnvFile,
+  ConfigBeforeHydrationError,
+  infisicalBootstrapConfigured,
+  isSecretsPlaneReady,
+} from "./secrets-plane.js";
 
-dotenv.config();
+export { ConfigBeforeHydrationError };
+
+// Applied once at module load, where `dotenv.config()` used to run, under the
+// vault-first rule: with the Infisical bootstrap present only INFISICAL_* keys
+// come from `.env` (src/core/secrets-plane.ts). Not done inside loadConfig(),
+// which request handlers reach through getConfig().
+applyLocalEnvFile();
 
 /** `KEY=` in .env is unset, not a zero-length secret. */
 const blankToUndefined = (value: unknown) =>
@@ -50,9 +61,12 @@ const envSchema = z.object({
   GOOGLE_SERVICE_ACCOUNT_JSON: z.string().optional(),
   GOOGLE_SEARCH_CONSOLE_SITE_URL: z.string().optional(),
 
-  // LLM — @quantum-l9/llm-router (replaces old tiered model)
-  OPENROUTER_API_KEY: z.string().min(1),
-  PERPLEXITY_API_KEY: z.string().min(1),
+  // LLM — @quantum-l9/llm-router. Optional at boot: the build path calls
+  // DeepSeek directly, so neither key is needed to start the server. A module
+  // that needs one resolves it with requireConfigKey() and fails when called,
+  // naming the key (MissingConfigKeyError).
+  OPENROUTER_API_KEY: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  PERPLEXITY_API_KEY: z.preprocess(blankToUndefined, z.string().min(1).optional()),
   // Build-intelligence calls DeepSeek directly. Absent key fails that path
   // before dispatch; model and base URL are validated here when present.
   DEEPSEEK_API_KEY: z.preprocess(blankToUndefined, z.string().min(1).optional()),
@@ -259,6 +273,11 @@ let _config: EnvConfig | null = null;
 
 export function loadConfig(): EnvConfig {
   if (_config) return _config;
+  // Fail closed: with Infisical configured, validating now would read (and
+  // cache) an environment that does not yet hold the vault's values.
+  if (infisicalBootstrapConfigured() && !isSecretsPlaneReady()) {
+    throw new ConfigBeforeHydrationError();
+  }
   applyMemoryAliases();
 
   const result = configSchema.safeParse(process.env);
