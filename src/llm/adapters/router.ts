@@ -18,6 +18,12 @@ export interface RouterAdapterOptions {
   perplexityApiKey: string;
   budget: BudgetConfig;
   providerTimeoutMs: number;
+  /**
+   * Runs before every router dispatch. The router's own budget covers monthly,
+   * weekly and global ceilings; the hard daily cap LlmService enforced is
+   * applied here (throw to refuse; nothing is sent).
+   */
+  beforeDispatch?: (clientId: string) => Promise<void>;
   /** Test seam: supplies the router module instead of the dynamic import. */
   loadRouterModule?: () => Promise<Pick<typeof import("@quantum-l9/llm-router"), "L9LLMRouter">>;
 }
@@ -54,6 +60,7 @@ export function createRouterAdapter(options: RouterAdapterOptions): LlmProviderA
       if (!call.routerClass) {
         throw new LlmTransportError("router", `profile ${call.profile} has no router class`);
       }
+      await options.beforeDispatch?.(call.clientId);
       const instance = await getRouter();
       // Idempotent: keeps the client's persisted budget state, as LlmService did.
       await instance.initClient(call.clientId);
@@ -70,6 +77,7 @@ export function createRouterAdapter(options: RouterAdapterOptions): LlmProviderA
           },
           call.systemPrompt,
           call.userPrompt,
+          { signal: call.signal },
         );
         return {
           content: response.content,

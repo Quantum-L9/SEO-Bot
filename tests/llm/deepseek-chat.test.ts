@@ -17,9 +17,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createDeepSeekChat,
   type DeepSeekChatCall,
+  DeepSeekTransportError,
   TaskValidationError,
 } from "../../src/build-intelligence/deepseek-llm.js";
-import { LlmOutputTruncatedError } from "../../src/services/llm-parse.js";
 import { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 
 let ledgerDir = "";
@@ -112,15 +112,37 @@ describe("createDeepSeekChat", () => {
     recorder.close();
   });
 
-  it("returns a cut text reply marked as truncated, but refuses a cut JSON reply", async () => {
+  it("returns a cut reply marked incomplete, text or JSON, with its billed receipt", async () => {
     const recorder = new LlmRunRecorder("seo-run:chat-cut");
     const text = await chat([{ content: "partial", finish: "length" }])(call({ recorder }));
-    expect(text).toMatchObject({ content: "partial", finishReason: "length" });
+    expect(text).toMatchObject({ content: "partial", finishReason: "length", incomplete: true });
     expect(recorder.lastProviderAttempt()?.outcome).toBe("OUTPUT_TRUNCATED");
+    const json = await chat([{ content: '{"a":', finish: "length" }])(
+      call({ responseFormat: "json_object", recorder }),
+    );
+    expect(json).toMatchObject({ incomplete: true, completionTokens: 10 });
+    expect(json.costUsd).toBeGreaterThan(0);
     recorder.close();
-    await expect(
-      chat([{ content: '{"a":', finish: "length" }])(call({ responseFormat: "json_object" })),
-    ).rejects.toBeInstanceOf(LlmOutputTruncatedError);
+  });
+
+  it("does not retry a dispatch the caller aborted", async () => {
+    const controller = new AbortController();
+    let dispatches = 0;
+    const aborting = createDeepSeekChat({
+      env: { DEEPSEEK_API_KEY: "synthetic-deepseek-key", DEEPSEEK_BASE_URL: "https://ds.invalid" },
+      ledgerDir,
+      sleep: async () => undefined,
+      transport: async (_url, init) => {
+        dispatches += 1;
+        controller.abort();
+        expect(init.signal?.aborted).toBe(true);
+        throw new DOMException("aborted", "AbortError");
+      },
+    });
+    await expect(aborting(call({ signal: controller.signal }))).rejects.toBeInstanceOf(
+      DeepSeekTransportError,
+    );
+    expect(dispatches).toBe(1);
   });
 
   it("refuses an unpriced model before any dispatch", async () => {

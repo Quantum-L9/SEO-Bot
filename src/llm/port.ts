@@ -92,6 +92,7 @@ export interface LlmJsonOptions<T> {
 }
 
 function incomplete(reply: ProviderReply, maxOutputTokens: number): boolean {
+  if (reply.incomplete === true) return true;
   if (isTruncatedFinish(reply.finishReason, reply.outputTokens ?? 0, maxOutputTokens)) return true;
   return reply.finishReason !== null && INTERRUPTED_FINISH_REASONS.has(reply.finishReason);
 }

@@ -20,7 +20,7 @@ import { createModuleLogger } from "../core/logger.js";
 import { LLM_PROVIDER_TIMEOUT_MS } from "../services/llm-provider-timeout.js";
 import { hydrateSeoContext } from "../services/memory.js";
 import { createDeepSeekAdapter, type DeepSeekChat } from "./adapters/deepseek.js";
-import { LlmProviderNotConfiguredError } from "./errors.js";
+import { LlmProviderNotConfiguredError, LlmSpendRefusedError } from "./errors.js";
 import { LlmPort, type LlmUsageRecord } from "./port.js";
 import { type DeepSeekPricingLookup, loadLlmProfileConfig } from "./profile-config.js";
 import type { LlmAdapterResolver, LlmProviderAdapter } from "./types.js";
@@ -40,6 +40,8 @@ export interface LlmAdapterSettings {
   DEFAULT_CLIENT_WEEKLY_CEILING: number;
   GLOBAL_MONTHLY_HARD_CEILING: number;
   SURGE_THRESHOLD: number;
+  /** Hard daily cap in USD; absent or non-positive is disabled. */
+  DAILY_SPEND_CAP?: number;
 }
 
 function present(value: string | undefined): value is string {
@@ -51,9 +53,39 @@ function present(value: string | undefined): value is string {
  * when a profile needs that provider, never at boot. The router module is not
  * imported until a router-mapped call arrives with both router keys present.
  */
+/**
+ * The hard daily cap for router calls, as `LlmService.enforceDailyCap` applied
+ * it: today's recorded spend against DAILY_SPEND_CAP. DeepSeek calls are capped
+ * by the shared transport's own spend ledger. When today's spend cannot be
+ * read, the call is refused rather than sent uncapped.
+ */
+export function dailyCapGate(
+  cap: number | undefined,
+  dailySpend: () => Promise<number>,
+): (clientId: string) => Promise<void> {
+  return async (clientId) => {
+    if (cap === undefined || !(cap > 0)) return;
+    let spent: number;
+    try {
+      spent = await dailySpend();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new LlmSpendRefusedError(
+        clientId,
+        `today's LLM spend could not be read (${reason}); DAILY_SPEND_CAP cannot be checked; not dispatched`,
+      );
+    }
+    if (spent >= cap) {
+      const detail = `daily spend USD ${spent.toFixed(2)} has reached DAILY_SPEND_CAP USD ${cap.toFixed(2)}`;
+      throw new LlmSpendRefusedError(clientId, `${detail}; not dispatched`);
+    }
+  };
+}
+
 export function createAdapterResolver(
   settings: LlmAdapterSettings,
   deepseekChat: () => DeepSeekChat,
+  dailySpend: () => Promise<number> = getDailyLlmSpend,
 ): LlmAdapterResolver {
   let deepseek: LlmProviderAdapter | null = null;
   let router: Promise<LlmProviderAdapter> | null = null;
@@ -73,6 +105,7 @@ export function createAdapterResolver(
         openrouterApiKey: settings.OPENROUTER_API_KEY as string,
         perplexityApiKey: settings.PERPLEXITY_API_KEY as string,
         providerTimeoutMs: LLM_PROVIDER_TIMEOUT_MS,
+        beforeDispatch: dailyCapGate(settings.DAILY_SPEND_CAP, dailySpend),
         budget: {
           monthlyBudgetPerClient: settings.DEFAULT_CLIENT_MONTHLY_BUDGET,
           weeklyTarget: settings.DEFAULT_CLIENT_WEEKLY_TARGET,
