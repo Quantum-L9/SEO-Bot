@@ -273,7 +273,7 @@ export async function createStructuredContentPackageWithEvidence(
       path: contractRoute.path,
       position,
       prior_digest: priorDigest(acceptedRecordDigests),
-      requirements_digest: routeRequirementsDigest(contractRoute),
+      requirements_digest: routeRequirementsDigest(contractRoute, contract),
     };
     const stored = resume ? resumedRoute(resume, lookup, contractRoute, accepted, now()) : null;
     let produced: ProducedRoute;
@@ -401,10 +401,18 @@ export async function createStructuredContentPackageWithEvidence(
 
 /**
  * The rule surface a route is generated and judged against: its rendered
- * requirement checklist and the output contract. A change to either (a new
- * gate vocabulary, a new presentation limit) invalidates a stored route.
+ * requirement checklist, the output contract and, when the contract carries
+ * them, the rendered-site rules the prompt states for the route. A change to
+ * any of them (a new gate vocabulary, a new presentation limit, a new rule the
+ * prompt states) invalidates a stored route, so a route written without an
+ * instruction is never resumed into a run that gives it. A route with no
+ * rendered-site rules keeps the digest it always had.
  */
-function routeRequirementsDigest(contractRoute: PageContentContractRoute): string {
+export function routeRequirementsDigest(
+  contractRoute: PageContentContractRoute,
+  contract: PageContentContractV1,
+): string {
+  const renderedRules = renderedSiteRulesPrompt(contract, contractRoute.route_id);
   return requirementsDigest([
     JSON.stringify(
       renderRequirementChecklist(
@@ -413,6 +421,7 @@ function routeRequirementsDigest(contractRoute: PageContentContractRoute): strin
       ),
     ),
     STRUCTURED_CONTENT_OUTPUT_CONTRACT,
+    ...(renderedRules ? [JSON.stringify(renderedRules)] : []),
   ]);
 }
 

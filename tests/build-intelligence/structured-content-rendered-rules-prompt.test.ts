@@ -31,7 +31,10 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import type { BuildIntelligenceLlm } from "../../src/build-intelligence/deepseek-llm.js";
 import { renderedSiteRulesPrompt } from "../../src/build-intelligence/rendered-site-rules-prompt.js";
-import { createStructuredContentPackageWithEvidence } from "../../src/build-intelligence/structured-content.js";
+import {
+  createStructuredContentPackageWithEvidence,
+  routeRequirementsDigest,
+} from "../../src/build-intelligence/structured-content.js";
 
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -190,5 +193,21 @@ describe("structured-content prompt — rendered-site rules from the contract", 
     >;
     expect(prompt).not.toHaveProperty("rendered_site_rules");
     expect(renderedSiteRulesPrompt(qapContract(false).payload, "/")).toBeUndefined();
+  });
+
+  it("a route's resume requirements digest covers its rendered-site rules", () => {
+    const withRules = qapContract(true).payload;
+    const withoutRules = qapContract(false).payload;
+    const home = withRules.routes[0];
+    if (!home) throw new Error("expected the home route");
+    // A route prompted with the rules can never resume a record written
+    // without them, and the reverse.
+    expect(routeRequirementsDigest(home, withRules)).not.toBe(
+      routeRequirementsDigest(home, withoutRules),
+    );
+    // Deterministic for the same inputs.
+    expect(routeRequirementsDigest(home, withRules)).toBe(
+      routeRequirementsDigest(home, qapContract(true).payload),
+    );
   });
 });
