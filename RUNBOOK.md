@@ -569,7 +569,9 @@ must be https).
 - With the bootstrap set the secrets plane is **fail-closed**: a partial bootstrap, a
   failed login or fetch, or an http `INFISICAL_SITE_URL` stops the process with
   `InfisicalBootError (INFISICAL_BOOT_FAILED <failure>)`. The bot does not fall back to a
-  local `.env`; in this mode only the `INFISICAL_*` lines of `.env` are read.
+  local `.env`; in this mode only the `INFISICAL_*` lines of `.env` are read. Under
+  `docker-compose.yml` every `.env` line still reaches the container (`env_file`), so keep
+  `.env` bootstrap-only; `deploy.sh` refuses one that is not, naming the keys.
 - Configuration then validates the hydrated environment and exits naming every missing
   or invalid key. Required at boot: `DATABASE_URL`, `REDIS_URL`, `POSTHOG_API_URL`,
   `POSTHOG_PERSONAL_API_KEY`, `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD`,
