@@ -44,6 +44,7 @@ import path from "node:path";
 import type { StructuredContentRoute } from "@quantum-l9/bot-interop";
 import { z } from "zod";
 import type { RouteValidationVerdict } from "./content-validator.js";
+import { byCodeUnit } from "./ordering.js";
 import { structuredContentRouteSchema } from "./schema-guards.js";
 
 export const STRUCTURED_CONTENT_RESUME_SCHEMA = "l9.seo-bot-structured-content-resume/v1" as const;
@@ -156,10 +157,11 @@ export function requirementsDigest(parts: readonly string[]): string {
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
+    const members = Object.entries(value as Record<string, unknown>)
       .filter(([, entry]) => entry !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`;
+      .sort(([a], [b]) => byCodeUnit(a, b))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
+    return `{${members.join(",")}}`;
   }
   return JSON.stringify(value);
 }
@@ -184,7 +186,7 @@ export function _setStructuredContentResumeRootForTests(dir: string | undefined)
 
 /** A digest is used as a directory name only when it is plain hex-like text. */
 function safeSegment(value: string): string {
-  return /^[A-Za-z0-9:_-]+$/.test(value) ? value.replace(/:/g, "_") : sha256(value);
+  return /^[A-Za-z0-9:_-]+$/.test(value) ? value.replaceAll(":", "_") : sha256(value);
 }
 
 /** The file-backed store. `root` defaults to the production location. */
