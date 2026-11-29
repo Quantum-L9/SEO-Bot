@@ -23,6 +23,12 @@ import type {
   ProviderAttemptReceipt,
 } from "../services/llm-run-recorder.js";
 import {
+  type DeepSeekProviderConfig,
+  DEFAULT_DEEPSEEK_PROVIDER_CONFIG,
+  loadDeepSeekProviderConfig,
+  pricingFor,
+} from "./deepseek-provider-config.js";
+import {
   clearSpendLedger,
   type DirectSpendCeilings,
   defaultSpendLedgerDir,
@@ -30,26 +36,14 @@ import {
 } from "./spend-ledger.js";
 
 const DEEPSEEK_PROVIDER = "deepseek";
-const DEFAULT_MODEL = "deepseek-v4-pro";
 const DEFAULT_BASE_URL = "https://api.deepseek.com";
 
 /**
- * Peak USD per 1M tokens. Matches the published DeepSeek peak table used by
- * Website-Bot so a reservation is an upper bound, never an under-count.
- */
-const DEEPSEEK_PEAK_PRICING: Readonly<
-  Record<string, { inputPerMTok: number; outputPerMTok: number }>
-> = {
-  "deepseek-flash": { inputPerMTok: 0.3, outputPerMTok: 1.2 },
-  "deepseek-v4-pro": { inputPerMTok: 1.32, outputPerMTok: 3.96 },
-};
-
-/**
  * DeepSeek pricing basis recorded on every attempt receipt: cost is computed
- * from the provider-reported usage at the peak table above, so it is an upper
- * bound that anyone can recompute from the receipt's own token counts.
+ * from the provider-reported usage at the configured peak table, so it is an
+ * upper bound that anyone can recompute from the receipt's own token counts.
  */
-export const DEEPSEEK_PRICING_BASIS = "deepseek-peak-per-mtok";
+export const DEEPSEEK_PRICING_BASIS = DEFAULT_DEEPSEEK_PROVIDER_CONFIG.pricing_basis;
 
 /**
  * Build-intelligence operations this client serves. Each one has exactly one
@@ -78,22 +72,44 @@ export interface DeepSeekProviderPolicy {
   readonly name: string;
   readonly responseFormat: "json_object";
   readonly thinking: "enabled" | "disabled";
+  /**
+   * Sampling temperature sent on every request of the operation, so no reply
+   * is sampled at the provider default (1.0). DeepSeek documents that
+   * temperature has no effect in thinking mode, so a policy that enables
+   * thinking states null and sends none.
+   */
+  readonly temperature: number | null;
 }
 
-/** Structured JSON output: thinking off, so the whole budget is the reply. */
-export const STRUCTURED_JSON_NO_THINKING: DeepSeekProviderPolicy = Object.freeze({
-  name: "structured-json/thinking-disabled@1",
-  responseFormat: "json_object",
-  thinking: "disabled",
-});
+/** Name of the thinking and output-format contract every JSON policy shares. */
+export const STRUCTURED_JSON_NO_THINKING_POLICY_NAME = "structured-json/thinking-disabled@1";
 
+function structuredJsonPolicy(temperature: number): DeepSeekProviderPolicy {
+  return Object.freeze({
+    name: STRUCTURED_JSON_NO_THINKING_POLICY_NAME,
+    responseFormat: "json_object",
+    thinking: "disabled",
+    temperature,
+  });
+}
+
+/**
+ * Temperatures are pinned per operation. The judge (CONTENT_VALIDATION) runs
+ * at 0 so a verdict is as repeatable as the provider allows; drafts run below
+ * the provider default so a repair and a resume see comparable prose; the
+ * blueprint is an analysis task and sits between the two.
+ */
 export const DEEPSEEK_PROVIDER_POLICIES: Readonly<
   Record<BuildIntelligenceOperation, DeepSeekProviderPolicy>
 > = Object.freeze({
-  SEO_CONTENT_BLUEPRINT: STRUCTURED_JSON_NO_THINKING,
-  STRUCTURED_CONTENT_GENERATION: STRUCTURED_JSON_NO_THINKING,
-  CONTENT_VALIDATION: STRUCTURED_JSON_NO_THINKING,
+  SEO_CONTENT_BLUEPRINT: structuredJsonPolicy(0.3),
+  STRUCTURED_CONTENT_GENERATION: structuredJsonPolicy(0.7),
+  CONTENT_VALIDATION: structuredJsonPolicy(0),
 });
+
+/** Structured JSON output: thinking off, so the whole budget is the reply. */
+export const STRUCTURED_JSON_NO_THINKING: DeepSeekProviderPolicy =
+  DEEPSEEK_PROVIDER_POLICIES.STRUCTURED_CONTENT_GENERATION;
 
 /** The policy for an operation, or null when it has none (refused, never defaulted). */
 export function providerPolicyFor(operation: string): DeepSeekProviderPolicy | null {
@@ -106,10 +122,14 @@ export function providerPolicyFor(operation: string): DeepSeekProviderPolicy | n
 export function policyRequestFields(policy: DeepSeekProviderPolicy): {
   response_format: { type: "json_object" };
   thinking: { type: "enabled" | "disabled" };
+  temperature?: number;
 } {
   return {
     response_format: { type: policy.responseFormat },
     thinking: { type: policy.thinking },
+    ...(policy.thinking === "disabled" && policy.temperature !== null
+      ? { temperature: policy.temperature }
+      : {}),
   };
 }
 
@@ -167,12 +187,41 @@ const OUTPUT_CEILING = 16_000;
  * callers that treat provider failures as terminal keep doing so.
  */
 export class DeepSeekTransportError extends ProviderRequestError {
-  override readonly code = "DEEPSEEK_TRANSPORT_ERROR";
+  override readonly code: string = "DEEPSEEK_TRANSPORT_ERROR";
   constructor(message: string) {
     super(message);
     this.name = "DeepSeekTransportError";
   }
 }
+/**
+ * DeepSeek answered a JSON-mode request with blank or whitespace-only content
+ * and finish_reason `stop`. DeepSeek documents this case (guides/json_mode:
+ * content "may contain only spaces ... even when finish_reason is stop") and
+ * says to retry the request. It is a provider fault, not model output: it is
+ * retried as transport, never repaired, and surfaces typed when the bounded
+ * transport retries are spent.
+ */
+export class DeepSeekBlankReplyError extends DeepSeekTransportError {
+  override readonly code = "DEEPSEEK_BLANK_REPLY";
+  constructor(message: string) {
+    super(message);
+    this.name = "DeepSeekBlankReplyError";
+  }
+}
+
+/**
+ * The local spend ledger could not be read or written, so no reservation was
+ * made and nothing was dispatched. Infrastructure, never a schema failure:
+ * callers must not spend a repair on it.
+ */
+export class SpendLedgerIoError extends ProviderRequestError {
+  override readonly code = "SPEND_LEDGER_IO_ERROR";
+  constructor(message: string) {
+    super(message);
+    this.name = "SpendLedgerIoError";
+  }
+}
+
 /**
  * A DeepSeek reply stopped at its output cap. Same code and contract as
  * `LlmOutputTruncatedError` (never parsed, never repaired), plus the token
@@ -291,10 +340,11 @@ function settingsFromParts(
   model: string | undefined,
   baseUrl: string | undefined,
   ceilings: DirectSpendCeilings,
+  providerConfig: DeepSeekProviderConfig,
 ): DeepSeekSettings {
   return {
     apiKey: apiKey?.trim() ?? "",
-    model: model?.trim() || DEFAULT_MODEL,
+    model: model?.trim() || providerConfig.default_model,
     baseUrl: withoutTrailingSlashes(baseUrl?.trim() || DEFAULT_BASE_URL),
     ceilings,
   };
@@ -338,7 +388,7 @@ function reserveSpend(
   }
 }
 
-function settingsFromConfig(): DeepSeekSettings {
+function settingsFromConfig(providerConfig: DeepSeekProviderConfig): DeepSeekSettings {
   const config = getConfig();
   return settingsFromParts(
     config.DEEPSEEK_API_KEY,
@@ -350,21 +400,51 @@ function settingsFromConfig(): DeepSeekSettings {
       globalMonthlyUsd: config.GLOBAL_MONTHLY_HARD_CEILING,
       dailyUsd: config.DAILY_SPEND_CAP,
     },
+    providerConfig,
   );
 }
 
 /** Price a receipt from provider-reported usage; null when usage is missing. */
 function attemptCost(
+  providerConfig: DeepSeekProviderConfig,
   model: string,
   promptTokens: number | null,
   completionTokens: number | null,
 ): number | null {
-  const pricing = DEEPSEEK_PEAK_PRICING[model];
+  const pricing = pricingFor(providerConfig, model);
   if (!pricing || promptTokens === null || completionTokens === null) return null;
   return (
-    (promptTokens * pricing.inputPerMTok + completionTokens * pricing.outputPerMTok) / 1_000_000
+    (promptTokens * pricing.input_per_mtok + completionTokens * pricing.output_per_mtok) / 1_000_000
   );
 }
+
+/** HTTP statuses DeepSeek documents as transient (quick_start/error_codes). */
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/** `Retry-After` in milliseconds, when the provider sent a usable one. */
+function retryAfterMs(response: Response): number | null {
+  const header = response.headers.get("retry-after");
+  if (header === null) return null;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1_000);
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? null : Math.max(0, at - Date.now());
+}
+
+/** Exponential backoff for retry `n` (0-based), never above the configured cap. */
+export function transportBackoffMs(
+  retry: { base_delay_ms: number; max_delay_ms: number },
+  n: number,
+  providerHintMs: number | null,
+): number {
+  const exponential = Math.min(retry.max_delay_ms, retry.base_delay_ms * 2 ** n);
+  return Math.min(retry.max_delay_ms, Math.max(exponential, providerHintMs ?? 0));
+}
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 export function createDeepSeekBuildIntelligenceLlm(options?: {
   env?: NodeJS.ProcessEnv;
@@ -372,10 +452,20 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
   ceilings?: DirectSpendCeilings;
   ledgerDir?: string;
   now?: () => Date;
+  /** Provider configuration; defaults to `loadDeepSeekProviderConfig(env)`. */
+  providerConfig?: DeepSeekProviderConfig;
+  /** Waits between transport retries; injected by tests. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Monotonic milliseconds for attempt durations; injected by tests. */
+  clock?: () => number;
 }): BuildIntelligenceLlm {
   const transport = options?.transport ?? ((url, init) => fetch(url, init));
   const ledgerDir = options?.ledgerDir ?? defaultSpendLedgerDir();
   const now = options?.now ?? (() => new Date());
+  const sleep = options?.sleep ?? defaultSleep;
+  const clock = options?.clock ?? (() => performance.now());
+  const providerConfig =
+    options?.providerConfig ?? loadDeepSeekProviderConfig(options?.env ?? process.env);
   const settings = options?.env
     ? settingsFromParts(
         options.env.DEEPSEEK_API_KEY,
@@ -386,8 +476,9 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
           weeklyUsd: 100,
           globalMonthlyUsd: 2000,
         },
+        providerConfig,
       )
-    : settingsFromConfig();
+    : settingsFromConfig(providerConfig);
 
   function record(args: BuildIntelligenceLlmArgs<unknown>, receipt: ProviderAttemptReceipt): void {
     args.recorder?.recordProviderAttempt(receipt);
@@ -398,10 +489,25 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
     receipt: ProviderAttemptReceipt;
   }
 
+  /** One dispatch that did not yield a usable reply, already recorded. */
+  interface FailedDispatch {
+    error: DeepSeekTransportError;
+    retryable: boolean;
+    retryAfterMs: number | null;
+  }
+
   /**
-   * One provider attempt. Every exit records exactly one receipt, except a
-   * reply that came back usable: its receipt is returned unrecorded so the
-   * caller can record the schema outcome once it has validated the reply.
+   * One logical provider call: the first dispatch plus at most
+   * `transport_retry.max_retries` transport retries. A retry answers a provider
+   * fault (429, 5xx, timeout, network error, unreadable body, or a blank JSON
+   * reply with finish_reason stop). It is not a content repair: it re-sends the
+   * same prompt, never spends the caller's repair, and each dispatch records
+   * its own receipt with its own outcome, duration and retry index.
+   *
+   * Every exit records exactly one receipt per dispatch, except a reply that
+   * came back usable: its receipt is returned unrecorded so the caller can
+   * record the schema outcome once it has validated the reply. Call counters
+   * and router attribution count the logical call once, on the usable reply.
    */
   async function complete(
     operation: string,
@@ -417,154 +523,219 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
       batch: batchFromPurpose(args.purpose),
       attempt,
     };
-    const base: ProviderAttemptReceipt = {
-      attempt_id: randomUUID(),
+    const template: ProviderAttemptReceipt = {
+      attempt_id: "",
       operation,
       purpose: args.purpose,
       batch: site.batch,
       attempt,
+      transport_retry: 0,
       provider: DEEPSEEK_PROVIDER,
       model: settings.model,
       policy: policy.name,
+      temperature: policy.thinking === "disabled" ? policy.temperature : null,
       max_tokens: maxOutputTokens,
       dispatched: false,
+      duration_ms: null,
       finish_reason: null,
       prompt_tokens: null,
       completion_tokens: null,
       reasoning_tokens: null,
       // Not dispatched: nothing was spent, which is known rather than assumed.
       cost_usd: 0,
-      pricing_basis: DEEPSEEK_PRICING_BASIS,
+      pricing_basis: providerConfig.pricing_basis,
       outcome: "PROVIDER_NOT_CONFIGURED",
     };
-    const refuse = (error: ProviderRequestError | TaskValidationError | BudgetExhaustedError) => {
+    const receiptFor = (transportRetry: number): ProviderAttemptReceipt => ({
+      ...template,
+      attempt_id: randomUUID(),
+      transport_retry: transportRetry,
+    });
+    const refuse = (
+      base: ProviderAttemptReceipt,
+      error: ProviderRequestError | TaskValidationError | BudgetExhaustedError,
+    ) => {
       error.site = site;
       record(args, {
         ...base,
-        outcome: error instanceof BudgetExhaustedError ? "SPEND_CAP_REFUSED" : base.outcome,
+        outcome:
+          error instanceof BudgetExhaustedError
+            ? "SPEND_CAP_REFUSED"
+            : error instanceof SpendLedgerIoError
+              ? "SPEND_LEDGER_ERROR"
+              : base.outcome,
       });
       return error;
     };
     if (!settings.apiKey) {
       throw refuse(
+        receiptFor(0),
         new ProviderRequestError("Missing required LLM configuration: DEEPSEEK_API_KEY"),
       );
     }
-    const pricing = DEEPSEEK_PEAK_PRICING[settings.model];
+    const pricing = pricingFor(providerConfig, settings.model);
     if (!pricing) {
       throw refuse(
+        receiptFor(0),
         new TaskValidationError(
-          `DEEPSEEK_MODEL ${settings.model} has no verified pricing; not dispatched`,
+          `DEEPSEEK_MODEL ${settings.model} has no configured pricing; not dispatched`,
         ),
       );
     }
     const inputBound =
       Buffer.byteLength(args.systemPrompt, "utf8") + Buffer.byteLength(userPrompt, "utf8");
     const reservation =
-      (inputBound * pricing.inputPerMTok + maxOutputTokens * pricing.outputPerMTok) / 1_000_000;
-    try {
-      reserveSpend(ledgerDir, args, settings.ceilings, reservation, now());
-    } catch (error) {
-      if (error instanceof BudgetExhaustedError) throw refuse(error);
-      throw error;
-    }
-    // From here the request is dispatched. A transport failure leaves the
-    // provider's charge unknown, so its cost is null, not 0.
-    const dispatched: ProviderAttemptReceipt = { ...base, dispatched: true, cost_usd: null };
-    const transportFailure = (message: string) => {
-      record(args, { ...dispatched, outcome: "TRANSPORT_ERROR" });
-      const error = new DeepSeekTransportError(message);
-      error.site = site;
-      return error;
-    };
-    let response: Response;
-    try {
-      response = await transport(`${settings.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${settings.apiKey}`,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          model: settings.model,
-          messages: [
-            { role: "system", content: args.systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-          max_tokens: maxOutputTokens,
-          ...policyRequestFields(policy),
-          stream: false,
-        }),
-        signal: AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS),
-      });
-    } catch (error) {
-      throw transportFailure(
-        `DeepSeek request failed for ${operation} (${error instanceof Error ? error.name : "error"})`,
-      );
-    }
-    if (!response.ok) {
-      throw transportFailure(`DeepSeek HTTP ${response.status} for ${operation}`);
-    }
-    let completion: Completion;
-    try {
-      completion = (await response.json()) as Completion;
-    } catch {
-      throw transportFailure(`DeepSeek returned a non-JSON body for ${operation}`);
-    }
-    const choice = completion.choices?.[0];
-    const content = choice?.message?.content ?? "";
-    const finishReason = choice?.finish_reason ?? "missing";
-    const promptTokens = reportedCount(completion.usage?.prompt_tokens);
-    const completionTokens = reportedCount(completion.usage?.completion_tokens);
-    const reasoningTokens = reportedCount(
-      completion.usage?.completion_tokens_details?.reasoning_tokens,
-    );
-    const outputTokens = completionTokens ?? 0;
-    const measured: ProviderAttemptReceipt = {
-      ...dispatched,
-      finish_reason: choice?.finish_reason ?? null,
-      prompt_tokens: promptTokens,
-      completion_tokens: completionTokens,
-      reasoning_tokens: reasoningTokens,
-      cost_usd: attemptCost(settings.model, promptTokens, completionTokens),
-      outcome: "OK",
-    };
-    if (args.callCounter) args.callCounter.value += 1;
-    args.recorder?.attributeOperationCall({
-      operation,
-      purpose: args.purpose,
-      attempt,
-      descriptorRequiresSearch: false,
-      decisions: [
-        {
-          taskId: measured.attempt_id,
-          provider: DEEPSEEK_PROVIDER,
-          model: settings.model,
-          searchRequired: false,
-          searchPolicySource: "EXPLICIT",
-          outcome: "SUCCESS",
-        } as never,
+      (inputBound * pricing.input_per_mtok + maxOutputTokens * pricing.output_per_mtok) / 1_000_000;
+    const body = JSON.stringify({
+      model: settings.model,
+      messages: [
+        { role: "system", content: args.systemPrompt },
+        { role: "user", content: userPrompt },
       ],
-      response: { provider: DEEPSEEK_PROVIDER },
+      max_tokens: maxOutputTokens,
+      ...policyRequestFields(policy),
+      stream: false,
     });
-    if (
-      isTruncatedFinish(finishReason, outputTokens, maxOutputTokens) ||
-      isIncompleteFinish(choice?.finish_reason)
-    ) {
-      record(args, { ...measured, outcome: "OUTPUT_TRUNCATED" });
-      throw new DeepSeekOutputTruncatedError({
-        site,
-        maxOutputTokens,
-        outputTokens,
-        promptTokens,
-        reasoningTokens,
-        finishReason,
-        responseLength: content.length,
-        policy: policy.name,
+
+    /** One dispatch. Returns the usable reply, or a recorded failure. */
+    const dispatchOnce = async (transportRetry: number): Promise<Attempt | FailedDispatch> => {
+      const base = receiptFor(transportRetry);
+      // Every dispatch, retries included, is reserved before it is sent: a
+      // retry is a real request that the provider may charge.
+      try {
+        reserveSpend(ledgerDir, args, settings.ceilings, reservation, now());
+      } catch (error) {
+        if (error instanceof BudgetExhaustedError) throw refuse(base, error);
+        throw refuse(
+          base,
+          new SpendLedgerIoError(
+            `Direct spend ledger I/O failed for ${operation} (${
+              error instanceof Error ? error.message : String(error)
+            }); not dispatched`,
+          ),
+        );
+      }
+      // From here the request is dispatched. A transport failure leaves the
+      // provider's charge unknown, so its cost is null, not 0.
+      const dispatched: ProviderAttemptReceipt = { ...base, dispatched: true, cost_usd: null };
+      const started = clock();
+      const elapsed = () => Math.max(0, Math.round(clock() - started));
+      const failed = (
+        message: string,
+        retryable: boolean,
+        hint: number | null = null,
+      ): FailedDispatch => {
+        record(args, { ...dispatched, duration_ms: elapsed(), outcome: "TRANSPORT_ERROR" });
+        const error = new DeepSeekTransportError(message);
+        error.site = site;
+        return { error, retryable, retryAfterMs: hint };
+      };
+      let response: Response;
+      try {
+        response = await transport(`${settings.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${settings.apiKey}`,
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body,
+          signal: AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS),
+        });
+      } catch (error) {
+        // Timeout and network failures are transient by nature.
+        return failed(
+          `DeepSeek request failed for ${operation} (${error instanceof Error ? error.name : "error"})`,
+          true,
+        );
+      }
+      if (!response.ok) {
+        return failed(
+          `DeepSeek HTTP ${response.status} for ${operation}`,
+          isRetryableStatus(response.status),
+          retryAfterMs(response),
+        );
+      }
+      let completion: Completion;
+      try {
+        completion = (await response.json()) as Completion;
+      } catch {
+        return failed(`DeepSeek returned a non-JSON body for ${operation}`, true);
+      }
+      const durationMs = elapsed();
+      const choice = completion.choices?.[0];
+      const content = choice?.message?.content ?? "";
+      const finishReason = choice?.finish_reason ?? "missing";
+      const promptTokens = reportedCount(completion.usage?.prompt_tokens);
+      const completionTokens = reportedCount(completion.usage?.completion_tokens);
+      const reasoningTokens = reportedCount(
+        completion.usage?.completion_tokens_details?.reasoning_tokens,
+      );
+      const outputTokens = completionTokens ?? 0;
+      const measured: ProviderAttemptReceipt = {
+        ...dispatched,
+        duration_ms: durationMs,
+        finish_reason: choice?.finish_reason ?? null,
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        reasoning_tokens: reasoningTokens,
+        cost_usd: attemptCost(providerConfig, settings.model, promptTokens, completionTokens),
+        outcome: "OK",
+      };
+      const truncated =
+        isTruncatedFinish(finishReason, outputTokens, maxOutputTokens) ||
+        isIncompleteFinish(choice?.finish_reason);
+      if (!truncated && content.trim() === "") {
+        // finish_reason is `stop` here (anything else is truncated). The
+        // provider charged for it, so it is priced like any other reply.
+        record(args, { ...measured, outcome: "BLANK_REPLY" });
+        const error = new DeepSeekBlankReplyError(
+          `DeepSeek returned blank JSON-mode content with finish_reason stop for ${operation}`,
+        );
+        error.site = site;
+        return { error, retryable: true, retryAfterMs: null };
+      }
+      if (args.callCounter) args.callCounter.value += 1;
+      args.recorder?.attributeOperationCall({
+        operation,
+        purpose: args.purpose,
+        attempt,
+        descriptorRequiresSearch: false,
+        decisions: [
+          {
+            taskId: measured.attempt_id,
+            provider: DEEPSEEK_PROVIDER,
+            model: settings.model,
+            searchRequired: false,
+            searchPolicySource: "EXPLICIT",
+            outcome: "SUCCESS",
+          } as never,
+        ],
+        response: { provider: DEEPSEEK_PROVIDER },
       });
+      if (truncated) {
+        record(args, { ...measured, outcome: "OUTPUT_TRUNCATED" });
+        throw new DeepSeekOutputTruncatedError({
+          site,
+          maxOutputTokens,
+          outputTokens,
+          promptTokens,
+          reasoningTokens,
+          finishReason,
+          responseLength: content.length,
+          policy: policy.name,
+        });
+      }
+      return { content, receipt: measured };
+    };
+
+    const retry = providerConfig.transport_retry;
+    for (let transportRetry = 0; ; transportRetry += 1) {
+      const result = await dispatchOnce(transportRetry);
+      if (!("error" in result)) return result;
+      if (!result.retryable || transportRetry >= retry.max_retries) throw result.error;
+      await sleep(transportBackoffMs(retry, transportRetry, result.retryAfterMs));
     }
-    return { content, receipt: measured };
   }
 
   /** Validate one reply and record its attempt with the schema outcome. */
