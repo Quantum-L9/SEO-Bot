@@ -339,6 +339,20 @@ describe("LLM port: JSON replies", () => {
     expect(adapter.calls).toHaveLength(1);
   });
 
+  it("records a billed reply the provider marked incomplete, then refuses it unparsed", async () => {
+    const recordUsage = vi.fn(async (_row: { cost: number; outputTokens: number }) => undefined);
+    const adapter = fakeAdapter("deepseek", [
+      reply({ content: "", finishReason: "missing", outputTokens: 900, incomplete: true }),
+    ]);
+    const { port: p } = port({ adapters: async () => adapter, recordUsage });
+    await expect(
+      p.completeJson(request(), { validate: (v) => v, schemaRepairAttempts: 1 }),
+    ).rejects.toBeInstanceOf(LlmOutputTruncatedError);
+    expect(adapter.calls).toHaveLength(1);
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage.mock.calls[0]?.[0].outputTokens).toBe(900);
+  });
+
   it("never repairs a provider fault", async () => {
     const adapter = fakeAdapter("deepseek", [new LlmTransportError("deepseek", "timeout")]);
     const { port: p } = port({ adapters: async () => adapter });
