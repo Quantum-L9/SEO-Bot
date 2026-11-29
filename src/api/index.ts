@@ -22,7 +22,7 @@ import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { getScheduler, isTriggerableJob, TRIGGERABLE_JOBS } from "../core/scheduler.js";
-import { getLlmService } from "../services/llm.js";
+import { getDailyLlmSpend } from "../llm/index.js";
 import { registerBuildIntelligenceRoutes } from "./build-intelligence.js";
 import { projectClientForApi } from "./client-projection.js";
 import { registerClientRoutes } from "./clients/register.js";
@@ -160,9 +160,8 @@ export async function buildApiServer(): Promise<FastifyInstance> {
   });
 
   app.get("/api/llm-spend", async () => {
-    const llm = getLlmService();
     return {
-      dailySpend: await llm.getDailySpend(),
+      dailySpend: await getDailyLlmSpend(),
       timestamp: new Date().toISOString(),
     };
   });

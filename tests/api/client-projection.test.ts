@@ -78,8 +78,9 @@ vi.mock("../../src/core/scheduler.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/core/scheduler.js")>()),
   getScheduler: () => ({ addJob: vi.fn(), isRunning: () => true }),
 }));
-vi.mock("../../src/services/llm.js", () => ({
-  getLlmService: () => ({ getDailySpend: vi.fn().mockResolvedValue(0), initClient: vi.fn() }),
+vi.mock("../../src/llm/index.js", () => ({
+  getDailyLlmSpend: vi.fn().mockResolvedValue(0),
+  getLlmPort: () => ({ initClient: vi.fn() }),
 }));
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),

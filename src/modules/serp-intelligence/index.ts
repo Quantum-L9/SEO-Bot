@@ -27,8 +27,8 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
+import { extractJson, generateText } from "../../llm/module-calls.js";
 import { DataForSeoClient } from "../../services/dataforseo.js";
-import { getLlmService } from "../../services/llm.js";
 import { getNotificationService } from "../../services/notifications.js";
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
 
@@ -129,7 +129,6 @@ async function analyzeCompetitors(job: Job): Promise<void> {
 
   const db = getDb();
   const dataForSeo = new DataForSeoClient();
-  const llm = getLlmService();
   const keywords =
     clientConfig?.targetKeywords?.filter(
       (k: TargetKeyword) => k.priority === "critical" || k.priority === "high",
@@ -169,7 +168,8 @@ async function analyzeCompetitors(job: Job): Promise<void> {
         },
       };
 
-      const gaps = await llm.extractJson<GapDimension[]>(
+      const gaps = await extractJson<GapDimension[]>(
+        "serp-analysis",
         `Score the competitive gap between client and competitor across these 6 dimensions.
 Return a JSON array of objects with: dimension, clientScore (0-100), competitorScore (0-100), delta, details.
 
@@ -181,9 +181,7 @@ ${JSON.stringify(gapData, null, 2)}
 Score based on: content_depth (word count, headings, images), schema (structured data presence),
 backlinks (referring domains, DR), speed (assume equal if no data), freshness (recent update signals),
 serp_features (featured snippets, PAA, etc.)`,
-        clientId,
-        "serp-intelligence",
-        `gap-analysis:${kw.keyword}`,
+        { clientId, module: "serp-intelligence", purpose: `gap-analysis:${kw.keyword}` },
       );
 
       // Store gap analysis
@@ -213,7 +211,6 @@ async function generateSurpassPlan(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const llm = getLlmService();
 
   // Get latest gap analyses that need plans
   const pendingGaps = await db
@@ -232,7 +229,8 @@ async function generateSurpassPlan(job: Job): Promise<void> {
 
   for (const gap of pendingGaps) {
     try {
-      const planJson = await llm.generateContent(
+      const planJson = await generateText(
+        "serp-analysis",
         `You are an elite SEO strategist. Generate a specific, actionable surpass plan to outrank the competitor.
 Each action must be concrete (not vague), have clear effort/impact scoring, and indicate whether the SEO Bot can execute it autonomously.
 Return valid JSON: an array of objects with: priority (1-5), action (specific task), effort (low/medium/high), impact (low/medium/high), autonomous (boolean), status ("pending").
@@ -245,9 +243,7 @@ Gap Analysis:
 ${JSON.stringify(gap.gaps, null, 2)}
 
 Generate the surpass plan:`,
-        clientId,
-        "serp-intelligence",
-        `surpass-plan:${gap.keyword}`,
+        { clientId, module: "serp-intelligence", purpose: `surpass-plan:${gap.keyword}` },
       );
 
       let surpassPlan: SurpassAction[];
@@ -293,7 +289,6 @@ async function generateWeeklyReport(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const llm = getLlmService();
   const notifications = getNotificationService();
 
   // Gather week's data
@@ -313,15 +308,14 @@ async function generateWeeklyReport(job: Job): Promise<void> {
     .limit(5);
 
   // Generate summary with fast LLM (cheap)
-  const summaryContent = await llm.generateContent(
+  const summaryContent = await generateText(
+    "serp-analysis",
     "Generate a concise weekly SEO report summary in HTML format. Include key metrics, wins, and action items.",
     `Client: ${clientDomain}
 Rankings data (latest): ${JSON.stringify(rankings.slice(0, 10).map((r) => ({ keyword: r.keyword, position: r.position, prev: r.previousPosition })))}
 Gap analyses: ${recentGaps.length} pending
 Generate a brief HTML report.`,
-    clientId,
-    "serp-intelligence",
-    "weekly-report-generation",
+    { clientId, module: "serp-intelligence", purpose: "weekly-report-generation" },
   );
   const summary = { content: summaryContent };
 

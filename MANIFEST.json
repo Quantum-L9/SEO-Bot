@@ -3234,6 +3234,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/llm/module-calls.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/llm/port.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -4305,6 +4314,24 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/llm/modules-on-deepseek.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/llm/no-model-or-vendor-outside-port.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/llm/port.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4746,5 +4773,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "53665f8e45185835e1a4d158e40e14df255461b0742da94c5d3f3b600780ae8a"
+  "inventory_digest": "db43238e98f1c9abbf9bec36df0617d500138048a01e387d49f3c83962e46558"
 }
