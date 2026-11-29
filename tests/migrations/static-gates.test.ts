@@ -188,6 +188,7 @@ describe("static gate — every env var read is declared in config.ts", () => {
     INFISICAL_CLIENT_ID: "secrets bootstrap, runs before config validation",
     INFISICAL_CLIENT_SECRET: "secrets bootstrap, runs before config validation",
     INFISICAL_PROJECT_ID: "secrets bootstrap, runs before config validation",
+    INFISICAL_REQUIRED: "secrets bootstrap: fail closed when the launch expects the vault",
   };
 
   it("declares, or explicitly exempts, every process.env read in src/", () => {

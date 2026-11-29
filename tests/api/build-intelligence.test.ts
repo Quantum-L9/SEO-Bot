@@ -586,6 +586,46 @@ describe("build-intelligence — seo-content-blueprint admits only verified busi
     expect(rejected.statusCode).toBe(400);
   });
 
+  it("admits route available_slots and passes them to the producer (WB-2b A2)", async () => {
+    const producer = await import("../../src/build-intelligence/seo-content-blueprint.js");
+    vi.mocked(producer.createSEOContentBlueprintWithEvidence).mockRejectedValueOnce(
+      new Error("boundary reached"),
+    );
+    const admitted = await app.inject({
+      method: "POST",
+      url: "/api/build-intelligence/seo-content-blueprint",
+      headers: AUTH,
+      payload: {
+        ...blueprintBody(),
+        routes: [
+          { route_id: "/", path: "/", purpose: "Home", available_slots: ["primary_offer", "faq"] },
+        ],
+      },
+    });
+    expect(admitted.statusCode).not.toBe(400);
+    expect(producer.createSEOContentBlueprintWithEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({
+        routes: [expect.objectContaining({ available_slots: ["primary_offer", "faq"] })],
+      }),
+      expect.anything(),
+    );
+  });
+
+  it("rejects available_slots naming an unknown slot or repeating one (400)", async () => {
+    for (const available_slots of [["hero"], ["faq", "faq"], "faq"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/build-intelligence/seo-content-blueprint",
+        headers: AUTH,
+        payload: {
+          ...blueprintBody(),
+          routes: [{ route_id: "/", path: "/", purpose: "Home", available_slots }],
+        },
+      });
+      expect(res.statusCode, `available_slots ${JSON.stringify(available_slots)}`).toBe(400);
+    }
+  });
+
   it("admits a well-formed verified fact past the boundary", async () => {
     const producer = await import("../../src/build-intelligence/seo-content-blueprint.js");
     vi.mocked(producer.createSEOContentBlueprintWithEvidence).mockRejectedValueOnce(
