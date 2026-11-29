@@ -79,6 +79,12 @@ export interface ProviderReply {
   reasoningTokens: number | null;
   /** Cost of the call as the provider side computed it; null when usage was not reported. */
   costUsd: number | null;
+  /**
+   * The provider side already knows the reply did not finish (a billed reply
+   * cut at its cap or interrupted). The port records its usage, then refuses
+   * it if it was to be parsed.
+   */
+  incomplete?: boolean;
 }
 
 /**
