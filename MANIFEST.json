@@ -4107,6 +4107,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/structured-content-repair-accounting.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/structured-content-repair-regression.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4899,5 +4908,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "2fba6e8f56b528a50c774358b49c54379e1a153d79a1ed5cf335e8ef9d681040"
+  "inventory_digest": "15045d21304df9e2d595a020cc07948b898c49da9040d9532d1d0dde0094d78a"
 }
