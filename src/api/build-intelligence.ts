@@ -57,6 +57,7 @@ import {
   ProviderRequestError,
   TaskValidationError,
 } from "../build-intelligence/deepseek-llm.js";
+import { judgeEnforcement } from "../build-intelligence/judge-enforcement.js";
 import { projectLlmAudit } from "../build-intelligence/llm-audit.js";
 import { runPreflight } from "../build-intelligence/preflight.js";
 import {
@@ -540,7 +541,8 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
           page_content_contract: contract,
           seo_content_blueprint: blueprint,
         },
-        { recorder },
+        // The configured mode, read through the config gateway (ADR-0019).
+        { recorder, judgeEnforcement: judgeEnforcement() },
       );
       assertIntelligenceArtifactIntegrity(artifact);
       await persistBestEffort(artifact);

@@ -33,12 +33,16 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
+// The judge enforcement is read through the config gateway (getConfig()).
+const judgeConfig = vi.hoisted(() => ({ enforcement: "advisory" as "advisory" | "blocking" }));
+
 vi.mock("../../src/core/config.js", () => ({
   getConfig: () => ({
     OPERATOR_API_KEY: "op-key",
     SEO_BOT_API_KEY: "machine-key",
     TRUST_PROXY: false,
     DASHBOARD_ALLOWED_ORIGINS: undefined,
+    SEO_BOT_JUDGE_ENFORCEMENT: judgeConfig.enforcement,
   }),
 }));
 
@@ -58,10 +62,7 @@ vi.mock("../../src/build-intelligence/deepseek-llm.js", async (importOriginal) =
 
 import { registerBuildIntelligenceRoutes } from "../../src/api/build-intelligence.js";
 import { _resetRateLimiter, registerApiSecurity } from "../../src/api/security.js";
-import {
-  JUDGE_ENFORCEMENT_ENV,
-  resetJudgeEnforcementForTests,
-} from "../../src/build-intelligence/judge-enforcement.js";
+import { resetJudgeEnforcementForTests } from "../../src/build-intelligence/judge-enforcement.js";
 import {
   _resetRunEvidenceStore,
   _setRunEvidenceStateRootForTests,
@@ -220,7 +221,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await app.close();
   holder.llm = null;
-  vi.unstubAllEnvs();
+  judgeConfig.enforcement = "advisory";
   resetJudgeEnforcementForTests();
   _setStructuredContentResumeRootForTests(undefined);
   _setRunEvidenceStateRootForTests(undefined);
@@ -258,7 +259,7 @@ describe("structured-content response carries the judge reports and warnings (ad
   });
 
   it("a typed 422 keeps its existing fields and adds the report, in blocking mode", async () => {
-    vi.stubEnv(JUDGE_ENFORCEMENT_ENV, "blocking");
+    judgeConfig.enforcement = "blocking";
     resetJudgeEnforcementForTests();
     installModel(objection);
     const { response, body } = await post([THIN_FACTS_CONTRACT[0] as PageContentContractRoute]);

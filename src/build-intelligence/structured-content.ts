@@ -68,11 +68,7 @@ import {
   validateRouteWithJudge,
 } from "./content-validator.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
-import {
-  DEFAULT_JUDGE_ENFORCEMENT,
-  type JudgeEnforcement,
-  judgeEnforcement,
-} from "./judge-enforcement.js";
+import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
 import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
@@ -280,7 +276,10 @@ export interface StructuredContentDeps {
   recorder?: LlmRunRecorder;
   resume?: StructuredContentResumeStore | false;
   now?: () => Date;
-  /** Overrides the process's `SEO_BOT_JUDGE_ENFORCEMENT` for this call. */
+  /**
+   * The judge enforcement for this call. The API passes the configured
+   * `SEO_BOT_JUDGE_ENFORCEMENT` (judgeEnforcement()); absent, it is advisory.
+   */
   judgeEnforcement?: JudgeEnforcement;
 }
 
@@ -301,7 +300,9 @@ export async function createStructuredContentPackageWithEvidence(
 
   const llm = deps.llm ?? getDeepSeekBuildIntelligenceLlm();
   const contract = request.page_content_contract.payload;
-  const enforcement = deps.judgeEnforcement ?? judgeEnforcement();
+  // The API passes the configured mode (judgeEnforcement(), read through the
+  // config gateway). A direct caller that passes none gets the default.
+  const enforcement = deps.judgeEnforcement ?? DEFAULT_JUDGE_ENFORCEMENT;
   const judgeReports: JudgeReportV1[] = [];
   const contentWarnings: StructuredContentWarning[] = [];
 
