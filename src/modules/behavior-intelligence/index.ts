@@ -40,7 +40,7 @@ import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
 import type { Scheduler } from "../../core/scheduler.js";
-import { getLlmService } from "../../services/llm.js";
+import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 
 const logger = createModuleLogger("behavior-intelligence");
@@ -249,7 +249,6 @@ async function generateInsights(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const llm = getLlmService();
   const notifications = getNotificationService();
 
   // Get last 7 days of engagement data
@@ -289,7 +288,8 @@ async function generateInsights(job: Job): Promise<void> {
     .slice(0, 5);
 
   // Generate strategic insights
-  const insights = await llm.generateContent(
+  const insights = await generateText(
+    "behavior-recommendations",
     `You are an expert conversion rate optimizer and SEO strategist. Analyze this website behavior data and provide actionable insights.
 
 FORMAT: Return a structured report with:
@@ -316,9 +316,7 @@ TOTAL PAGES TRACKED: ${engagement.length}
 TOTAL WEEKLY PAGEVIEWS: ${engagement.reduce((sum, e) => sum + (e.totalPageviews || 0), 0)}
 
 Generate the behavior intelligence report:`,
-    clientId,
-    "behavior-intelligence",
-    "weekly-insights",
+    { clientId, module: "behavior-intelligence", purpose: "weekly-insights" },
   );
 
   // Send to operator

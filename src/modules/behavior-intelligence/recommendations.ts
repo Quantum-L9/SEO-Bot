@@ -19,7 +19,7 @@ import { getDb, schema } from "../../core/database/index.js";
 import type { ActionOption, ActionProposal } from "../../core/execution-policy.js";
 import { evaluateExecution, logAction } from "../../core/execution-policy.js";
 import { createModuleLogger } from "../../core/logger.js";
-import { getLlmService } from "../../services/llm.js";
+import { extractJson } from "../../llm/module-calls.js";
 
 const logger = createModuleLogger("behavior-recommendations");
 
@@ -165,7 +165,6 @@ export async function generateRecommendations(
   clientId: string,
   issues: DetectedIssue[],
 ): Promise<RecommendationWithOptions[]> {
-  const llm = getLlmService();
   const recommendations: RecommendationWithOptions[] = [];
 
   for (const issue of issues) {
@@ -199,7 +198,7 @@ Respond in JSON format:
 }`;
 
     try {
-      const response = await llm.extractJson<{
+      const response = await extractJson<{
         options: Array<{
           id: string;
           label: string;
@@ -210,12 +209,11 @@ Respond in JSON format:
         }>;
         recommended: string;
         rationale: string;
-      }>(
-        prompt,
+      }>("behavior-recommendations", prompt, {
         clientId,
-        "behavior-intelligence",
-        `generate-options-${issue.metric}-${issue.pagePath}`,
-      );
+        module: "behavior-intelligence",
+        purpose: `generate-options-${issue.metric}-${issue.pagePath}`,
+      });
 
       const options: ActionOption[] = response.options.map((o) => ({
         id: o.id,

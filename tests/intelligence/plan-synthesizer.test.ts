@@ -75,17 +75,17 @@ vi.mock("../../src/core/database/index.js", () => {
   return { getDb: () => instance, schema: tables };
 });
 
-vi.mock("../../src/services/llm.js", () => ({
-  getLlmService: () => ({
-    // Mirrors the real executePolicyJson closely enough to matter: it runs the
+vi.mock("../../src/llm/index.js", () => ({
+  getLlmPort: () => ({
+    // Mirrors the real completeJson closely enough to matter: it runs the
     // CALLER's validator on the raw response, which is where rejection happens.
-    executePolicyJson: async (
-      operation: string,
-      args: { validate: (value: unknown) => unknown } & Record<string, unknown>,
+    completeJson: async (
+      request: Record<string, unknown>,
+      options: { validate: (value: unknown) => unknown } & Record<string, unknown>,
     ) => {
-      llm.calls.push({ operation, args });
+      llm.calls.push({ operation: String(request.profile), args: { ...request, ...options } });
       if (llm.throws) throw llm.throws;
-      return args.validate(llm.response);
+      return options.validate(llm.response);
     },
   }),
 }));
@@ -300,7 +300,11 @@ describe("synthesizeActionSelection", () => {
       "page_speed_optimization",
       "css_performance_fix",
     ]);
-    expect(llm.calls[0].operation).toBe("INTELLIGENCE_ACTION_SELECTION");
+    // ADR-0018: the call names a task profile, never a model, and keeps the
+    // governed operation's one bounded repair.
+    expect(llm.calls[0].operation).toBe("plan-synthesis");
+    expect(llm.calls[0].args.schemaRepairAttempts).toBe(1);
+    expect(llm.calls[0].args.module).toBe("intelligence");
   });
 
   it("returns null — never throws — when the model is unavailable or over budget", async () => {
