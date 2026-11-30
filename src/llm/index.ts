@@ -160,10 +160,14 @@ export async function getDailyLlmSpend(): Promise<number> {
 export function createLlmPort(
   deepseekChat: () => DeepSeekChat = () => createDeepSeekChat(),
 ): LlmPort {
+  // Both configuration paths come from the validated config gateway (#185).
+  const settings = getConfig();
   return new LlmPort({
-    config: loadLlmProfileConfig(),
-    deepseekPricing: deepseekPricingFromConfig(),
-    adapters: createAdapterResolver(getConfig(), deepseekChat),
+    config: loadLlmProfileConfig({ LLM_PROFILE_CONFIG_PATH: settings.LLM_PROFILE_CONFIG_PATH }),
+    deepseekPricing: deepseekPricingFromConfig({
+      DEEPSEEK_PROVIDER_CONFIG_PATH: settings.DEEPSEEK_PROVIDER_CONFIG_PATH,
+    }),
+    adapters: createAdapterResolver(settings, deepseekChat),
     hydrateMemory: (clientId, request) =>
       hydrateSeoContext(clientId, request.profile, `[${request.module}] ${request.purpose}`, [
         request.module,

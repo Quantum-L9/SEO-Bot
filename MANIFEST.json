@@ -3621,6 +3621,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/api/build-intelligence-judge-report.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/api/build-intelligence-no-router.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4440,6 +4449,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/llm/config-gateway.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/llm/deepseek-chat.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4908,5 +4926,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "15045d21304df9e2d595a020cc07948b898c49da9040d9532d1d0dde0094d78a"
+  "inventory_digest": "051118539c9ae7f0ed7a9c1f9747144f4abf6af21a8b772f9adeaa3c971b8485"
 }
