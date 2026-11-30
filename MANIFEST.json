@@ -3630,6 +3630,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/api/build-intelligence-judge-report.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/api/build-intelligence-no-router.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4935,5 +4944,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "c042d7a1e65c702f85270fc512a03f58c2cb70e0972e31e59f2e0e4acd0f5261"
+  "inventory_digest": "8416656ba46618ac18834fff07e8b6e34cffeeb4dfdda1dfd2b4190d579ceba8"
 }
