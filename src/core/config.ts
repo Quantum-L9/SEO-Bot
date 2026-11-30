@@ -89,6 +89,19 @@ const envSchema = z.object({
     .url()
     .refine((value) => isSecureEndpoint(value), "must be an https URL (it carries the API key)")
     .default("https://api.deepseek.com"),
+  // Optional JSON files that replace a shipped default. Each file's contents
+  // are validated fail-closed by its reader: the DeepSeek provider map at boot
+  // (src/build-intelligence/deepseek-provider-config.ts), the LLM port's task
+  // profiles on first use (src/llm/profile-config.ts).
+  DEEPSEEK_PROVIDER_CONFIG_PATH: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  LLM_PROFILE_CONFIG_PATH: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  // Semantic content judge (ADR-0019): `advisory` reports its findings without
+  // failing a route; `blocking` lets an evidenced finding fail one.
+  // Deterministic checks block in both modes.
+  SEO_BOT_JUDGE_ENFORCEMENT: z.preprocess(
+    blankToUndefined,
+    z.enum(["advisory", "blocking"]).default("advisory"),
+  ),
 
   // Governed cross-agent memory (l9-graphiti-memory HTTP MCP). Default required.
   // Blank L9_MEMORY_TOKEN aliases GRAPHITI_MCP_TOKEN via applyMemoryAliases().

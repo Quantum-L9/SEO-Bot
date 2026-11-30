@@ -122,3 +122,45 @@ describe("intelligence plane defaults", () => {
     expect((await loadWith({ INTELLIGENCE_MAX_ACTIONS_PER_RUN: "2.5" })).exited).toBe(true);
   });
 });
+
+// Settings other lanes read (SB-2b judge enforcement; SB-1 and SB-3b override
+// paths), registered here so they are validated at boot.
+describe("SEO_BOT_JUDGE_ENFORCEMENT", () => {
+  it("defaults to advisory, also when blank", async () => {
+    expect((await loadWith({})).config?.SEO_BOT_JUDGE_ENFORCEMENT).toBe("advisory");
+    expect(
+      (await loadWith({ SEO_BOT_JUDGE_ENFORCEMENT: "" })).config?.SEO_BOT_JUDGE_ENFORCEMENT,
+    ).toBe("advisory");
+  });
+
+  it("accepts blocking", async () => {
+    const { config } = await loadWith({ SEO_BOT_JUDGE_ENFORCEMENT: "blocking" });
+    expect(config?.SEO_BOT_JUDGE_ENFORCEMENT).toBe("blocking");
+  });
+
+  it("refuses any other value at boot, naming the variable", async () => {
+    const { config, errors } = await loadWith({ SEO_BOT_JUDGE_ENFORCEMENT: "strict" });
+    expect(config).toBeNull();
+    expect(errors.join("\n")).toContain("SEO_BOT_JUDGE_ENFORCEMENT");
+  });
+});
+
+describe("optional JSON-override paths", () => {
+  it("are absent by default and when blank", async () => {
+    const { config } = await loadWith({
+      DEEPSEEK_PROVIDER_CONFIG_PATH: "",
+      LLM_PROFILE_CONFIG_PATH: " ",
+    });
+    expect(config?.DEEPSEEK_PROVIDER_CONFIG_PATH).toBeUndefined();
+    expect(config?.LLM_PROFILE_CONFIG_PATH).toBeUndefined();
+  });
+
+  it("carry a configured path through unchanged", async () => {
+    const { config } = await loadWith({
+      DEEPSEEK_PROVIDER_CONFIG_PATH: "/etc/l9/seo-bot/deepseek-provider.json",
+      LLM_PROFILE_CONFIG_PATH: "/etc/l9/seo-bot/llm-profiles.json",
+    });
+    expect(config?.DEEPSEEK_PROVIDER_CONFIG_PATH).toBe("/etc/l9/seo-bot/deepseek-provider.json");
+    expect(config?.LLM_PROFILE_CONFIG_PATH).toBe("/etc/l9/seo-bot/llm-profiles.json");
+  });
+});
