@@ -22,6 +22,7 @@
 
 import {
   assertIntelligenceArtifactIntegrity,
+  type JudgeReportV1,
   type PageContentContractArtifact,
   type PageContentContractRoute,
   type PageContentContractV1,
@@ -60,11 +61,17 @@ import {
   findContentFindings,
 } from "./content-duplication.js";
 import {
+  type RouteValidation,
   type RouteValidationVerdict,
-  validateRoute,
   validateRouteDeterministic,
+  validateRouteWithJudge,
 } from "./content-validator.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
+import {
+  DEFAULT_JUDGE_ENFORCEMENT,
+  type JudgeEnforcement,
+  judgeEnforcement,
+} from "./judge-enforcement.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
 import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
@@ -74,6 +81,13 @@ import {
   schemaFailureDetails,
   structuredContentRouteSchema,
 } from "./schema-guards.js";
+import {
+  buildSemanticJudgeReport,
+  initialDisposition,
+  SEMANTIC_JUDGE_RUBRIC_VERSION,
+  type SemanticJudgeOutcome,
+  type VerifiedJudgeFinding,
+} from "./semantic-judge-report.js";
 import {
   type AcceptedRouteRecord,
   fileStructuredContentResumeStore,
@@ -167,6 +181,15 @@ export interface StructuredContentEvidence {
    * totals above count only calls made in this run.
    */
   resumed_route_ids?: string[];
+  /** Semantic-judge enforcement the run was produced under (ADR-0019). */
+  judge_enforcement?: JudgeEnforcement;
+  /**
+   * One shared `l9.judge-report/v1` report per judged (or deliberately not
+   * judged) draft, in production order: a repaired route has one for its first
+   * draft and one for its repair. Each report's subject names the route and the
+   * digest of the exact text judged.
+   */
+  judge_reports?: JudgeReportV1[];
   /**
    * Per-route ownership of generation spend. Each route carries its OWN
    * counters, incremented at the LLM boundary once per actual router call — a
@@ -220,6 +243,8 @@ export interface StructuredContentDeps {
   recorder?: LlmRunRecorder;
   resume?: StructuredContentResumeStore | false;
   now?: () => Date;
+  /** Overrides the process's `SEO_BOT_JUDGE_ENFORCEMENT` for this call. */
+  judgeEnforcement?: JudgeEnforcement;
 }
 
 export async function createStructuredContentPackage(
@@ -239,6 +264,8 @@ export async function createStructuredContentPackageWithEvidence(
 
   const llm = deps.llm ?? getDeepSeekBuildIntelligenceLlm();
   const contract = request.page_content_contract.payload;
+  const enforcement = deps.judgeEnforcement ?? judgeEnforcement();
+  const judgeReports: JudgeReportV1[] = [];
 
   // Package totals, accumulated from the PER-ROUTE counters below — the route
   // is the unit of ownership, and these are its sum rather than its source.
@@ -273,12 +300,26 @@ export async function createStructuredContentPackageWithEvidence(
       path: contractRoute.path,
       position,
       prior_digest: priorDigest(acceptedRecordDigests),
-      requirements_digest: routeRequirementsDigest(contractRoute, contract),
+      requirements_digest: routeRequirementsDigest(contractRoute, contract, enforcement),
     };
     const stored = resume ? resumedRoute(resume, lookup, contractRoute, accepted, now()) : null;
     let produced: ProducedRoute;
     if (stored) {
       produced = stored.produced;
+      judgeReports.push(
+        buildSemanticJudgeReport({
+          build_id: request.build_id,
+          route: produced.route,
+          contract_route: contractRoute,
+          contract_payload_digest: contractRef.payload_digest,
+          enforcement,
+          outcome: {
+            status: "not_run",
+            reason:
+              "route resumed from an earlier request for the same contract; it was judged by that request and this run made no call",
+          },
+        }),
+      );
       acceptedRecordDigests.push(stored.record.record_digest);
       resumedRouteIds.push(contractRoute.route_id);
     } else {
@@ -288,7 +329,10 @@ export async function createStructuredContentPackageWithEvidence(
         contractRoute,
         accepted,
         recorder: deps.recorder,
+        enforcement,
+        contractPayloadDigest: contractRef.payload_digest,
       });
+      judgeReports.push(...produced.judge_reports);
       acceptedRecordDigests.push(
         persistAcceptedRoute(
           resume,
@@ -394,6 +438,8 @@ export async function createStructuredContentPackageWithEvidence(
       schema_failure_count: schemaFailureCount,
       repaired_route_ids: repairedRouteIds,
       resumed_route_ids: resumedRouteIds,
+      judge_enforcement: enforcement,
+      judge_reports: judgeReports,
       route_results: routeResults,
     },
   };
@@ -401,16 +447,18 @@ export async function createStructuredContentPackageWithEvidence(
 
 /**
  * The rule surface a route is generated and judged against: its rendered
- * requirement checklist, the output contract and, when the contract carries
- * them, the rendered-site rules the prompt states for the route. A change to
- * any of them (a new gate vocabulary, a new presentation limit, a new rule the
- * prompt states) invalidates a stored route, so a route written without an
- * instruction is never resumed into a run that gives it. A route with no
- * rendered-site rules keeps the digest it always had.
+ * requirement checklist, the output contract, the judge's rubric and
+ * enforcement (ADR-0019) and, when the contract carries them, the
+ * rendered-site rules the prompt states for the route. A change to any of them
+ * (a new gate vocabulary, a new presentation limit, advisory to blocking, a new
+ * rule the prompt states) invalidates a stored route, so a route written
+ * without an instruction, or accepted under another judge policy, is never
+ * resumed into a run that differs.
  */
 export function routeRequirementsDigest(
   contractRoute: PageContentContractRoute,
   contract: PageContentContractV1,
+  enforcement: JudgeEnforcement = DEFAULT_JUDGE_ENFORCEMENT,
 ): string {
   const renderedRules = renderedSiteRulesPrompt(contract, contractRoute.route_id);
   return requirementsDigest([
@@ -421,6 +469,9 @@ export function routeRequirementsDigest(
       ),
     ),
     STRUCTURED_CONTENT_OUTPUT_CONTRACT,
+    // A route accepted under one judge policy is not reused under another:
+    // an advisory acceptance can carry findings blocking mode would refuse.
+    `judge:${SEMANTIC_JUDGE_RUBRIC_VERSION}:${enforcement}`,
     ...(renderedRules ? [JSON.stringify(renderedRules)] : []),
   ]);
 }
@@ -451,6 +502,8 @@ function resumedRoute(
   }
   const route = record.route as StructuredContentRoute;
   const verdict = record.verdict as RouteValidationVerdict;
+  // The stored verdict is the enforced one, judged when the route was
+  // accepted; nothing in it is re-asked here.
   if (
     validateRouteDeterministic(route, contractRoute).length > 0 ||
     findContentFindings(route, contractRoute, accepted).length > 0 ||
@@ -472,6 +525,7 @@ function resumedRoute(
       generation_calls: record.generation_calls,
       semantic_validation_calls: record.semantic_validation_calls,
       schema_failure_count: record.schema_failure_count,
+      judge_reports: [],
     },
   };
 }
@@ -533,6 +587,16 @@ interface ProducedRoute {
   generation_calls: number;
   semantic_validation_calls: number;
   schema_failure_count: number;
+  /** Judge reports for the drafts this call produced (none for a resumed route). */
+  judge_reports: JudgeReportV1[];
+}
+
+/** One judged draft, kept until its disposition is known. */
+interface JudgedDraft {
+  route: StructuredContentRoute;
+  outcome: SemanticJudgeOutcome;
+  findings: VerifiedJudgeFinding[];
+  fedToRepair: boolean;
 }
 
 /**
@@ -550,8 +614,10 @@ async function produceRoute(args: {
   /** Units of routes accepted earlier in this package (cross-route duplicates). */
   accepted: readonly ContentUnit[];
   recorder?: LlmRunRecorder;
+  enforcement: JudgeEnforcement;
+  contractPayloadDigest: string;
 }): Promise<ProducedRoute> {
-  const { llm, request, contractRoute, recorder, accepted } = args;
+  const { llm, request, contractRoute, recorder, accepted, enforcement } = args;
   // Deterministic duplicate / copy-hygiene gate (checker parity). Its findings
   // are repair evidence alongside the verdict, and never pass through the
   // verdict's heuristic filters.
@@ -562,17 +628,58 @@ async function produceRoute(args: {
   const generationCalls: LlmCallCounter = { value: 0 };
   const validationCalls: LlmCallCounter = { value: 0 };
   const validationLlm = countingValidationLlm(llm, validationCalls, recorder);
-  const validationArgs = {
-    clientId: request.client_id,
-    buildId: request.build_id,
-    llm: validationLlm,
-  };
+  // Every draft that reached validation, with what the judge said about it.
+  const drafts: JudgedDraft[] = [];
+  const reports = (): JudgeReportV1[] =>
+    drafts.map((draft) =>
+      buildSemanticJudgeReport(
+        {
+          build_id: request.build_id,
+          route: draft.route,
+          contract_route: contractRoute,
+          contract_payload_digest: args.contractPayloadDigest,
+          enforcement,
+          outcome: draft.outcome,
+          verified: draft.findings,
+        },
+        {
+          ...initialDisposition(),
+          fed_to_repair: draft.fedToRepair,
+          changed_anything: draft.fedToRepair,
+          ...(draft.fedToRepair
+            ? { change_note: "blocking findings were sent to the route's one authored repair" }
+            : {}),
+        },
+      ),
+    );
   // Every route's final text — model-authored or remediated — passes the
   // identifier guard before it is judged: a model can copy a raw fact slug
   // (`ai_revops_crm_transformation`) into prose as easily as a template could.
-  const validateFinalText = (route: StructuredContentRoute): Promise<RouteValidationVerdict> => {
+  // Validation of each exact text already validated for this route. The
+  // verdict on a text is a function of that text and the contract, so a draft
+  // identical to an earlier one (a repair that returned the same copy) reuses
+  // it: the judge is never asked twice about the same text (ADR-0019).
+  const validatedTexts = new Map<string, RouteValidation>();
+  const validateFinalText = async (route: StructuredContentRoute): Promise<RouteValidation> => {
     scrubIdentifierFactValues(route, contractRoute.business_facts);
-    return validateRoute(route, contractRoute, validationArgs);
+    const key = JSON.stringify(route);
+    const known = validatedTexts.get(key);
+    if (known) return known;
+    const validation = await validateRouteWithJudge(route, contractRoute, {
+      clientId: request.client_id,
+      buildId: request.build_id,
+      llm: validationLlm,
+      enforcement,
+    });
+    // The judged text is snapshotted: remediation edits a route in place.
+    drafts.push({
+      route: structuredClone(route),
+      outcome: validation.judge,
+      findings: validation.judge_findings,
+      fedToRepair: false,
+    });
+    validatedTexts.set(key, validation);
+    return validation;
   };
   let schemaFailureCount = 0;
 
@@ -603,7 +710,7 @@ async function produceRoute(args: {
     );
   }
 
-  // 2. Validate (deterministic then semantic). A route that never parsed
+  // 2. Validate (deterministic, then the judge). A route that never parsed
   //    cannot be validated — its repair below is fed the schema failures.
   let verdict: RouteValidationVerdict =
     generated === null
@@ -614,7 +721,7 @@ async function produceRoute(args: {
           unsupported_claims: [],
           failed_requirements: [],
         }
-      : await validateFinalText(generated);
+      : (await validateFinalText(generated)).verdict;
 
   const firstFindings = generated === null ? [] : contentFindings(generated);
   if (
@@ -629,18 +736,24 @@ async function produceRoute(args: {
       generation_calls: generationCalls.value,
       semantic_validation_calls: validationCalls.value,
       schema_failure_count: schemaFailureCount,
+      judge_reports: reports(),
     };
   }
 
-  // 3. ONE bounded repair covers a schema failure OR a semantic failure —
+  // 3. ONE bounded repair covers a schema failure OR a content failure —
   //    never both, so a route consumes at most two generation calls. The
   //    repair prompt carries the exact failure evidence and the output
-  //    contract again.
+  //    contract again. Judge findings reach it only in blocking mode, and only
+  //    the supported ones (ADR-0019).
+  const judgeFailures = verdict.judge_failed_requirements ?? [];
+  const lastDraft = drafts.at(-1);
+  if (lastDraft && judgeFailures.length > 0) lastDraft.fedToRepair = true;
   logger.warn(
     {
       routeId: contractRoute.route_id,
       schemaFailures,
       failed: verdict.failed_requirements,
+      judgeFailed: judgeFailures,
       unsupported: verdict.unsupported_claims,
       contentFindings: firstFindings,
     },
@@ -654,7 +767,7 @@ async function produceRoute(args: {
       contractRoute,
       {
         schema_failures: schemaFailures,
-        failed_requirements: [...verdict.failed_requirements, ...firstFindings],
+        failed_requirements: [...verdict.failed_requirements, ...judgeFailures, ...firstFindings],
         unsupported_claims: verdict.unsupported_claims,
       },
       generationCalls,
@@ -675,25 +788,31 @@ async function produceRoute(args: {
     throw new ContentRequirementUnsatisfiedError(
       `Route "${contractRoute.route_id}" repair produced invalid content: ` +
         repairFailures.map((failure) => `${failure.path}: ${failure.message}`).join("; "),
-      verdict.failed_requirements,
+      enforcedFailures(verdict),
       verdict.unsupported_claims,
     );
   }
-  verdict = await validateFinalText(repaired);
+  verdict = (await validateFinalText(repaired)).verdict;
 
   // 4. Second failure is terminal for the LLM repair path — but the
   //    deterministic remediation gets one last authority pass: scrub
-  //    ungrounded credential phrases and append fact-derived literal
-  //    coverage, then re-validate once. No LLM, no second repair.
+  //    ungrounded credential phrases, then re-validate once. No LLM authoring,
+  //    no second repair. A remediation that changed nothing is not
+  //    re-validated: the verdict on that exact text is already known, and the
+  //    judge is never re-asked about unchanged text (ADR-0019).
   let acceptedRoute = repaired;
   if (!routePassed(repaired, contractRoute, verdict)) {
+    const before = JSON.stringify(repaired);
     const remediated = applyDeterministicRemediation(repaired, verdict, contractRoute);
-    verdict = await validateFinalText(remediated);
+    if (JSON.stringify(remediated) !== before) {
+      verdict = (await validateFinalText(remediated)).verdict;
+    }
     if (!routePassed(remediated, contractRoute, verdict)) {
       logger.warn(
         {
           routeId: contractRoute.route_id,
           failed: verdict.failed_requirements,
+          judgeFailed: verdict.judge_failed_requirements ?? [],
           unsupported: verdict.unsupported_claims,
           routeText: collectRouteText(remediated).slice(0, 4000),
         },
@@ -701,7 +820,7 @@ async function produceRoute(args: {
       );
       throw new ContentRequirementUnsatisfiedError(
         `Route "${contractRoute.route_id}" still fails validation after one bounded repair`,
-        verdict.failed_requirements,
+        enforcedFailures(verdict),
         verdict.unsupported_claims,
       );
     }
@@ -718,7 +837,13 @@ async function produceRoute(args: {
     generation_calls: generationCalls.value,
     semantic_validation_calls: validationCalls.value,
     schema_failure_count: schemaFailureCount,
+    judge_reports: reports(),
   };
+}
+
+/** Every finding that blocks a verdict: deterministic ones, then the judge's. */
+function enforcedFailures(verdict: RouteValidationVerdict): string[] {
+  return [...verdict.failed_requirements, ...(verdict.judge_failed_requirements ?? [])];
 }
 
 /**
@@ -2091,6 +2216,9 @@ function routePassed(
   verdict: RouteValidationVerdict,
   enforceAcceptanceTests = false,
 ): boolean {
+  // Judge findings that block (blocking mode only) are not subject to the
+  // grounding filters below: they are already evidence-checked (ADR-0019).
+  if ((verdict.judge_failed_requirements ?? []).length > 0) return false;
   const grounded = groundedVerdict(route, contractRoute, verdict, { enforceAcceptanceTests });
   return grounded.contract_passed && grounded.seo_blueprint_passed;
 }
