@@ -23,8 +23,8 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 
-vi.mock("../../src/services/llm.js", () => ({
-  getLlmService: () => ({ initClient: initClientMock }),
+vi.mock("../../src/llm/index.js", () => ({
+  getLlmPort: () => ({ initClient: initClientMock }),
 }));
 
 import { registerClientRoutes } from "../../src/api/clients/register.js";

@@ -28,9 +28,20 @@ import { desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
-import { getLlmService } from "../../services/llm.js";
+import { extractJson, generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
+
+/**
+ * What one citation-check run did. `not_configured` is the typed result when
+ * the answer engine's key is absent (ADR-0018, campaign 8 Q4): no query is
+ * sent, no "not cited" row is stored, and no zero-citation alert is raised,
+ * because nothing was measured.
+ */
+export type CitationCheckOutcome =
+  | { status: "checked"; totalChecked: number; citedCount: number }
+  | { status: "not_configured"; engine: "perplexity"; key: "PERPLEXITY_API_KEY" }
+  | { status: "skipped"; reason: "no_client" };
 
 const logger = createModuleLogger("aeo-geo");
 
@@ -92,11 +103,22 @@ async function checkAiCitation(
 // ─── Handler: Check Citations ────────────────────────────────────────────────
 
 async function checkCitations(job: Job): Promise<void> {
+  await runCitationCheck(job);
+}
+
+export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> {
   const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return;
+  if (!clientId) return { status: "skipped", reason: "no_client" };
+
+  if (!getAnswerEnginePort("perplexity").isConfigured()) {
+    logger.info(
+      { clientDomain, engine: "perplexity" },
+      "Answer-engine observation not configured (PERPLEXITY_API_KEY absent); citation check not run",
+    );
+    return { status: "not_configured", engine: "perplexity", key: "PERPLEXITY_API_KEY" };
+  }
 
   const db = getDb();
-  const llm = getLlmService();
   const notifications = getNotificationService();
 
   // Get target queries from client config
@@ -109,7 +131,8 @@ async function checkCitations(job: Job): Promise<void> {
       .slice(0, 5)
       .map((k: { keyword?: string }) => k.keyword)
       .join(", ");
-    const generated = await llm.extractJson<{ queries: string[] }>(
+    const generated = await extractJson<{ queries: string[] }>(
+      "aeo-content",
       `Convert these SEO keywords into natural conversational questions that someone would ask an AI assistant.
 Keywords: ${keywordsStr}
 Industry: ${clientConfig.industry || "local service"}
@@ -117,9 +140,7 @@ City: ${clientConfig.city || ""}
 
 Return JSON: { "queries": ["question 1", "question 2", ...] }
 Generate 3-5 questions.`,
-      clientId,
-      "aeo-geo",
-      "generate-aeo-queries",
+      { clientId, module: "aeo-geo", purpose: "generate-aeo-queries" },
     );
     queries = generated.queries || [];
   }
@@ -168,6 +189,7 @@ Generate 3-5 questions.`,
       data: { totalChecked, citedCount, queries: queries.slice(0, 5) },
     });
   }
+  return { status: "checked", totalChecked, citedCount };
 }
 
 // ─── Handler: Optimize FAQs ─────────────────────────────────────────────────
@@ -177,7 +199,6 @@ async function optimizeFaqs(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const llm = getLlmService();
   const notifications = getNotificationService();
 
   // Get current citation data to identify gaps
@@ -198,7 +219,8 @@ async function optimizeFaqs(job: Job): Promise<void> {
   );
 
   // Generate optimized FAQ content (STRATEGIC LLM - monthly only)
-  const faqContent = await llm.generateContent(
+  const faqContent = await generateText(
+    "aeo-content",
     `You are an expert in Answer Engine Optimization (AEO). Generate FAQ content optimized for AI citation.
 
 RULES:
@@ -230,9 +252,7 @@ ${citedQueries
   .join("\n")}
 
 Generate 5-8 optimized FAQ entries targeting the uncited queries:`,
-    clientId,
-    "aeo-geo",
-    "faq-optimization",
+    { clientId, module: "aeo-geo", purpose: "faq-optimization" },
   );
 
   // Parse and store

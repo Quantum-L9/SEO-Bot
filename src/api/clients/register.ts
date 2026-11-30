@@ -16,7 +16,7 @@ import type { FastifyInstance } from "fastify";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { getScheduler } from "../../core/scheduler.js";
-import { getLlmService } from "../../services/llm.js";
+import { getLlmPort } from "../../llm/index.js";
 import {
   type MaintenanceReadinessDeps,
   MaintenanceReadinessError,
@@ -214,8 +214,9 @@ export async function registerClientRoutes(
       .returning();
 
     // Persist per-client LLM budgets at registration (fail-open on budget init).
+    // Only providers that keep per-client state and are configured take part.
     try {
-      await getLlmService().initClient(client.id);
+      await getLlmPort().initClient(client.id);
     } catch (error) {
       logger.warn(
         { clientId: client.id, error: error instanceof Error ? error.message : String(error) },
