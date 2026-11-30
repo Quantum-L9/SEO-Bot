@@ -4458,6 +4458,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/llm/config-gateway.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/llm/deepseek-chat.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4944,5 +4953,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "8416656ba46618ac18834fff07e8b6e34cffeeb4dfdda1dfd2b4190d579ceba8"
+  "inventory_digest": "a5976e8bf69ec652becb76c95815a5fddf5142ce143d5055770fc6de4a451ba3"
 }
