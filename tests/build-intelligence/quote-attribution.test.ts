@@ -40,8 +40,8 @@ import {
 } from "../../src/build-intelligence/claim-grounding.js";
 import {
   createStructuredContentPackageWithEvidence,
-  type RepairEvidenceItem,
   renderRequirementChecklist,
+  repairEvidence,
 } from "../../src/build-intelligence/structured-content.js";
 import { routePromptModel } from "./fixtures/route-prompt-model.js";
 
@@ -173,11 +173,6 @@ function quoteFailures(route: StructuredContentRoute, facts: readonly BusinessFa
   );
 }
 
-interface RepairPrompt {
-  repair_instructions?: { repair_evidence: RepairEvidenceItem[] };
-  requirement_checklist: { route_instructions: string[] };
-}
-
 describe("quote attribution — the checklist rule", () => {
   const rules = routeRequirementChecklist(contractRoute(PRESS_FACTS)).quote_attribution;
 
@@ -230,21 +225,29 @@ describe("quote attribution — the checklist rule", () => {
 });
 
 describe("quote attribution — the bounded repair (real producer, fake model)", () => {
-  it("repairs the canary quote into a paragraph and never invents an attribution", async () => {
-    const { llm, calls } = routePromptModel((call) => {
-      if (!call.repair) return revopsRoute(canaryQuote);
-      // A compliant model follows the repair instruction: same words, paragraph block.
-      return revopsRoute({ kind: "paragraph", text: canaryQuote.text });
-    });
+  it("converts the canary quote into a paragraph deterministically, without regenerating the route, and never invents an attribution (ADR-0019)", async () => {
+    // Before ADR-0019 this spent the route's one authored repair. Converting a
+    // quote's kind needs no authoring, so it is now done before any repair.
+    const { llm, calls } = routePromptModel(() => revopsRoute(canaryQuote));
 
     const result = await createStructuredContentPackageWithEvidence(
       { client_id: "qap", build_id: "qap-canary10", page_content_contract: contract(BASE_FACTS) },
       { llm },
     );
 
-    expect(calls.map((call) => call.repair)).toEqual([false, true]);
-    const repairPrompt = calls[1]?.prompt as unknown as RepairPrompt;
-    const evidence = repairPrompt.repair_instructions?.repair_evidence ?? [];
+    expect(calls.map((call) => call.repair)).toEqual([false]);
+    expect(result.evidence.repair_attempts).toBe(0);
+    const sealed = result.artifact.payload.routes[0];
+    const blocks = sealed?.sections.flatMap((section) => section.blocks) ?? [];
+    expect(blocks.some((block) => block.kind === "quote")).toBe(false);
+    expect(blocks).toContainEqual({ kind: "paragraph", text: canaryQuote.text });
+    expect(JSON.stringify(sealed)).not.toContain(CANARY_ATTRIBUTION);
+  });
+
+  it("the repair instruction for an unsupported quote still says paragraph and never invents (when a repair runs for other reasons)", () => {
+    const route = contractRoute(BASE_FACTS);
+    const [failure] = quoteFailures(revopsRoute(canaryQuote), BASE_FACTS);
+    const evidence = repairEvidence([failure as string], routeRequirementChecklist(route));
     expect(evidence).toEqual([
       expect.objectContaining({
         kind: "unsupported_quote_attribution",
@@ -255,11 +258,5 @@ describe("quote attribution — the bounded repair (real producer, fake model)",
     const instruction = evidence[0]?.instruction ?? "";
     expect(instruction).toContain("paragraph");
     expect(instruction).toContain("Never invent");
-
-    const sealed = result.artifact.payload.routes[0];
-    const blocks = sealed?.sections.flatMap((section) => section.blocks) ?? [];
-    expect(blocks.some((block) => block.kind === "quote")).toBe(false);
-    expect(blocks).toContainEqual({ kind: "paragraph", text: canaryQuote.text });
-    expect(JSON.stringify(sealed)).not.toContain(CANARY_ATTRIBUTION);
   });
 });

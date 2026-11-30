@@ -280,13 +280,20 @@ function deepSeekWith(generations: Array<() => Response>) {
   return { llm, requests };
 }
 
-/** A first draft that repeats one step inside the route, so the one repair runs. */
+/**
+ * A first draft that nearly repeats one step inside the route (reworded, not
+ * identical), so the one authored repair runs. An exact repeat would be
+ * dropped deterministically without a repair (ADR-0019).
+ */
 const draftWithDuplicate = () =>
   deepSeekBody(
     JSON.stringify(
       route(
         "crm-transformation",
-        [CRM_STEPS[0] as string, CRM_STEPS[0] as string],
+        [
+          CRM_STEPS[0] as string,
+          (CRM_STEPS[0] as string).replace("a single record", "any single record"),
+        ],
         CRM_FAQ_ANSWER,
         CRM_INTRO,
       ),
