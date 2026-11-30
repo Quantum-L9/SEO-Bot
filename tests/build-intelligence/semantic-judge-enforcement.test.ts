@@ -131,6 +131,17 @@ const BARE_FALSE: ContentValidationVerdict = {
 
 const GENERATION_SYSTEM = "You are the sole owner of final website prose";
 
+function reviseFirstParagraph(route: StructuredContentRoute): void {
+  for (const section of route.sections) {
+    for (const block of section.blocks) {
+      if (block.kind === "paragraph") {
+        block.text += " Call to arrange a visit.";
+        return;
+      }
+    }
+  }
+}
+
 /**
  * A fake model: generation returns the recorded reply for the requested route;
  * the judge returns `judge(callIndex)` (an object, or a raw string to send).
@@ -147,7 +158,11 @@ function fakeModel(judge: (call: number) => unknown, ledgerDir: string) {
         }
       ).contract_route.route_id;
       const index = THIN_FACTS_CONTRACT.findIndex((route) => route.route_id === routeId);
-      return structuredClone(THIN_FACTS_REPLIES[index]);
+      const reply = structuredClone(THIN_FACTS_REPLIES[index]) as StructuredContentRoute;
+      // A repair rewrites the copy: the judge is never re-asked about
+      // identical text, so an unchanged repair would carry the first verdict.
+      if (user.includes("repair_instructions")) reviseFirstParagraph(reply);
+      return reply;
     }
     prompts.judge.push(user);
     judgeCalls += 1;
