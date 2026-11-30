@@ -364,13 +364,64 @@ export type _StructuredRouteParity =
 
 /* ── Semantic content-validation verdict (model-produced) ───────────────────── */
 
+/**
+ * One critique entry from the semantic judge (ADR-0019). A finding is located
+ * by a contract section id plus a span quoted from the judged route, or by a
+ * contract requirement id; `observed` is the evidence. The judge's location is
+ * a claim: the report verifies it against the judged text and the contract,
+ * and a finding it cannot verify is kept as an unsupported opinion.
+ */
+export const judgeFindingSchema = z
+  .object({
+    criterion: z.string().trim().min(1),
+    section_id: z.string().nullable().optional(),
+    quoted_span: z.string().nullable().optional(),
+    requirement_id: z.string().nullable().optional(),
+    observed: z.string().default(""),
+    reason: z.string().trim().min(1),
+    severity: z.enum(["critical", "major", "minor", "info"]),
+    confidence: z.number().min(0).max(1),
+    suggested_direction: z.enum(["content", "template", "spec", "gate"]),
+  })
+  .strict();
+
+export type JudgeFindingReply = z.output<typeof judgeFindingSchema>;
+
+export const judgePassSchema = z
+  .object({
+    criterion: z.string().trim().min(1),
+    detail: z.string().trim().min(1),
+    section_id: z.string().nullable().optional(),
+  })
+  .strict();
+
+export const judgeNotAssessedSchema = z
+  .object({
+    what: z.string().trim().min(1),
+    reason: z.string().trim().min(1),
+  })
+  .strict();
+
+/**
+ * The semantic judge's reply. The two booleans and the two string lists are
+ * the original verdict; `findings`, `passes` and `not_assessed` are the
+ * critique. Every addition defaults to empty so a reply without them still
+ * parses: a false verdict with no finding is then recorded as inconclusive,
+ * never as a failure.
+ */
 export const contentValidationVerdictSchema = z
   .object({
     seo_blueprint_passed: z.boolean(),
     contract_passed: z.boolean(),
-    unsupported_claims: strArray,
-    failed_requirements: strArray,
+    unsupported_claims: strArray.default([]),
+    failed_requirements: strArray.default([]),
+    findings: z.array(judgeFindingSchema).default([]),
+    passes: z.array(judgePassSchema).default([]),
+    not_assessed: z.array(judgeNotAssessedSchema).default([]),
   })
   .strict();
 
-export type ContentValidationVerdict = z.infer<typeof contentValidationVerdictSchema>;
+/** What a judge (or a test fake) may send: the critique fields are optional. */
+export type ContentValidationVerdict = z.input<typeof contentValidationVerdictSchema>;
+/** What the parser hands on: every field present. */
+export type ParsedContentValidationVerdict = z.output<typeof contentValidationVerdictSchema>;

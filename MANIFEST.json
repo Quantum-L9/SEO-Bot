@@ -2874,6 +2874,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/semantic-judge-report.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/seo-blueprint-output-contract.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3999,6 +4008,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/semantic-judge-enforcement.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/seo-blueprint-available-slots.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4908,5 +4926,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "0bb142f79f533a39978b5dd839d20fe5abb3f1e0da56b1f6c26c3a9fee5aa2bc"
+  "inventory_digest": "b37dcdf58417b0a2caf635a46eecec3f2d10fc65e08c8d852247c6ac5472b5f4"
 }

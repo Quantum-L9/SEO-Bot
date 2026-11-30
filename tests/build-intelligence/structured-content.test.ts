@@ -128,6 +128,22 @@ const ROUTE_PROSE: Readonly<Record<string, string>> = {
     "and durability guides every panel and fastener choice our crew makes on site.",
 };
 
+/**
+ * A repair rewrites the copy: the fakes return this revision when the prompt
+ * carries repair instructions. A judge is never re-asked about identical text
+ * (ADR-0019), so a fake repair that returned the first draft unchanged would
+ * be judged by the first verdict again.
+ */
+function revised(route: StructuredContentRoute): StructuredContentRoute {
+  const block = route.sections[0]?.blocks[0];
+  if (block?.kind === "paragraph") {
+    block.text += " The panels are fastened for durability through Austin storms.";
+  }
+  return route;
+}
+const isRepair = (args: { userPrompt?: string }): boolean =>
+  args.userPrompt?.includes("repair_instructions") ?? false;
+
 /** The route a generation call is for, read from its purpose (`structured-content:<route_id>`). */
 function routeOf(args: { purpose?: string }): string {
   return args.purpose?.split(":")[1] ?? "home";
@@ -165,12 +181,32 @@ const pass: ContentValidationVerdict = {
   unsupported_claims: [],
   failed_requirements: [],
 };
+/**
+ * An evidenced judge objection (ADR-0019): located by a span quoted from the
+ * hero prose of every generated route, with what was observed. It blocks only
+ * under blocking enforcement; the two bare strings beside it are recorded as
+ * unsupported opinions and block nothing.
+ */
 const fail: ContentValidationVerdict = {
   seo_blueprint_passed: false,
   contract_passed: false,
   unsupported_claims: ["unbacked pricing claim"],
   failed_requirements: ["home: unsupported claim"],
+  findings: [
+    {
+      criterion: "search_intent",
+      section_id: "hero",
+      quoted_span: "metal roof",
+      observed: "the hero frames the metal roof around an unbacked pricing claim",
+      reason: "the primary query asks for durability, not price",
+      severity: "major",
+      confidence: 0.9,
+      suggested_direction: "content",
+    },
+  ],
 };
+/** The judge objections above block only when the judge is a gate. */
+const BLOCKING = { judgeEnforcement: "blocking" } as const;
 
 function fakeLlm(verdicts: ContentValidationVerdict[]): {
   llm: LlmService;
@@ -184,6 +220,7 @@ function fakeLlm(verdicts: ContentValidationVerdict[]): {
         validate: (v: unknown) => unknown;
         callCounter?: { value: number };
         purpose?: string;
+        userPrompt?: string;
       },
     ) {
       // Mirror the real service: one counter increment per ACTUAL LLM call.
@@ -193,7 +230,8 @@ function fakeLlm(verdicts: ContentValidationVerdict[]): {
       if (args.callCounter) args.callCounter.value += 1;
       if (operation === "STRUCTURED_CONTENT_GENERATION") {
         counts.gen += 1;
-        return args.validate(genRoute(routeOf(args)));
+        const route = genRoute(routeOf(args));
+        return args.validate(isRepair(args) ? revised(route) : route);
       }
       if (operation === "CONTENT_VALIDATION") {
         const v = verdicts[Math.min(counts.val, verdicts.length - 1)];
@@ -301,7 +339,7 @@ describe("StructuredContentPackage — lineage, identity, bounded repair", () =>
     const { llm, counts } = fakeLlm([fail, pass]);
     const pkg = await createStructuredContentPackage(
       { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-      { llm },
+      { llm, ...BLOCKING },
     );
     expect(counts.gen).toBe(2); // initial + one repair
     expect(counts.val).toBe(2); // validate after each generation
@@ -314,7 +352,7 @@ describe("StructuredContentPackage — lineage, identity, bounded repair", () =>
     await expect(
       createStructuredContentPackage(
         { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-        { llm },
+        { llm, ...BLOCKING },
       ),
     ).rejects.toBeInstanceOf(ContentRequirementUnsatisfiedError);
     expect(counts.gen).toBe(2); // no unbounded retry beyond the single repair
@@ -334,7 +372,7 @@ describe("StructuredContentPackage — lineage, identity, bounded repair", () =>
     const repaired = fakeLlm([fail, pass]);
     const withRepair = await createStructuredContentPackageWithEvidence(
       { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-      { llm: repaired.llm },
+      { llm: repaired.llm, ...BLOCKING },
     );
     expect(withRepair.evidence.repair_attempts).toBe(1);
     expect(withRepair.evidence.repaired_route_ids).toEqual(["home"]);
@@ -361,7 +399,7 @@ describe("StructuredContentPackage — lineage, identity, bounded repair", () =>
         if (args.callCounter) args.callCounter.value += 1;
         if (operation === "STRUCTURED_CONTENT_GENERATION") {
           prompts.push(args.userPrompt);
-          return args.validate(genRoute());
+          return args.validate(isRepair(args) ? revised(genRoute()) : genRoute());
         }
         return args.validate(prompts.length === 1 ? fail : pass);
       },
@@ -369,12 +407,14 @@ describe("StructuredContentPackage — lineage, identity, bounded repair", () =>
 
     await createStructuredContentPackage(
       { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-      { llm },
+      { llm, ...BLOCKING },
     );
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).not.toContain("repair_instructions");
     expect(prompts[1]).toContain("repair_instructions");
     expect(prompts[1]).toContain("unbacked pricing claim");
+    // Only the evidenced finding reaches the repair; the bare strings do not.
+    expect(prompts[1]).not.toContain("home: unsupported claim");
     // The repair prompt always carries the schema-failure slot (empty here) so
     // the evidence shape is stable across schema- and semantic-failure repairs.
     expect(prompts[1]).toContain("schema_failures");
@@ -713,7 +753,10 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(userPrompts[1]).toContain("Fix ONLY the items below");
   });
 
-  it("acceptance-test-shaped semantic flags drive the repair but never veto the seal (golden run #47)", async () => {
+  it("an acceptance-test-shaped judge flag with no location neither repairs nor vetoes, in either mode (golden run #47; ADR-0019)", async () => {
+    // Before ADR-0019 this unlocated flag spent the route's one repair and
+    // was then filtered at the seal. A bare flag is now an unsupported
+    // opinion: kept in the judge report, never fed to a repair.
     const acceptanceFail: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
@@ -722,22 +765,27 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
         "mentions warranty - the warranty is mentioned but not prominently displayed",
       ],
     };
-    // The strict judge returns the same subjective flag on every call: the
-    // one bounded repair runs, and the deterministically grounded route
-    // still seals with a clean validation block.
-    const { llm, counts } = fakeLlm([acceptanceFail, acceptanceFail]);
-    const { artifact, evidence } = await createStructuredContentPackageWithEvidence(
-      { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-      { llm },
-    );
-    expect(artifact.payload.validation.failed_requirements).toEqual([]);
-    expect(artifact.payload.validation.unsupported_claims).toEqual([]);
-    // The repair budget is honored: attempt 1 enforces the acceptance test
-    // (one repair + regeneration), attempt 2 applies the grounded pass and
-    // seals without a second repair.
-    expect(evidence.repair_attempts).toBe(1);
-    expect(counts.gen).toBe(2);
-    expect(counts.val).toBe(2);
+    for (const judgeEnforcement of ["advisory", "blocking"] as const) {
+      const { llm, counts } = fakeLlm([acceptanceFail, acceptanceFail]);
+      const { artifact, evidence } = await createStructuredContentPackageWithEvidence(
+        { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
+        { llm, judgeEnforcement },
+      );
+      expect(artifact.payload.validation.failed_requirements).toEqual([]);
+      expect(artifact.payload.validation.unsupported_claims).toEqual([]);
+      expect(evidence.repair_attempts).toBe(0);
+      expect(counts.gen).toBe(1);
+      expect(counts.val).toBe(1);
+      const report = evidence.judge_reports?.[0];
+      expect(report?.verdict.overall).toBe("inconclusive");
+      expect(report?.findings).toEqual([
+        expect.objectContaining({
+          observed: "mentions warranty - the warranty is mentioned but not prominently displayed",
+          location: null,
+          unsupported_opinion: true,
+        }),
+      ]);
+    }
   });
 
   it("a required topic still missed after the one bounded repair fails typed — no filler is appended (QAP canary 2026-11-21; supersedes golden run #48)", async () => {
@@ -772,25 +820,24 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     expect(counts.gen).toBe(2);
   });
 
-  it("proof-requirement echoes drive the repair but do not veto the seal when the section covers the proof (golden run #50)", async () => {
+  it("a bare proof-requirement echo neither repairs nor vetoes the seal (golden run #50; ADR-0019)", async () => {
     const proofEcho: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
       unsupported_claims: [],
       failed_requirements: ["warranty"],
     };
-    // The contract's hero section carries proof_requirements ["warranty"];
-    // an exact echo of the proof name is a subjective satisfaction flag.
     const { llm } = fakeLlm([proofEcho, proofEcho]);
     const { artifact, evidence } = await createStructuredContentPackageWithEvidence(
       { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-      { llm },
+      { llm, ...BLOCKING },
     );
     expect(artifact.payload.validation.failed_requirements).toEqual([]);
-    expect(evidence.repair_attempts).toBe(1);
+    expect(evidence.repair_attempts).toBe(0);
+    expect(evidence.judge_reports?.[0]?.findings[0]?.unsupported_opinion).toBe(true);
   });
 
-  it("aggregated coverage/proof echoes cannot veto the seal (golden run #52)", async () => {
+  it("aggregated coverage/proof echoes cannot veto the seal or spend the repair (golden run #52; ADR-0019)", async () => {
     const aggregated: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
@@ -804,34 +851,57 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     const { llm } = fakeLlm([aggregated, aggregated]);
     const { artifact, evidence } = await createStructuredContentPackageWithEvidence(
       { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-      { llm },
+      { llm, ...BLOCKING },
     );
     expect(artifact.payload.validation.failed_requirements).toEqual([]);
-    // The proof echo enforces on attempt 1, so one repair still runs.
-    expect(evidence.repair_attempts).toBe(1);
+    expect(evidence.repair_attempts).toBe(0);
+    expect(evidence.judge_reports?.[0]?.findings).toHaveLength(3);
   });
 
-  it("requirement-id echoes drive the repair and still veto the seal (golden run #53)", async () => {
-    // Bare ids are not assertable against prose. Dropping them must not flip
-    // contract_passed via allFailuresFiltered.
-    const reqEcho: ContentValidationVerdict = {
+  it("a requirement-id finding with evidence drives the repair and still vetoes in blocking mode; a bare id does not (golden run #53; ADR-0019)", async () => {
+    // A contract requirement id is a location. Named as a finding, with what
+    // was observed, it is evidence; listed bare it is an unsupported opinion.
+    const reqFinding: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
-      unsupported_claims: [],
-      failed_requirements: ["r1"],
+      findings: [
+        {
+          criterion: "proof_requirement",
+          requirement_id: "r1",
+          observed: "the hero never states what the warranty covers",
+          reason: "requirement r1 asks for the warranty to be explained",
+          severity: "major",
+          confidence: 0.8,
+          suggested_direction: "content",
+        },
+      ],
     };
-    const { llm, counts } = fakeLlm([reqEcho, reqEcho]);
+    const { llm, counts } = fakeLlm([reqFinding, reqFinding]);
     await expect(
       createStructuredContentPackageWithEvidence(
         { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-        { llm },
+        { llm, ...BLOCKING },
       ),
     ).rejects.toBeInstanceOf(ContentRequirementUnsatisfiedError);
     expect(counts.gen).toBe(2);
-    expect(counts.val).toBeGreaterThanOrEqual(2);
+    expect(counts.val).toBe(2);
+
+    const bare = fakeLlm([
+      {
+        seo_blueprint_passed: true,
+        contract_passed: false,
+        unsupported_claims: [],
+        failed_requirements: ["r1"],
+      },
+    ]);
+    const { evidence } = await createStructuredContentPackageWithEvidence(
+      { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
+      { llm: bare.llm, ...BLOCKING },
+    );
+    expect(evidence.repair_attempts).toBe(0);
   });
 
-  it("proof-requirement echoes still veto the seal when the section lacks the proof tokens", async () => {
+  it("an evidenced missing-proof finding still vetoes the seal in blocking mode when the section lacks the proof (ADR-0019)", async () => {
     const payload = structuredClone(makeContract().payload);
     payload.routes[0]!.sections[0]!.proof_requirements = ["bondedlicensure"];
     const contract = sealIntelligenceArtifact({
@@ -841,17 +911,27 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
       producer: { repo: "Website-Bot", version: "1.0.0" },
       payload,
     });
-    const proofEcho: ContentValidationVerdict = {
+    const proofFinding: ContentValidationVerdict = {
       seo_blueprint_passed: true,
       contract_passed: false,
-      unsupported_claims: [],
-      failed_requirements: ["Missing proof requirements: bondedlicensure"],
+      findings: [
+        {
+          criterion: "proof_requirement",
+          section_id: "hero",
+          quoted_span: "25 year manufacturer warranty",
+          observed: "the hero offers the warranty as proof; bondedlicensure is not addressed",
+          reason: "the section's proof requirement bondedlicensure is not met",
+          severity: "major",
+          confidence: 0.85,
+          suggested_direction: "content",
+        },
+      ],
     };
-    const { llm, counts } = fakeLlm([proofEcho, proofEcho]);
+    const { llm, counts } = fakeLlm([proofFinding, proofFinding]);
     await expect(
       createStructuredContentPackage(
         { client_id: "client-1", build_id: "build-1", page_content_contract: contract },
-        { llm },
+        { llm, ...BLOCKING },
       ),
     ).rejects.toBeInstanceOf(ContentRequirementUnsatisfiedError);
     expect(counts.gen).toBe(2);
@@ -863,7 +943,7 @@ describe("StructuredContentPackage — NC-11 shape discipline (content-alias →
     await expect(
       createStructuredContentPackage(
         { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-        { llm },
+        { llm, ...BLOCKING },
       ),
     ).rejects.toBeInstanceOf(ContentRequirementUnsatisfiedError);
   });
@@ -896,7 +976,7 @@ describe("StructuredContentPackage — provider failures are not shape failures 
       try {
         await createStructuredContentPackage(
           { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-          { llm },
+          { llm, ...BLOCKING },
         );
       } catch (error) {
         caught = error;
@@ -1143,7 +1223,7 @@ describe("StructuredContentPackage — one repair budget (schema + semantic)", (
     await expect(
       createStructuredContentPackageWithEvidence(
         { client_id: "client-1", build_id: "build-1", page_content_contract: makeContract() },
-        { llm },
+        { llm, ...BLOCKING },
       ),
     ).rejects.toMatchObject({ code: "CONTENT_REQUIREMENT_UNSATISFIED" });
     // The route consumed its one repair on the schema failure; the semantic
@@ -1168,7 +1248,7 @@ describe("StructuredContentPackage — one repair budget (schema + semantic)", (
     const { llm } = fakeLlm([fail, pass, fail, pass]);
     const { evidence } = await createStructuredContentPackageWithEvidence(
       { client_id: "client-1", build_id: "build-1", page_content_contract: contract },
-      { llm },
+      { llm, ...BLOCKING },
     );
     expect(evidence.route_count).toBe(2);
     expect(evidence.repair_attempts).toBe(2);
@@ -1223,7 +1303,7 @@ describe("StructuredContentPackage — per-route generation ownership", () => {
     const { llm } = fakeLlm([fail, pass, pass]);
     const { evidence } = await createStructuredContentPackageWithEvidence(
       { client_id: "client-1", build_id: "build-1", page_content_contract: twoRouteContract() },
-      { llm },
+      { llm, ...BLOCKING },
     );
     expect(evidence.repaired_route_ids).toEqual(["home"]);
     expect(evidence.route_results).toEqual([
