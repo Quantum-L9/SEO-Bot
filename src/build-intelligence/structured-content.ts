@@ -59,6 +59,7 @@ import {
   contentWords,
   DUPLICATE_MIN_WORDS,
   findContentFindings,
+  findContentReport,
 } from "./content-duplication.js";
 import {
   type RouteValidation,
@@ -67,11 +68,7 @@ import {
   validateRouteWithJudge,
 } from "./content-validator.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
-import {
-  DEFAULT_JUDGE_ENFORCEMENT,
-  type JudgeEnforcement,
-  judgeEnforcement,
-} from "./judge-enforcement.js";
+import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
 import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
@@ -106,9 +103,38 @@ export interface StructuredContentRequest {
   seo_content_blueprint?: SEOContentBlueprintArtifact;
 }
 
+/**
+ * What the producer learned about a package beyond its sealed payload: the
+ * semantic judge's reports and the deterministic warnings (findings that fail
+ * nothing). Returned beside the artifact and in the typed error bodies, never
+ * inside the sealed payload (ADR-0019).
+ */
+export const STRUCTURED_CONTENT_REPORT_SCHEMA = "l9.seo-bot-structured-content-report/v1" as const;
+
+export interface StructuredContentWarning {
+  route_id: string;
+  warning: string;
+}
+
+export interface StructuredContentReport {
+  schema: typeof STRUCTURED_CONTENT_REPORT_SCHEMA;
+  judge_enforcement: JudgeEnforcement;
+  judge_reports: JudgeReportV1[];
+  content_warnings: StructuredContentWarning[];
+}
+
+/** A typed producer failure that carries what was learned before it failed. */
+export interface CarriesStructuredContentReport {
+  structured_content_report?: StructuredContentReport;
+}
+
 /** Thrown when a route still fails its requirements after the one bounded repair. */
-export class ContentRequirementUnsatisfiedError extends Error {
+export class ContentRequirementUnsatisfiedError
+  extends Error
+  implements CarriesStructuredContentReport
+{
   readonly code = "CONTENT_REQUIREMENT_UNSATISFIED";
+  structured_content_report?: StructuredContentReport;
   constructor(
     message: string,
     readonly failedRequirements: string[],
@@ -153,8 +179,9 @@ export class ArtifactLineageMismatchError extends Error {
  * generation failure — bounded and repaired — never a fatal parse error; a
  * second shape failure is terminal with THIS typed error (→ 422).
  */
-export class StructuredContentShapeError extends Error {
+export class StructuredContentShapeError extends Error implements CarriesStructuredContentReport {
   readonly code = "STRUCTURED_CONTENT_SHAPE_INVALID";
+  structured_content_report?: StructuredContentReport;
   constructor(message: string) {
     super(message);
     this.name = "StructuredContentShapeError";
@@ -190,6 +217,12 @@ export interface StructuredContentEvidence {
    * digest of the exact text judged.
    */
   judge_reports?: JudgeReportV1[];
+  /**
+   * Deterministic warnings on the accepted routes: cross-route near-duplicates
+   * and exact repeats in functional or FAQ sections (content-duplication.ts).
+   * They fail nothing and are reported so the consumer can see them.
+   */
+  content_warnings?: StructuredContentWarning[];
   /**
    * Per-route ownership of generation spend. Each route carries its OWN
    * counters, incremented at the LLM boundary once per actual router call — a
@@ -243,7 +276,10 @@ export interface StructuredContentDeps {
   recorder?: LlmRunRecorder;
   resume?: StructuredContentResumeStore | false;
   now?: () => Date;
-  /** Overrides the process's `SEO_BOT_JUDGE_ENFORCEMENT` for this call. */
+  /**
+   * The judge enforcement for this call. The API passes the configured
+   * `SEO_BOT_JUDGE_ENFORCEMENT` (judgeEnforcement()); absent, it is advisory.
+   */
   judgeEnforcement?: JudgeEnforcement;
 }
 
@@ -264,8 +300,11 @@ export async function createStructuredContentPackageWithEvidence(
 
   const llm = deps.llm ?? getDeepSeekBuildIntelligenceLlm();
   const contract = request.page_content_contract.payload;
-  const enforcement = deps.judgeEnforcement ?? judgeEnforcement();
+  // The API passes the configured mode (judgeEnforcement(), read through the
+  // config gateway). A direct caller that passes none gets the default.
+  const enforcement = deps.judgeEnforcement ?? DEFAULT_JUDGE_ENFORCEMENT;
   const judgeReports: JudgeReportV1[] = [];
+  const contentWarnings: StructuredContentWarning[] = [];
 
   // Package totals, accumulated from the PER-ROUTE counters below — the route
   // is the unit of ownership, and these are its sum rather than its source.
@@ -323,15 +362,35 @@ export async function createStructuredContentPackageWithEvidence(
       acceptedRecordDigests.push(stored.record.record_digest);
       resumedRouteIds.push(contractRoute.route_id);
     } else {
-      produced = await produceRoute({
-        llm,
-        request,
-        contractRoute,
-        accepted,
-        recorder: deps.recorder,
-        enforcement,
-        contractPayloadDigest: contractRef.payload_digest,
-      });
+      try {
+        produced = await produceRoute({
+          llm,
+          request,
+          contractRoute,
+          accepted,
+          recorder: deps.recorder,
+          enforcement,
+          contractPayloadDigest: contractRef.payload_digest,
+        });
+      } catch (error) {
+        // A typed content failure carries everything judged so far: the
+        // earlier routes' reports and warnings, then the failing route's.
+        if (
+          error instanceof ContentRequirementUnsatisfiedError ||
+          error instanceof StructuredContentShapeError
+        ) {
+          error.structured_content_report = {
+            schema: STRUCTURED_CONTENT_REPORT_SCHEMA,
+            judge_enforcement: enforcement,
+            judge_reports: [
+              ...judgeReports,
+              ...(error.structured_content_report?.judge_reports ?? []),
+            ],
+            content_warnings: [...contentWarnings],
+          };
+        }
+        throw error;
+      }
       judgeReports.push(...produced.judge_reports);
       acceptedRecordDigests.push(
         persistAcceptedRoute(
@@ -350,7 +409,13 @@ export async function createStructuredContentPackageWithEvidence(
         ),
       );
     }
-    accepted.push(...contentUnits(produced.route));
+    for (const warning of findContentReport(produced.route, contractRoute, accepted).warnings) {
+      contentWarnings.push({ route_id: contractRoute.route_id, warning });
+    }
+    // With its contract route, so each unit keeps its section role: an exact
+    // repeat between two functional or FAQ sections is then a warning, as
+    // findContentReport intends, not a finding.
+    accepted.push(...contentUnits(produced.route, contractRoute));
 
     routes.push(produced.route);
     verdicts.push(produced.verdict);
@@ -440,6 +505,7 @@ export async function createStructuredContentPackageWithEvidence(
       resumed_route_ids: resumedRouteIds,
       judge_enforcement: enforcement,
       judge_reports: judgeReports,
+      content_warnings: contentWarnings,
       route_results: routeResults,
     },
   };
@@ -665,11 +731,20 @@ async function produceRoute(args: {
     const key = JSON.stringify(route);
     const known = validatedTexts.get(key);
     if (known) return known;
+    // The duplication and copy-hygiene gate runs before the judge: a draft it
+    // already fails is repaired or rejected whatever the judge says, so a
+    // verdict on it would be paid for and unused (ADR-0019).
+    const duplication = contentFindings(route);
     const validation = await validateRouteWithJudge(route, contractRoute, {
       clientId: request.client_id,
       buildId: request.build_id,
       llm: validationLlm,
       enforcement,
+      ...(duplication.length > 0
+        ? {
+            skipJudge: `the draft has ${duplication.length} deterministic duplication or copy-hygiene finding(s); it is repaired or rejected without a verdict`,
+          }
+        : {}),
     });
     // The judged text is snapshotted: remediation edits a route in place.
     drafts.push({
@@ -682,6 +757,16 @@ async function produceRoute(args: {
     return validation;
   };
   let schemaFailureCount = 0;
+  // A terminal typed failure carries this route's judge reports.
+  const withReports = <E extends CarriesStructuredContentReport>(error: E): E => {
+    error.structured_content_report = {
+      schema: STRUCTURED_CONTENT_REPORT_SCHEMA,
+      judge_enforcement: enforcement,
+      judge_reports: reports(),
+      content_warnings: [],
+    };
+    return error;
+  };
 
   // 1. Generate prose for this route only — ONE actual call (no internal
   //    repair: this function owns the one total repair for the route).
@@ -813,16 +898,20 @@ async function produceRoute(args: {
     if (repairFailures.length > 0) {
       // A repair that still violates the strict output SHAPE is terminal with
       // the typed shape error (→ 422), not a semantic failure.
-      throw new StructuredContentShapeError(
-        `Route "${contractRoute.route_id}" repair still violates the structured-content SHAPE after one bounded repair: ` +
-          repairFailures.map((failure) => `${failure.path}: ${failure.message}`).join("; "),
+      throw withReports(
+        new StructuredContentShapeError(
+          `Route "${contractRoute.route_id}" repair still violates the structured-content SHAPE after one bounded repair: ` +
+            repairFailures.map((failure) => `${failure.path}: ${failure.message}`).join("; "),
+        ),
       );
     }
-    throw new ContentRequirementUnsatisfiedError(
-      `Route "${contractRoute.route_id}" repair produced invalid content: ` +
-        repairFailures.map((failure) => `${failure.path}: ${failure.message}`).join("; "),
-      enforcedFailures(verdict),
-      verdict.unsupported_claims,
+    throw withReports(
+      new ContentRequirementUnsatisfiedError(
+        `Route "${contractRoute.route_id}" repair produced invalid content: ` +
+          repairFailures.map((failure) => `${failure.path}: ${failure.message}`).join("; "),
+        enforcedFailures(verdict),
+        verdict.unsupported_claims,
+      ),
     );
   }
   verdict = (await validateFinalText(repaired)).verdict;
@@ -851,10 +940,12 @@ async function produceRoute(args: {
         },
         "Route terminal after one bounded repair; prose for diagnosis",
       );
-      throw new ContentRequirementUnsatisfiedError(
-        `Route "${contractRoute.route_id}" still fails validation after one bounded repair`,
-        enforcedFailures(verdict),
-        verdict.unsupported_claims,
+      throw withReports(
+        new ContentRequirementUnsatisfiedError(
+          `Route "${contractRoute.route_id}" still fails validation after one bounded repair`,
+          enforcedFailures(verdict),
+          verdict.unsupported_claims,
+        ),
       );
     }
     acceptedRoute = remediated;
@@ -862,7 +953,11 @@ async function produceRoute(args: {
 
   // 5. Duplicate / copy-hygiene findings that survive the one repair are
   //    terminal and typed. Nothing is silently deleted to make them pass.
-  assertNoContentFindings(contractRoute.route_id, contentFindings(acceptedRoute));
+  try {
+    assertNoContentFindings(contractRoute.route_id, contentFindings(acceptedRoute));
+  } catch (error) {
+    throw error instanceof ContentRequirementUnsatisfiedError ? withReports(error) : error;
+  }
   return {
     route: acceptedRoute,
     verdict: groundedVerdict(acceptedRoute, contractRoute, verdict),

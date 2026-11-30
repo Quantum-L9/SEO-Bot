@@ -7,41 +7,39 @@
 /** The semantic-judge enforcement setting (ADR-0019; campaign 8 lane SB-2b, D7). */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const config = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+vi.mock("../../src/core/config.js", () => ({ getConfig: () => config.value }));
+
 import {
-  JUDGE_ENFORCEMENT_ENV,
-  JudgeEnforcementConfigError,
+  DEFAULT_JUDGE_ENFORCEMENT,
   judgeEnforcement,
-  parseJudgeEnforcement,
   resetJudgeEnforcementForTests,
 } from "../../src/build-intelligence/judge-enforcement.js";
 
-describe("judge enforcement setting (ADR-0019)", () => {
+describe("judge enforcement setting (ADR-0019; read through the config gateway)", () => {
   afterEach(() => {
     resetJudgeEnforcementForTests();
-    vi.unstubAllEnvs();
+    config.value = {};
   });
 
-  it("defaults to advisory when unset or empty", () => {
-    expect(parseJudgeEnforcement({})).toBe("advisory");
-    expect(parseJudgeEnforcement({ [JUDGE_ENFORCEMENT_ENV]: "  " })).toBe("advisory");
+  it("reads the validated SEO_BOT_JUDGE_ENFORCEMENT from getConfig()", () => {
+    config.value = { SEO_BOT_JUDGE_ENFORCEMENT: "blocking" };
+    expect(judgeEnforcement()).toBe("blocking");
   });
 
-  it("reads blocking and advisory, ignoring case and surrounding space", () => {
-    expect(parseJudgeEnforcement({ [JUDGE_ENFORCEMENT_ENV]: " Blocking " })).toBe("blocking");
-    expect(parseJudgeEnforcement({ [JUDGE_ENFORCEMENT_ENV]: "advisory" })).toBe("advisory");
-  });
-
-  it("refuses any other value with a typed error instead of falling back", () => {
-    expect(() => parseJudgeEnforcement({ [JUDGE_ENFORCEMENT_ENV]: "strict" })).toThrow(
-      JudgeEnforcementConfigError,
-    );
+  it("is advisory by default", () => {
+    config.value = { SEO_BOT_JUDGE_ENFORCEMENT: "advisory" };
+    expect(judgeEnforcement()).toBe("advisory");
+    resetJudgeEnforcementForTests();
+    config.value = {};
+    expect(judgeEnforcement()).toBe(DEFAULT_JUDGE_ENFORCEMENT);
   });
 
   it("is read once per process", () => {
-    vi.stubEnv(JUDGE_ENFORCEMENT_ENV, "blocking");
-    resetJudgeEnforcementForTests();
+    config.value = { SEO_BOT_JUDGE_ENFORCEMENT: "blocking" };
     expect(judgeEnforcement()).toBe("blocking");
-    vi.stubEnv(JUDGE_ENFORCEMENT_ENV, "advisory");
+    config.value = { SEO_BOT_JUDGE_ENFORCEMENT: "advisory" };
     expect(judgeEnforcement()).toBe("blocking");
   });
 });

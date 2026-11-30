@@ -27,7 +27,7 @@ import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-
 import { ZodError } from "zod";
 import { checkRouteGrounding } from "./claim-grounding.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
-import { type JudgeEnforcement, judgeEnforcement } from "./judge-enforcement.js";
+import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
 import {
   contentValidationVerdictSchema,
   type ParsedContentValidationVerdict,
@@ -358,7 +358,7 @@ export async function validateRoute(
   return (
     await validateRouteWithJudge(route, contractRoute, {
       ...args,
-      enforcement: args.enforcement ?? judgeEnforcement(),
+      enforcement: args.enforcement ?? DEFAULT_JUDGE_ENFORCEMENT,
     })
   ).verdict;
 }
