@@ -3,8 +3,9 @@
  * role: build_intelligence_llm
  * status: active
  *
- * Direct DeepSeek calls for the build-intelligence producers. Other SEO-Bot
- * modules keep using the router through src/services/llm.ts.
+ * Direct DeepSeek calls for the build-intelligence producers, and the one
+ * DeepSeek transport the LLM port's adapter reuses (createDeepSeekChat,
+ * ADR-0018).
  */
 
 import { randomUUID } from "node:crypto";
@@ -132,6 +133,59 @@ export function policyRequestFields(policy: DeepSeekProviderPolicy): {
       ? { temperature: policy.temperature }
       : {}),
   };
+}
+
+/** What a chat call (createDeepSeekChat) overrides in one dispatch. */
+interface DeepSeekChatOverride {
+  model: string;
+  /** null asks for a plain-text reply. */
+  responseFormat: "json_object" | null;
+  /** false returns a reply cut at its cap instead of throwing. */
+  truncationIsError: boolean;
+  /** The caller's cancellation: aborts the dispatch and is never retried. */
+  signal?: AbortSignal;
+}
+
+/** Request fields for a chat call: thinking always stated, JSON format only when asked. */
+function chatRequestFields(
+  policy: DeepSeekProviderPolicy,
+  chat: DeepSeekChatOverride,
+): Record<string, unknown> {
+  const { response_format: _format, ...rest } = policyRequestFields(policy);
+  return chat.responseFormat ? { response_format: { type: chat.responseFormat }, ...rest } : rest;
+}
+
+/** One chat-completions call as the LLM port's DeepSeek adapter sends it. */
+export interface DeepSeekChatCall {
+  /** Recorded as the receipt's operation, e.g. `profile:serp-analysis`. */
+  operation: string;
+  policyName: string;
+  model: string;
+  clientId: string;
+  module: string;
+  purpose: string;
+  systemPrompt: string;
+  userPrompt: string;
+  maxOutputTokens: number;
+  responseFormat?: "json_object";
+  thinking: "enabled" | "disabled";
+  temperature?: number;
+  attempt: OperationAttempt;
+  recorder?: LlmRunRecorder;
+  buildId?: string;
+  signal?: AbortSignal;
+}
+
+export interface DeepSeekChatResult {
+  content: string;
+  finishReason: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  reasoningTokens: number | null;
+  /** Null when the provider reported no usage. */
+  costUsd: number | null;
+  /** The reply did not finish (cut at its cap or interrupted); never parse it. */
+  incomplete: boolean;
 }
 
 /**
@@ -486,7 +540,8 @@ export function transportBackoffMs(
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createDeepSeekBuildIntelligenceLlm(options?: {
+/** Construction options shared by the build client and the chat transport. */
+interface DeepSeekClientOptions {
   env?: NodeJS.ProcessEnv;
   transport?: Transport;
   ceilings?: DirectSpendCeilings;
@@ -498,7 +553,9 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
   sleep?: (ms: number) => Promise<void>;
   /** Monotonic milliseconds for attempt durations; injected by tests. */
   clock?: () => number;
-}): BuildIntelligenceLlm {
+}
+
+function createDeepSeekCore(options?: DeepSeekClientOptions) {
   const transport = options?.transport ?? ((url, init) => fetch(url, init));
   const ledgerDir = options?.ledgerDir ?? defaultSpendLedgerDir();
   const now = options?.now ?? (() => new Date());
@@ -555,7 +612,12 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
     userPrompt: string,
     maxOutputTokens: number,
     attempt: OperationAttempt,
+    chat?: DeepSeekChatOverride,
   ): Promise<Attempt> {
+    // A chat call (createDeepSeekChat) names its own model, output format and
+    // truncation handling; a build operation keeps the configured model and
+    // its policy's JSON format, unchanged.
+    const model = chat?.model ?? settings.model;
     const site: ProviderFailureSite = {
       operation,
       purpose: args.purpose,
@@ -570,7 +632,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
       attempt,
       transport_retry: 0,
       provider: DEEPSEEK_PROVIDER,
-      model: settings.model,
+      model,
       policy: policy.name,
       temperature: policy.thinking === "disabled" ? policy.temperature : null,
       max_tokens: maxOutputTokens,
@@ -604,12 +666,12 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
         new ProviderRequestError("Missing required LLM configuration: DEEPSEEK_API_KEY"),
       );
     }
-    const pricing = pricingFor(providerConfig, settings.model);
+    const pricing = pricingFor(providerConfig, model);
     if (!pricing) {
       throw refuse(
         receiptFor(0),
         new TaskValidationError(
-          `DEEPSEEK_MODEL ${settings.model} has no configured pricing; not dispatched`,
+          `${chat ? "model" : "DEEPSEEK_MODEL"} ${model} has no configured pricing; not dispatched`,
         ),
       );
     }
@@ -618,13 +680,13 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
     const reservation =
       (inputBound * pricing.input_per_mtok + maxOutputTokens * pricing.output_per_mtok) / 1_000_000;
     const body = JSON.stringify({
-      model: settings.model,
+      model,
       messages: [
         { role: "system", content: args.systemPrompt },
         { role: "user", content: userPrompt },
       ],
       max_tokens: maxOutputTokens,
-      ...policyRequestFields(policy),
+      ...(chat ? chatRequestFields(policy, chat) : policyRequestFields(policy)),
       stream: false,
     });
 
@@ -671,13 +733,16 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
             Accept: "application/json",
           },
           body,
-          signal: AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS),
+          signal: chat?.signal
+            ? AbortSignal.any([AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS), chat.signal])
+            : AbortSignal.timeout(LLM_PROVIDER_TIMEOUT_MS),
         });
       } catch (error) {
-        // Timeout and network failures are transient by nature.
+        // Timeout and network failures are transient by nature; a caller's
+        // own cancellation is not, and is never retried.
         return failed(
           `DeepSeek request failed for ${operation} (${error instanceof Error ? error.name : "error"})`,
-          true,
+          chat?.signal?.aborted !== true,
         );
       }
       if (!response.ok) {
@@ -713,7 +778,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
         prompt_tokens: promptTokens,
         completion_tokens: completionTokens,
         reasoning_tokens: reasoningTokens,
-        cost_usd: attemptCost(providerConfig, settings.model, promptTokens, completionTokens),
+        cost_usd: attemptCost(providerConfig, model, promptTokens, completionTokens),
         outcome: "OK",
       };
       const truncated =
@@ -739,7 +804,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
           {
             taskId: measured.attempt_id,
             provider: DEEPSEEK_PROVIDER,
-            model: settings.model,
+            model,
             searchRequired: false,
             searchPolicySource: "EXPLICIT",
             outcome: "SUCCESS",
@@ -747,6 +812,11 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
         ],
         response: { provider: DEEPSEEK_PROVIDER },
       });
+      if (truncated && chat?.truncationIsError === false) {
+        // A chat reply that did not finish is returned, recorded as cut; the
+        // LLM port records its billed usage, then refuses it if it was to be parsed.
+        return { content, receipt: { ...measured, outcome: "OUTPUT_TRUNCATED" } };
+      }
       if (truncated) {
         record(args, { ...measured, outcome: "OUTPUT_TRUNCATED" });
         throw new DeepSeekOutputTruncatedError({
@@ -769,6 +839,7 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
       if (!("error" in result)) return result;
       if (!result.retryable || transportRetry >= retry.max_retries) throw result.error;
       await sleep(transportBackoffMs(retry, transportRetry, result.retryAfterMs));
+      if (chat?.signal?.aborted) throw result.error;
     }
   }
 
@@ -789,6 +860,13 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
     }
   }
 
+  return { complete, settle, record };
+}
+
+export function createDeepSeekBuildIntelligenceLlm(
+  options?: DeepSeekClientOptions,
+): BuildIntelligenceLlm {
+  const { complete, settle } = createDeepSeekCore(options);
   const client: BuildIntelligenceLlm = {
     async strategizeJson(args) {
       return client.executePolicyJson("SEO_CONTENT_BLUEPRINT", args);
@@ -830,6 +908,64 @@ export function createDeepSeekBuildIntelligenceLlm(options?: {
     },
   };
   return client;
+}
+
+/**
+ * One chat-completions call for the LLM port (ADR-0018): the same dispatch,
+ * transport retry, spend reservation and attempt receipts as the build
+ * operations, with the model, output format, thinking mode and temperature
+ * taken from the call's task profile. The model must be priced in the DeepSeek
+ * provider configuration, or the call is refused before dispatch. No content
+ * repair happens here; the port owns that.
+ */
+export function createDeepSeekChat(
+  options?: DeepSeekClientOptions,
+): (call: DeepSeekChatCall) => Promise<DeepSeekChatResult> {
+  const { complete, record } = createDeepSeekCore(options);
+  return async (call) => {
+    const args: BuildIntelligenceLlmArgs<unknown> = {
+      clientId: call.clientId,
+      module: call.module,
+      purpose: call.purpose,
+      systemPrompt: call.systemPrompt,
+      userPrompt: call.userPrompt,
+      validate: (value) => value,
+      recorder: call.recorder,
+      buildId: call.buildId,
+    };
+    const policy: DeepSeekProviderPolicy = {
+      name: call.policyName,
+      responseFormat: "json_object",
+      thinking: call.thinking,
+      temperature: call.temperature ?? null,
+    };
+    const result = await complete(
+      call.operation,
+      policy,
+      args,
+      call.userPrompt,
+      call.maxOutputTokens,
+      call.attempt,
+      {
+        model: call.model,
+        responseFormat: call.responseFormat ?? null,
+        // A cut reply is returned, its receipt marked OUTPUT_TRUNCATED, so the
+        // caller can record the billed usage before it refuses the reply.
+        truncationIsError: false,
+        signal: call.signal,
+      },
+    );
+    record(args, result.receipt);
+    return {
+      content: result.content,
+      finishReason: result.receipt.finish_reason,
+      promptTokens: result.receipt.prompt_tokens,
+      completionTokens: result.receipt.completion_tokens,
+      reasoningTokens: result.receipt.reasoning_tokens,
+      costUsd: result.receipt.cost_usd,
+      incomplete: result.receipt.outcome === "OUTPUT_TRUNCATED",
+    };
+  };
 }
 
 let singleton: BuildIntelligenceLlm | undefined;
