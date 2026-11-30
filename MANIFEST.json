@@ -426,6 +426,15 @@
       "source_of_generation": null
     },
     {
+      "path": "adr/ADR-0018-llm-port-task-profiles.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "adr/ADR-0019-semantic-judge-enforcement.md",
       "owner": "architecture",
       "purpose": "Architecture decision records",
@@ -2865,6 +2874,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/semantic-judge-report.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/seo-blueprint-output-contract.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3244,6 +3262,51 @@
     },
     {
       "path": "src/intelligence/types.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/errors.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/port.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/profile-config.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/profiles.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/llm/types.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3909,6 +3972,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/semantic-judge-enforcement.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/seo-blueprint-available-slots.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4315,6 +4387,15 @@
     },
     {
       "path": "tests/live/services.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/llm/port.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4773,5 +4854,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "1f8a021e4ee9245b5dd7970a153d85a411519550dfe56c08ba79e589690b71ef"
+  "inventory_digest": "e63f8a7b4a17582b9a94bd91c92c4a6f64677411d22ef0dedcf7d80ce56bd366"
 }
