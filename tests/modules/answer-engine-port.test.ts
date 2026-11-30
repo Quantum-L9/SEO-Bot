@@ -8,17 +8,43 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const post = vi.hoisted(() => vi.fn());
 vi.mock("axios", () => ({ default: { post } }));
+const config = vi.hoisted(() => ({ PERPLEXITY_API_KEY: "pk-test" as string | undefined }));
 vi.mock("../../src/core/config.js", () => ({
-  getConfig: () => ({ PERPLEXITY_API_KEY: "pk-test" }),
+  getConfig: () => config,
 }));
 
 import {
+  AnswerEngineNotConfiguredError,
   getAnswerEnginePort,
   PerplexityAnswerEnginePort,
 } from "../../src/modules/aeo-geo/answer-engine-port.js";
 import { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 
-beforeEach(() => post.mockReset());
+beforeEach(() => {
+  post.mockReset();
+  config.PERPLEXITY_API_KEY = "pk-test";
+});
+
+/** Campaign 8 Q4 / ADR-0018: the engine is optional; with no key nothing is sent. */
+describe("AnswerEngineObservationPort without its key", () => {
+  it("reports not configured and refuses with a typed error before any request", async () => {
+    config.PERPLEXITY_API_KEY = undefined;
+    const port = getAnswerEnginePort("perplexity");
+    expect(port.isConfigured()).toBe(false);
+    const error = await port.observe("q").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AnswerEngineNotConfiguredError);
+    expect(error).toMatchObject({
+      code: "ANSWER_ENGINE_NOT_CONFIGURED",
+      key: "PERPLEXITY_API_KEY",
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("treats a blank key as absent", () => {
+    config.PERPLEXITY_API_KEY = "  ";
+    expect(getAnswerEnginePort("perplexity").isConfigured()).toBe(false);
+  });
+});
 
 describe("AnswerEngineObservationPort (Perplexity)", () => {
   it("confines the direct provider call and returns content + citations", async () => {

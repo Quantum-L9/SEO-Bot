@@ -92,8 +92,8 @@ function syntheticRuntimeEnv(databaseUrl?: string, redisUrl?: string): NodeJS.Pr
     DATAFORSEO_LOGIN: syntheticPlaceholder("user"),
     DATAFORSEO_PASSWORD: syntheticPlaceholder("dataforseo"),
     PAGESPEED_API_KEY: syntheticPlaceholder("pagespeed-key"),
-    OPENROUTER_API_KEY: syntheticPlaceholder("openrouter-key"),
-    PERPLEXITY_API_KEY: syntheticPlaceholder("perplexity-key"),
+    // No router keys (ADR-0018): the validation runtime proves the server boots
+    // and the modules run on the DeepSeek default without them.
     BOT_PORT: "3100",
     BOT_LOG_LEVEL: "error",
     SITE_DEPLOY_DRY_RUN: "true",

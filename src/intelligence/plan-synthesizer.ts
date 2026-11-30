@@ -56,7 +56,7 @@ import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { type ActionOption, classifyAction } from "../core/execution-policy.js";
 import { createModuleLogger } from "../core/logger.js";
-import { getLlmService } from "../services/llm.js";
+import { getLlmPort } from "../llm/index.js";
 import { type EvidencePack, FORBIDDEN_ACTIONS } from "./evidence-pack.js";
 import { resolveCapabilities } from "./mode.js";
 
@@ -193,16 +193,18 @@ export async function synthesizeActionSelection(
   }
 
   try {
-    return await getLlmService().executePolicyJson<SynthesizedSelection>(
-      "INTELLIGENCE_ACTION_SELECTION",
+    // One bounded repair, as the governed INTELLIGENCE_ACTION_SELECTION call had.
+    return await getLlmPort().completeJson<SynthesizedSelection>(
       {
+        profile: "plan-synthesis",
         clientId,
         module: "intelligence",
         purpose: `rank remedies for ${pack.opportunity.type}`,
         systemPrompt: SYSTEM_PROMPT,
         userPrompt: buildUserPrompt(pack),
-        validate: (value) => validateSelection(value, pack),
+        usageTier: "standard",
       },
+      { validate: (value) => validateSelection(value, pack), schemaRepairAttempts: 1 },
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

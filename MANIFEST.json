@@ -3306,6 +3306,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/llm/module-calls.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/llm/port.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3616,6 +3625,15 @@
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/api/build-intelligence-judge-report.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
       "status": "active",
       "generated": false,
       "source_of_generation": null
@@ -4449,6 +4467,24 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/llm/modules-on-deepseek.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/llm/no-model-or-vendor-outside-port.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/llm/port.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4908,5 +4944,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "15045d21304df9e2d595a020cc07948b898c49da9040d9532d1d0dde0094d78a"
+  "inventory_digest": "8416656ba46618ac18834fff07e8b6e34cffeeb4dfdda1dfd2b4190d579ceba8"
 }

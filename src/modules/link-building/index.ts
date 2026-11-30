@@ -37,7 +37,7 @@ import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
-import { getLlmService } from "../../services/llm.js";
+import { extractJson, generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { LINK_VELOCITY, velocityRunLimit } from "./velocity.js";
 
@@ -194,7 +194,6 @@ async function discoverProspects(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const llm = getLlmService();
 
   // Get top competitors from recent SERP data
   const competitors = await db
@@ -231,7 +230,8 @@ async function discoverProspects(job: Job): Promise<void> {
       if (existing.length > 0) continue;
 
       // Score relevance with fast LLM
-      const relevanceScore = await llm.extractJson<{ score: number }>(
+      const relevanceScore = await extractJson<{ score: number }>(
+        "link-prospecting",
         `Score the relevance (0.0 to 1.0) of this link prospect for the client.
 Client: ${clientDomain} (${clientConfig?.industry || "local service"})
 Prospect URL: ${prospect.targetUrl}
@@ -239,9 +239,7 @@ Prospect Domain: ${prospect.targetDomain}
 Domain Rating: ${prospect.domainRating}
 Anchor context: ${prospect.anchorText}
 Return JSON: { "score": 0.X }`,
-        clientId,
-        "link-building",
-        `relevance-score:${prospect.targetDomain}`,
+        { clientId, module: "link-building", purpose: `relevance-score:${prospect.targetDomain}` },
       );
 
       if (relevanceScore.score < 0.3) continue; // Skip low-relevance
@@ -276,7 +274,6 @@ async function processOutreach(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const llm = getLlmService();
   const config = getConfig();
   const notifications = getNotificationService();
 
@@ -356,7 +353,8 @@ async function processOutreach(job: Job): Promise<void> {
 
     try {
       // Generate personalized pitch (STRATEGIC LLM)
-      const pitch = await llm.generateContent(
+      const pitch = await generateText(
+        "link-prospecting",
         `You are an expert outreach specialist. Write a brief, personalized outreach email.
 
 RULES:
@@ -376,9 +374,7 @@ Domain Rating: ${prospect.domainRating}
 Relevance: ${((prospect.relevanceScore ?? 0) * 100).toFixed(0)}%
 
 Write the outreach email:`,
-        clientId,
-        "link-building",
-        `outreach-pitch:${prospect.targetUrl}`,
+        { clientId, module: "link-building", purpose: `outreach-pitch:${prospect.targetUrl}` },
       );
 
       // Store the outreach sequence

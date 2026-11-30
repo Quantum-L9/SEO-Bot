@@ -22,7 +22,6 @@
 
 import axios from "axios";
 import { getConfig } from "../../core/config.js";
-import { requireConfigKey } from "../../core/config-keys.js";
 import { publishDirectProviderBypass } from "../../services/llm-run-recorder.js";
 
 /** Stable identifier for this bypass site in run evidence. */
@@ -41,7 +40,32 @@ export type AnswerEngineId = "perplexity";
 
 export interface AnswerEngineObservationPort {
   readonly engine: AnswerEngineId;
+  /**
+   * Whether the engine's credential is configured. The engine is optional
+   * (ADR-0018, campaign 8 Q4): with no key the observation is not configured,
+   * and nothing is sent.
+   */
+  isConfigured(): boolean;
   observe(query: string, signal?: AbortSignal): Promise<AnswerEngineObservation>;
+}
+
+/** The engine's credential is absent. Nothing was sent and no bypass was recorded. */
+export class AnswerEngineNotConfiguredError extends Error {
+  readonly code = "ANSWER_ENGINE_NOT_CONFIGURED";
+  constructor(
+    readonly engine: AnswerEngineId,
+    readonly key: string,
+  ) {
+    super(`${key} is required by the ${engine} answer-engine observation and is not configured`);
+    this.name = "AnswerEngineNotConfiguredError";
+  }
+}
+
+const PERPLEXITY_KEY = "PERPLEXITY_API_KEY";
+
+function perplexityKey(): string | undefined {
+  const value = getConfig().PERPLEXITY_API_KEY;
+  return value !== undefined && value.trim() !== "" ? value : undefined;
 }
 
 /**
@@ -52,8 +76,13 @@ export interface AnswerEngineObservationPort {
 export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
   readonly engine = "perplexity" as const;
 
+  isConfigured(): boolean {
+    return perplexityKey() !== undefined;
+  }
+
   async observe(query: string, signal?: AbortSignal): Promise<AnswerEngineObservation> {
-    const config = getConfig();
+    const apiKey = perplexityKey();
+    if (apiKey === undefined) throw new AnswerEngineNotConfiguredError(this.engine, PERPLEXITY_KEY);
     // Run evidence counts BYPASSES THAT HAPPENED. This is the single sanctioned
     // site where a provider is reached outside @quantum-l9/llm-router, so every
     // invocation is published before the request leaves — an open run recorder
@@ -74,9 +103,7 @@ export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
         return_citations: true,
       },
       {
-        headers: {
-          Authorization: `Bearer ${requireConfigKey(config, "PERPLEXITY_API_KEY", "the Perplexity answer-engine observation")}`,
-        },
+        headers: { Authorization: `Bearer ${apiKey}` },
         timeout: 30000,
         signal,
       },
