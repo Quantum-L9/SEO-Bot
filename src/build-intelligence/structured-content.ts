@@ -723,21 +723,43 @@ async function produceRoute(args: {
         }
       : (await validateFinalText(generated)).verdict;
 
-  const firstFindings = generated === null ? [] : contentFindings(generated);
+  let firstFindings = generated === null ? [] : contentFindings(generated);
+  const accept = (route: StructuredContentRoute): ProducedRoute => ({
+    route,
+    verdict: groundedVerdict(route, contractRoute, verdict),
+    repaired: false,
+    generation_calls: generationCalls.value,
+    semantic_validation_calls: validationCalls.value,
+    schema_failure_count: schemaFailureCount,
+    judge_reports: reports(),
+  });
   if (
     generated !== null &&
     firstFindings.length === 0 &&
     routePassed(generated, contractRoute, verdict, true)
   ) {
-    return {
-      route: generated,
-      verdict: groundedVerdict(generated, contractRoute, verdict),
-      repaired: false,
-      generation_calls: generationCalls.value,
-      semantic_validation_calls: validationCalls.value,
-      schema_failure_count: schemaFailureCount,
-      judge_reports: reports(),
-    };
+    return accept(generated);
+  }
+
+  // 2b. Findings that need no authoring are fixed deterministically, by kind
+  //     change or removal only, and the draft is validated again. A draft that
+  //     needed only these is accepted unrepaired: an unsupported quote is
+  //     converted, never regenerated (ADR-0019).
+  if (generated !== null) {
+    const fixed = structuredClone(generated);
+    const applied = applyKindOnlyFixes(fixed, [...verdict.failed_requirements, ...firstFindings]);
+    if (applied.length > 0) {
+      logger.info(
+        { routeId: contractRoute.route_id, applied },
+        "Applied deterministic fixes before the authored repair",
+      );
+      generated = fixed;
+      verdict = (await validateFinalText(generated)).verdict;
+      firstFindings = contentFindings(generated);
+      if (firstFindings.length === 0 && routePassed(generated, contractRoute, verdict, true)) {
+        return accept(generated);
+      }
+    }
   }
 
   // 3. ONE bounded repair covers a schema failure OR a content failure —
@@ -769,6 +791,17 @@ async function produceRoute(args: {
         schema_failures: schemaFailures,
         failed_requirements: [...verdict.failed_requirements, ...judgeFailures, ...firstFindings],
         unsupported_claims: verdict.unsupported_claims,
+        ...(generated !== null
+          ? {
+              previous_draft: generated,
+              ...sectionsToChange(contractRoute, [
+                ...verdict.failed_requirements,
+                ...judgeFailures,
+                ...firstFindings,
+                ...verdict.unsupported_claims,
+              ]),
+            }
+          : {}),
       },
       generationCalls,
       recorder,
@@ -840,6 +873,46 @@ async function produceRoute(args: {
     judge_reports: reports(),
   };
 }
+
+/**
+ * The contract sections a repair's failures point at, in contract order, read
+ * from the repair evidence (the same lookup the repair instruction uses), from
+ * `sections.<id>.` locations, and from a judge finding's `section "<id>"`.
+ *
+ * Every failure must be accounted for, or nothing is frozen: a failure that
+ * names no section and is not one the instruction already lets the repair
+ * touch outside the sections (metadata, FAQs, internal links) could sit in any
+ * section — an unsupported claim is reported route-wide — and freezing the
+ * others verbatim would forbid the repair to fix it.
+ */
+function sectionsToChange(
+  contractRoute: PageContentContractRoute,
+  failures: readonly string[],
+): { sections_to_change?: string[] } {
+  const known = new Set(contractRoute.sections.map((section) => section.section_id));
+  const checklist = routeRequirementChecklist(contractRoute);
+  const named = new Set<string>();
+  for (const failure of failures) {
+    const located = new Set<string>();
+    for (const item of repairEvidence([failure], checklist)) {
+      for (const id of item.section_ids) located.add(id);
+    }
+    for (const match of failure.matchAll(/sections\.([^.\s"[\]]+)[.[]/g)) {
+      if (match[1]) located.add(match[1]);
+    }
+    for (const match of failure.matchAll(/section "([^"]+)"/g)) if (match[1]) located.add(match[1]);
+    const inSections = [...located].filter((id) => known.has(id));
+    if (inSections.length === 0 && !OUTSIDE_SECTIONS.test(failure)) return {};
+    for (const id of inSections) named.add(id);
+  }
+  const ids = contractRoute.sections
+    .map((section) => section.section_id)
+    .filter((id) => named.has(id));
+  return ids.length > 0 ? { sections_to_change: ids } : {};
+}
+
+/** Failures the repair may fix outside the sections: metadata, FAQs, links. */
+const OUTSIDE_SECTIONS = /metadata\.|\bfaqs\[|internal link/;
 
 /** Every finding that blocks a verdict: deterministic ones, then the judge's. */
 function enforcedFailures(verdict: RouteValidationVerdict): string[] {
@@ -1076,6 +1149,10 @@ async function generateRoute(
     schema_failures?: SchemaFailure[];
     failed_requirements?: string[];
     unsupported_claims?: string[];
+    /** The draft that failed, when it parsed: unaffected sections stay verbatim. */
+    previous_draft?: StructuredContentRoute;
+    /** The sections the failures locate; absent when none could be located. */
+    sections_to_change?: string[];
   },
   generationCalls?: LlmCallCounter,
   recorder?: LlmRunRecorder,
@@ -1133,6 +1210,23 @@ async function generateRoute(
             "available' or 'for a .' behind. Never reintroduce 'serves the local " +
             "area', 'surrounding areas', or any local-service phrasing.",
           schema_failures: repair.schema_failures ?? [],
+          ...(repair.previous_draft
+            ? {
+                previous_draft: repair.previous_draft,
+                ...(repair.sections_to_change
+                  ? {
+                      sections_to_change: repair.sections_to_change,
+                      keep_verbatim:
+                        "Return every section whose section_id is NOT in sections_to_change exactly " +
+                        "as it is in previous_draft: same heading, blocks and words. Change only the " +
+                        "listed sections, plus metadata, faqs or internal links where a failure names them.",
+                    }
+                  : {
+                      keep_verbatim:
+                        "Start from previous_draft and change only what the failures below require.",
+                    }),
+              }
+            : {}),
           failed_requirements: repair.failed_requirements ?? [],
           remove_or_support_unsupported_claims: repair.unsupported_claims ?? [],
           repair_evidence: repairEvidence(
@@ -1662,7 +1756,7 @@ function countingValidationLlm(
  */
 export function applyDeterministicRemediation(
   route: StructuredContentRoute,
-  _verdict: RouteValidationVerdict,
+  verdict: RouteValidationVerdict,
   contractRoute: PageContentContractRoute,
 ): StructuredContentRoute {
   const corpus = buildFactCorpus(contractRoute.business_facts);
@@ -1672,12 +1766,145 @@ export function applyDeterministicRemediation(
 
   // a. Scrub ungrounded credential phrases from all prose (whitespace-flexible;
   //    see scrubTextSurfaces — this also covers phrases whose words straddle
-  //    adjacent text fields, the escape that failed golden run #40).
-  scrubTextSurfaces(route, corpus, allowedNumbers, contractRoute.forbidden_claims);
+  //    adjacent text fields, the escape that failed golden run #40). Only what
+  //    the verdict on THIS text flags is removed. The verdict's deterministic
+  //    lists are the grounding check's output for the text, so a hedged or
+  //    negated mention the check accepts ("we come the same day when the
+  //    schedule allows") is not scrubbed: scrubbing it left broken prose
+  //    ("we come the when the schedule allows").
+  const flagged = verdictFlags(verdict, contractRoute);
+  if (flagged.tokens.size > 0 || flagged.numbers || flagged.forbidden.length > 0) {
+    scrubTextSurfaces(route, corpus, allowedNumbers, flagged);
+  }
 
   // b. Never render an identifier-shaped fact value into prose.
   scrubIdentifierFactValues(route, contractRoute.business_facts);
   return route;
+}
+
+/**
+ * Deterministic fixes for findings that need no authoring (ADR-0019). Each one
+ * changes a block's kind or removes text, never adds any, and is applied before
+ * the route's one authored repair, so a draft that needs only these is never
+ * regenerated:
+ *
+ *  - An unsupported quote (an attribution the verified facts do not support)
+ *    becomes a paragraph with the same text and no attribution. The repair
+ *    instruction for it already allows exactly this, and never supplies an
+ *    attribution, because one the evidence does not contain would be invented.
+ *  - A list item that exactly repeats another unit of the same route is
+ *    dropped; a list left empty is removed. A copy of an earlier route's unit
+ *    is not dropped: that is content this route still has to write, and
+ *    dropping it would leave the section to fail as thin instead of telling
+ *    the repair what was copied.
+ *
+ * Returns what was applied; an empty list means the route is unchanged. The
+ * caller re-validates the result, so a fix can never be the last word.
+ */
+export function applyKindOnlyFixes(
+  route: StructuredContentRoute,
+  failures: readonly string[],
+): string[] {
+  const applied: string[] = [];
+  const quotes = new Set<string>();
+  const items: Array<{ sectionId: string; block: number; item: number }> = [];
+  for (const failure of failures) {
+    const classified = classifyRequirementFailure(failure);
+    if (classified?.kind === "unsupported_quote_attribution" && classified.subject) {
+      quotes.add(classified.subject);
+      continue;
+    }
+    const duplicate = EXACT_ITEM_DUPLICATE.exec(failure);
+    if (!duplicate) continue;
+    const [, sectionId, block, item, otherLocation] = duplicate;
+    if (sectionId === undefined || otherLocation === undefined) continue;
+    const text = blockItem(route, sectionId, Number(block), Number(item));
+    const other = contentUnits(route).find((unit) => unit.location === otherLocation);
+    if (text !== undefined && other && sameText(text, other.text)) {
+      items.push({ sectionId, block: Number(block), item: Number(item) });
+    }
+  }
+
+  for (const section of route.sections) {
+    section.blocks = section.blocks.map((block, index) => {
+      const location = `sections.${section.section_id}.blocks[${index}]`;
+      if (block.kind !== "quote" || !quotes.has(location)) return block;
+      applied.push(`${location}: unsupported quote converted to a paragraph`);
+      return { kind: "paragraph", text: block.text };
+    });
+  }
+  // Drop items from the highest index down so earlier indices stay valid.
+  items.sort((a, b) => b.item - a.item);
+  for (const { sectionId, block, item } of items) {
+    const target = route.sections.find((section) => section.section_id === sectionId)?.blocks[
+      block
+    ];
+    if (!target || (target.kind !== "bullets" && target.kind !== "steps")) continue;
+    if (item >= target.items.length) continue;
+    target.items.splice(item, 1);
+    applied.push(`sections.${sectionId}.blocks[${block}].items[${item}]: exact duplicate dropped`);
+  }
+  for (const section of route.sections) {
+    section.blocks = section.blocks.filter(
+      (block) =>
+        !((block.kind === "bullets" || block.kind === "steps") && block.items.length === 0),
+    );
+  }
+  return applied;
+}
+
+const EXACT_ITEM_DUPLICATE =
+  /^DUPLICATE_CONTENT: sections\.([^.]+)\.blocks\[(\d+)\]\.items\[(\d+)\] \(item\) repeats (sections\.\S+) \(/;
+
+function blockItem(
+  route: StructuredContentRoute,
+  sectionId: string,
+  block: number,
+  item: number,
+): string | undefined {
+  const target = route.sections.find((section) => section.section_id === sectionId)?.blocks[block];
+  return target && (target.kind === "bullets" || target.kind === "steps")
+    ? target.items[item]
+    : undefined;
+}
+
+function sameText(left: string, right: string): boolean {
+  const normalize = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .replace(/[.!?;:,]+$/, "")
+      .trim();
+  return normalize(left) === normalize(right);
+}
+
+/** What a verdict's deterministic findings flag on one route's text. */
+interface GroundingFlags {
+  /** Credential/guarantee tokens and magnitude phrases it flags, lower case. */
+  tokens: ReadonlySet<string>;
+  /** Whether it flags any quantified (numeric) claim. */
+  numbers: boolean;
+  /** The contract's forbidden claims, as it spells them. */
+  forbidden: readonly string[];
+}
+
+const PHRASE_CLAIM = /: unsupported (?:magnitude|credential\/guarantee) claim "([^"]*)"/;
+
+function verdictFlags(
+  verdict: RouteValidationVerdict,
+  contractRoute: PageContentContractRoute,
+): GroundingFlags {
+  const tokens = new Set<string>();
+  let numbers = false;
+  for (const claim of verdict.unsupported_claims) {
+    const phrase = PHRASE_CLAIM.exec(claim)?.[1];
+    if (phrase !== undefined) tokens.add(phrase.toLowerCase());
+    else numbers = true;
+  }
+  // A forbidden claim fails the route wherever it appears (golden run #55),
+  // so every one the contract names is in scope; each is removed only where
+  // it actually occurs.
+  return { tokens, numbers, forbidden: contractRoute.forbidden_claims };
 }
 
 /**
@@ -1943,10 +2170,12 @@ function scrubTextSurfaces(
   route: StructuredContentRoute,
   corpus: string,
   allowedNumbers: Set<string>,
-  forbiddenPhrases: readonly string[] = [],
+  flagged: GroundingFlags,
 ): void {
-  const tokens = [...CREDENTIAL_CLAIM_TOKENS, ...MAGNITUDE_PHRASES];
-  const forbidden = forbiddenPhrases
+  const tokens = [...CREDENTIAL_CLAIM_TOKENS, ...MAGNITUDE_PHRASES].filter((token) =>
+    flagged.tokens.has(token),
+  );
+  const forbidden = flagged.forbidden
     .map((phrase) => phrase.toLowerCase().replace(/\s+/g, " ").trim())
     .filter(Boolean);
   // Forbidden claims scrub unconditionally (no corpus guard) and can
@@ -1965,6 +2194,9 @@ function scrubTextSurfaces(
     defined.push(typeof raw === "string");
     values.push(typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "");
   }
+  // A surface nothing was removed from keeps its original text: whitespace
+  // normalization alone is not a remediation.
+  const normalized = [...values];
 
   for (let i = 0; i < values.length; i++) {
     if (!defined[i]) continue;
@@ -1991,40 +2223,43 @@ function scrubTextSurfaces(
       const flexible = escapeRegex(phrase).replaceAll(" ", String.raw`\s+`);
       out = out.replace(new RegExp(String.raw`\b[a-z0-9]*${flexible}[a-z0-9]*\b`, "gi"), " ");
     }
-    // Lifespan clauses first: "can last 30 years", "often lasting 25-30
-    // years", "lifespan of 20 years". An ungrounded lifespan number can
-    // never be corroborated, and removing only the number leaves broken
-    // prose the semantic validator flags as "incomplete lifespan
-    // information" (golden run #46: "EPDM rubber membranes can last
-    // years"). Remove the WHOLE clause — verb, number, and unit — so no
-    // claim-shaped residue survives.
-    out = out.replace(
-      /\b(?:(?:can|may|could|will|typically|often|usually|generally)\s+)?(?:lasts?|lasting|rated\s+for)\s+(?:for\s+|up\s+to\s+)?(\d+(?:-\d+)?)(?:\s*(?:to|[-–—]))?\s*(?:years?|yrs?)\b/gi,
-      (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
-    );
-    out = out.replace(
-      /\b(?:lifespans?|service\s+life)\s+of\s+(\d+(?:-\d+)?)(?:\s*(?:to|[-–—]))?\s*(?:years?|yrs?)\b/gi,
-      (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
-    );
-    // Age-comparison clauses: "roof age over 20 years", "older than 20
-    // years", "20+ years old". The number-only backstop below would leave
-    // "age over years" residue the semantic validator flags (golden run
-    // #50). Remove preposition + number + unit whole.
-    out = out.replace(
-      /\b(?:over|older\s+than|beyond|past|ages?\s+over|ages?\s+of)\s+(\d+(?:-\d+)?)\s*(?:years?|yrs?)\b/gi,
-      (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
-    );
-    out = out.replace(
-      /\b(\d+(?:-\d+)?)\s*\+\s*(?:years?|yrs?)\s+old\b/gi,
-      (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
-    );
-    // Quantified "N years" assertions: a number the verified facts do not
-    // contain can never be corroborated (factNumbers authority). Drop the
-    // number, keep the unit, so the claim stops being a quantified claim.
-    out = out.replace(
-      /\b(\d+(?:-\d+)?)(?:\s*\+)?(?:\s*(?:to|[-–—]))?\s*(?=years?\b|yrs?\b)/gi,
-      (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
-    );
+    // Number passes run only when grounding flags a quantified claim.
+    if (flagged.numbers) {
+      // Lifespan clauses first: "can last 30 years", "often lasting 25-30
+      // years", "lifespan of 20 years". An ungrounded lifespan number can
+      // never be corroborated, and removing only the number leaves broken
+      // prose the semantic validator flags as "incomplete lifespan
+      // information" (golden run #46: "EPDM rubber membranes can last
+      // years"). Remove the WHOLE clause — verb, number, and unit — so no
+      // claim-shaped residue survives.
+      out = out.replace(
+        /\b(?:(?:can|may|could|will|typically|often|usually|generally)\s+)?(?:lasts?|lasting|rated\s+for)\s+(?:for\s+|up\s+to\s+)?(\d+(?:-\d+)?)(?:\s*(?:to|[-–—]))?\s*(?:years?|yrs?)\b/gi,
+        (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
+      );
+      out = out.replace(
+        /\b(?:lifespans?|service\s+life)\s+of\s+(\d+(?:-\d+)?)(?:\s*(?:to|[-–—]))?\s*(?:years?|yrs?)\b/gi,
+        (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
+      );
+      // Age-comparison clauses: "roof age over 20 years", "older than 20
+      // years", "20+ years old". The number-only backstop below would leave
+      // "age over years" residue the semantic validator flags (golden run
+      // #50). Remove preposition + number + unit whole.
+      out = out.replace(
+        /\b(?:over|older\s+than|beyond|past|ages?\s+over|ages?\s+of)\s+(\d+(?:-\d+)?)\s*(?:years?|yrs?)\b/gi,
+        (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
+      );
+      out = out.replace(
+        /\b(\d+(?:-\d+)?)\s*\+\s*(?:years?|yrs?)\s+old\b/gi,
+        (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
+      );
+      // Quantified "N years" assertions: a number the verified facts do not
+      // contain can never be corroborated (factNumbers authority). Drop the
+      // number, keep the unit, so the claim stops being a quantified claim.
+      out = out.replace(
+        /\b(\d+(?:-\d+)?)(?:\s*\+)?(?:\s*(?:to|[-–—]))?\s*(?=years?\b|yrs?\b)/gi,
+        (match: string, num: string) => (allowedNumbers.has(num.replaceAll(",", "")) ? match : " "),
+      );
+    }
     values[i] = out.replace(/\s{2,}/g, " ").trim();
   }
 
@@ -2062,7 +2297,7 @@ function scrubTextSurfaces(
         }
       }
     }
-    if (!removed) {
+    if (!removed && flagged.numbers) {
       // A quantified unit can straddle the same way ("5" ends one field,
       // "years" begins the next). The number is the claim — drop it.
       const number = trailingNumber(leftBody);
@@ -2083,7 +2318,7 @@ function scrubTextSurfaces(
   }
 
   surfaces.forEach((surface, index) => {
-    if (defined[index]) surface.write(values[index] ?? "");
+    if (defined[index] && values[index] !== normalized[index]) surface.write(values[index] ?? "");
   });
 }
 
