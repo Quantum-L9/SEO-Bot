@@ -15,10 +15,13 @@
  * (located, with what was observed) can fail a route. Deterministic checks are
  * not judges and block in both modes.
  *
- * The setting is read once from `SEO_BOT_JUDGE_ENFORCEMENT`. An unset or empty
- * value is `advisory`; any other value than the two names is a configuration
- * error, never a silent fallback.
+ * The setting is `SEO_BOT_JUDGE_ENFORCEMENT`, registered in the config gateway
+ * (`src/core/config.ts`): an unset or empty value is `advisory`, and any other
+ * value than the two names fails configuration validation at startup, never a
+ * silent fallback. It is read once per process.
  */
+
+import { getConfig } from "../core/config.js";
 
 export const JUDGE_ENFORCEMENT_ENV = "SEO_BOT_JUDGE_ENFORCEMENT" as const;
 
@@ -27,31 +30,6 @@ export type JudgeEnforcement = (typeof JUDGE_ENFORCEMENT_MODES)[number];
 
 export const DEFAULT_JUDGE_ENFORCEMENT: JudgeEnforcement = "advisory";
 
-/** The configured value is neither `advisory` nor `blocking`. */
-export class JudgeEnforcementConfigError extends Error {
-  readonly code = "JUDGE_ENFORCEMENT_CONFIG_INVALID";
-  constructor(readonly value: string) {
-    super(
-      `${JUDGE_ENFORCEMENT_ENV}="${value}" is not a judge enforcement mode; ` +
-        `expected one of ${JUDGE_ENFORCEMENT_MODES.join(", ")}`,
-    );
-    this.name = "JudgeEnforcementConfigError";
-  }
-}
-
-function isJudgeEnforcement(value: string): value is JudgeEnforcement {
-  return (JUDGE_ENFORCEMENT_MODES as readonly string[]).includes(value);
-}
-
-/** Parse one environment, without caching. */
-export function parseJudgeEnforcement(env: NodeJS.ProcessEnv = process.env): JudgeEnforcement {
-  const raw = env[JUDGE_ENFORCEMENT_ENV];
-  const value = raw?.trim().toLowerCase() ?? "";
-  if (value === "") return DEFAULT_JUDGE_ENFORCEMENT;
-  if (!isJudgeEnforcement(value)) throw new JudgeEnforcementConfigError(raw ?? "");
-  return value;
-}
-
 let cached: JudgeEnforcement | undefined;
 
 /**
@@ -59,11 +37,14 @@ let cached: JudgeEnforcement | undefined;
  * kept for the life of the process: one run never changes mode half way.
  */
 export function judgeEnforcement(): JudgeEnforcement {
-  cached ??= parseJudgeEnforcement();
+  // The config gateway validates the value at boot (an invalid one fails
+  // startup) and applies the advisory default. A config without the field is
+  // a partial test double, never a validated configuration.
+  cached ??= getConfig().SEO_BOT_JUDGE_ENFORCEMENT ?? DEFAULT_JUDGE_ENFORCEMENT;
   return cached;
 }
 
-/** Test seam: forget the cached value so the next read sees the environment. */
+/** Test seam: forget the cached value so the next read sees the configuration. */
 export function resetJudgeEnforcementForTests(): void {
   cached = undefined;
 }

@@ -57,6 +57,7 @@ import {
   ProviderRequestError,
   TaskValidationError,
 } from "../build-intelligence/deepseek-llm.js";
+import { judgeEnforcement } from "../build-intelligence/judge-enforcement.js";
 import { projectLlmAudit } from "../build-intelligence/llm-audit.js";
 import { runPreflight } from "../build-intelligence/preflight.js";
 import {
@@ -96,6 +97,9 @@ import {
   ContentRequirementUnsatisfiedError,
   createStructuredContentPackageWithEvidence,
   PageContentContractInvalidError,
+  STRUCTURED_CONTENT_REPORT_SCHEMA,
+  type StructuredContentEvidence,
+  type StructuredContentReport,
   StructuredContentRouteMismatchError,
   StructuredContentShapeError,
 } from "../build-intelligence/structured-content.js";
@@ -537,7 +541,8 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
           page_content_contract: contract,
           seo_content_blueprint: blueprint,
         },
-        { recorder },
+        // The configured mode, read through the config gateway (ADR-0019).
+        { recorder, judgeEnforcement: judgeEnforcement() },
       );
       assertIntelligenceArtifactIntegrity(artifact);
       await persistBestEffort(artifact);
@@ -554,7 +559,12 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
         recorder,
       });
       reply.header(RUN_ID_HEADER, runId);
-      return reply.status(201).send(artifact);
+      // Additive: the sealed artifact is unchanged (its integrity covers the
+      // payload); the report travels beside it (ADR-0019).
+      return reply.status(201).send({
+        ...artifact,
+        structured_content_report: deliveredReport(reportFromEvidence(evidence)),
+      });
     } catch (error) {
       return failLeg(reply, error, {
         leg: "structured_content",
@@ -749,6 +759,34 @@ function failLeg(
   });
 }
 
+/** The producer's structured-content report, from a sealed run's evidence. */
+function reportFromEvidence(evidence: StructuredContentEvidence): StructuredContentReport {
+  return {
+    schema: STRUCTURED_CONTENT_REPORT_SCHEMA,
+    judge_enforcement: evidence.judge_enforcement ?? "advisory",
+    judge_reports: evidence.judge_reports ?? [],
+    content_warnings: evidence.content_warnings ?? [],
+  };
+}
+
+/**
+ * The report as delivered: each judge report's disposition records that it
+ * was returned to the caller, the one delivery this endpoint performs.
+ */
+function deliveredReport(report: StructuredContentReport): StructuredContentReport {
+  return {
+    ...report,
+    judge_reports: report.judge_reports.map((judgeReport) => ({
+      ...judgeReport,
+      disposition: { ...judgeReport.disposition, returned_to_caller: true },
+    })),
+  };
+}
+
+function reportField(report: StructuredContentReport | undefined): Record<string, unknown> {
+  return report ? { structured_content_report: deliveredReport(report) } : {};
+}
+
 /** Where a provider failure happened, as response fields. */
 function siteFields(site: ProviderFailureSite | null | undefined): Record<string, unknown> {
   if (!site) return {};
@@ -899,10 +937,15 @@ function typedProducerFailure(error: unknown): ProducerFailure | null {
       message: error.message,
       failed_requirements: error.failedRequirements,
       unsupported_claims: error.unsupportedClaims,
+      ...reportField(error.structured_content_report),
     });
   }
   if (error instanceof StructuredContentShapeError) {
-    return failure(422, { error: error.code, message: error.message });
+    return failure(422, {
+      error: error.code,
+      message: error.message,
+      ...reportField(error.structured_content_report),
+    });
   }
   if (error instanceof ArtifactDigestConflictError) {
     return failure(409, { error: error.code, message: error.message });

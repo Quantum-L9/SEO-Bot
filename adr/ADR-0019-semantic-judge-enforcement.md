@@ -40,18 +40,23 @@ serves the organization's signal invariants L9-SIGNAL-001, -003 and -004.
 ## Decision
 
 ### 1. Enforcement is a setting with two values
-`SEO_BOT_JUDGE_ENFORCEMENT` is read once per process
-(`src/build-intelligence/judge-enforcement.ts`):
+`SEO_BOT_JUDGE_ENFORCEMENT` is registered in the config gateway
+(`src/core/config.ts`, lane SB-3a, #185), so an invalid value fails
+configuration validation at startup. `judgeEnforcement()`
+(`src/build-intelligence/judge-enforcement.ts`) reads it through `getConfig()`
+once per process, and the structured-content API passes it to the producer:
 
 | Value | Meaning |
 |---|---|
 | unset or empty | `advisory` |
 | `advisory` | The judge runs and reports. Its findings never fail a route, never consume the route's one authored repair, and never appear in the sealed `validation` block. |
 | `blocking` | The judge is a gate, but only through evidenced findings (section 2). |
-| anything else | `JudgeEnforcementConfigError` (`JUDGE_ENFORCEMENT_CONFIG_INVALID`). There is no silent fallback. |
+| anything else | configuration validation fails at startup. There is no silent fallback. |
 
-A caller may override it per call (`StructuredContentDeps.judgeEnforcement`);
-tests use this to state the mode they assert.
+The producer takes the mode per call (`StructuredContentDeps.judgeEnforcement`);
+the API is its only production caller and always passes the configured value.
+A direct caller that passes none (a unit test) gets `advisory`, and tests pass
+the mode they assert.
 
 Advisory is the default for development and test. Any production use of
 SEO-Bot's structured content requires `blocking`, set explicitly. SEO-Bot does
@@ -141,6 +146,22 @@ In advisory mode a judge objection does not set
 `validation.seo_blueprint_passed` to false: the block describes the gates that
 enforce, and a package is sealed only when they pass. The judge's own verdict
 is carried by its report, never folded into the block.
+
+### 7. Delivery and order of checks
+- The structured-content endpoint returns the producer's report beside the
+  sealed artifact, as one additive top-level field `structured_content_report`
+  (`l9.seo-bot-structured-content-report/v1`: `judge_enforcement`,
+  `judge_reports`, `content_warnings`). The artifact's own fields and its
+  integrity are unchanged; the report is never inside the sealed payload.
+  The typed 422 bodies `CONTENT_REQUIREMENT_UNSATISFIED` and
+  `STRUCTURED_CONTENT_SHAPE_INVALID` keep their fields and add the same report,
+  covering every route judged before the failure. Each judge report delivered
+  this way records `disposition.returned_to_caller: true`.
+- `content_warnings` are the deterministic warnings on the accepted routes
+  (cross-route near-duplicates; exact repeats in functional or FAQ sections):
+  reported, failing nothing.
+- The duplication and copy-hygiene check runs before the judge. A draft it
+  already fails is not judged, and its report is `not_run` with the reason.
 
 ## Rationale
 - An LLM verdict without a located reason can neither be acted on by a repair
