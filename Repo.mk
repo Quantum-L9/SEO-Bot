@@ -54,7 +54,8 @@ REPO_TEST_FAST := \
 	tests/contracts \
 	tests/services/build-intelligence-policy \
 	tests/services/improve-llm-policy \
-	tests/services/llm
+	tests/services/llm \
+	tests/llm
 
 repo-test-fast: ## Bounded PR subset: spec-to-site build path suites
 	$(BIN)/vitest run $(REPO_TEST_FAST)
