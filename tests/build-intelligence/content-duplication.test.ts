@@ -170,7 +170,12 @@ const PROCESS: Readonly<Record<string, string>> = {
 const routeIntro = (routeId: string): string => INTRO[routeId] as string;
 const routeProcess = (routeId: string): string => PROCESS[routeId] as string;
 
-type Defect = "heading-as-quote" | "shared-process" | "near-duplicate" | "build-mechanics";
+type Defect =
+  | "heading-as-quote"
+  | "shared-process"
+  | "near-duplicate"
+  | "near-duplicate-only-unit"
+  | "build-mechanics";
 
 function route(routeId: string, defects: readonly Defect[]): StructuredContentRoute {
   const hero = [
@@ -181,6 +186,9 @@ function route(routeId: string, defects: readonly Defect[]): StructuredContentRo
     ...(defects.includes("build-mechanics")
       ? [{ kind: "paragraph" as const, text: CONTACT_LEAK }]
       : []),
+    ...(defects.includes("near-duplicate-only-unit")
+      ? [{ kind: "paragraph" as const, text: PROCESS_STEP }]
+      : []),
   ];
   const process = defects.includes("shared-process")
     ? [{ kind: "paragraph" as const, text: PROCESS_STEP }]
@@ -189,7 +197,9 @@ function route(routeId: string, defects: readonly Defect[]): StructuredContentRo
           { kind: "paragraph" as const, text: PROCESS_STEP },
           { kind: "paragraph" as const, text: PROCESS_STEP_NEAR },
         ]
-      : [{ kind: "paragraph" as const, text: routeProcess(routeId) }];
+      : defects.includes("near-duplicate-only-unit")
+        ? [{ kind: "paragraph" as const, text: PROCESS_STEP_NEAR }]
+        : [{ kind: "paragraph" as const, text: routeProcess(routeId) }];
   return {
     route_id: routeId,
     path: "/",
@@ -332,8 +342,26 @@ describe("structured content — duplicates are repair evidence inside the one r
     ).toHaveLength(3);
   });
 
-  it("fails typed, with the evidence, when the repair still repeats content (no second repair)", async () => {
+  it("a stubborn same-page duplicate is resolved after the one repair by removing the later paragraph (LIVE-F-7)", async () => {
+    // Converged D6 stands (the duplicate is a finding and goes to the one
+    // repair); the repair returns it unchanged; the later paragraph is then
+    // removed deterministically because its section keeps another block. No
+    // second repair, and the removal is recorded as a warning.
     const { llm, calls } = fakeModel(() => ["near-duplicate"], true);
+    const { artifact, evidence } = await produce(llm, [QAP_ROUTES[0] as (typeof QAP_ROUTES)[0]]);
+    expect(calls).toHaveLength(2);
+    expect(evidence.route_results[0]).toMatchObject({ generation_calls: 2, repair_attempts: 1 });
+    const process = artifact.payload.routes[0]?.sections.find((s) => s.section_id === "process");
+    expect(process?.blocks).toEqual([{ kind: "paragraph", text: PROCESS_STEP }]);
+    expect((evidence.content_warnings ?? []).map((entry) => entry.warning)).toEqual([
+      expect.stringMatching(
+        /^SAME_PAGE_DUPLICATE_REMOVED: sections\.process\.blocks\[1\] \(paragraph\) removed after the one bounded repair: sections\.process\.blocks\[1\] repeated sections\.process\.blocks\[0\] on the same page \(\d+% 3-word-shingle similarity, limit 60%\)/,
+      ),
+    ]);
+  });
+
+  it("fails typed, with the evidence, when the repair still repeats content and the duplicate is its section's only unit (no second repair)", async () => {
+    const { llm, calls } = fakeModel(() => ["near-duplicate-only-unit"], true);
     const error = await produce(llm, [QAP_ROUTES[0] as (typeof QAP_ROUTES)[0]]).catch(
       (caught: unknown) => caught,
     );

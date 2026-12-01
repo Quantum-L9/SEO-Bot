@@ -84,6 +84,10 @@ import {
   describeRequirementConflict,
 } from "./requirement-satisfiability.js";
 import {
+  resolveSamePageDuplicates,
+  samePageDuplicateRepairInstruction,
+} from "./same-page-duplicates.js";
+import {
   type SchemaFailure,
   STRUCTURED_CONTENT_OUTPUT_CONTRACT,
   schemaFailureDetails,
@@ -424,8 +428,10 @@ export async function createStructuredContentPackageWithEvidence(
         ),
       );
     }
-    for (const warning of findContentReport(produced.route, contractRoute, accepted, specFacts)
-      .warnings) {
+    for (const warning of [
+      ...(produced.resolution_warnings ?? []),
+      ...findContentReport(produced.route, contractRoute, accepted, specFacts).warnings,
+    ]) {
       contentWarnings.push({ route_id: contractRoute.route_id, warning });
     }
     // With its contract route, so each unit keeps its section role: an exact
@@ -672,6 +678,8 @@ interface ProducedRoute {
   schema_failure_count: number;
   /** Judge reports for the drafts this call produced (none for a resumed route). */
   judge_reports: JudgeReportV1[];
+  /** Deterministic resolutions applied after the repair, recorded as warnings (LIVE-F-7). */
+  resolution_warnings?: string[];
 }
 
 /** One judged draft, kept until its disposition is known. */
@@ -981,13 +989,53 @@ async function produceRoute(args: {
   }
 
   // 5. Duplicate / copy-hygiene findings that survive the one repair are
-  //    terminal and typed. Nothing is silently deleted to make them pass.
+  //    terminal and typed — with one deterministic last step (LIVE-F-7): when
+  //    every finding left is a same-page DUPLICATE_CONTENT pair, the later,
+  //    redundant unit is removed where that is safe, the result is validated
+  //    again against the whole contract, and each removal is recorded as a
+  //    warning. Nothing is rewritten, and a removal that would break the
+  //    contract leaves the route failing exactly as before.
+  const resolutionWarnings: string[] = [];
+  const remaining = contentFindings(acceptedRoute);
+  if (remaining.length > 0) {
+    const resolution = resolveSamePageDuplicates(acceptedRoute, contractRoute, remaining);
+    let resolvedRoute: StructuredContentRoute | undefined;
+    if (resolution.resolved && structuredContentRouteSchema.safeParse(resolution.route).success) {
+      const resolvedVerdict = (await validateFinalText(resolution.route)).verdict;
+      if (
+        contentFindings(resolution.route).length === 0 &&
+        routePassed(resolution.route, contractRoute, resolvedVerdict)
+      ) {
+        resolvedRoute = resolution.route;
+        verdict = resolvedVerdict;
+      }
+    }
+    if (resolvedRoute && resolution.resolved) {
+      logger.info(
+        { routeId: contractRoute.route_id, removals: resolution.removals },
+        "Removed same-page duplicates left after the one bounded repair",
+      );
+      acceptedRoute = resolvedRoute;
+      resolutionWarnings.push(...resolution.removals);
+    } else {
+      logger.warn(
+        {
+          routeId: contractRoute.route_id,
+          reason: resolution.resolved
+            ? "the route no longer satisfies its contract once the duplicate is removed"
+            : resolution.reason,
+        },
+        "Same-page duplicates not resolved deterministically",
+      );
+    }
+  }
   try {
     assertNoContentFindings(contractRoute.route_id, contentFindings(acceptedRoute));
   } catch (error) {
     throw error instanceof ContentRequirementUnsatisfiedError ? withReports(error) : error;
   }
   return {
+    ...(resolutionWarnings.length > 0 ? { resolution_warnings: resolutionWarnings } : {}),
     route: acceptedRoute,
     verdict: groundedVerdict(acceptedRoute, contractRoute, verdict),
     repaired: true,
@@ -1519,7 +1567,9 @@ export function renderRequirementChecklist(
       : "Do not state any number of years, projects, clients, staff, response time, warranty term, price, rating or founding year: no verified fact supplies one.",
     "Never repeat a paragraph, list item or FAQ answer, and never restate a heading as body copy. " +
       "The one exception is a business fact quoted verbatim from the contract (a stage definition, " +
-      "a named offer, a tagline): it may appear on several routes and must never be reworded.",
+      "a named offer, a tagline): it may appear on several routes and must never be reworded. On " +
+      "one page, quote such a fact verbatim once; anywhere else on the same page (an FAQ answer, " +
+      "a list item), say it in other words.",
     "An eyebrow is optional. Never set sections[].eyebrow, or a short line of body copy, to the " +
       "section's component_class or section_id written as words (component_class " +
       '"revops_activation" never becomes the eyebrow "RevOps Activation"): the rendered checker ' +
@@ -1689,6 +1739,8 @@ function repairTarget(
     case "unsupported_quote_attribution":
       return quoteAttributionRepair(subject);
     case "duplicate_content":
+      // A same-page pair gets both locations and which one to rewrite (LIVE-F-7).
+      return only(samePageDuplicateRepairInstruction(classified.message) ?? classified.message);
     case "heading_restated":
     case "internal_label":
       // The finding already names the exact location, the repeated text and
