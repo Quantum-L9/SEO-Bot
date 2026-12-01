@@ -307,6 +307,21 @@ export function blueprintRequirementConflicts(
       ),
     );
   });
+  // Target topics reach the writer inside contract_route (search_context.topics)
+  // though no gate checks them on copy; a reclassified target entity lands here
+  // (LIVE-F-11). Judged as topics: stemmed tokens, so "lead endpoint" is caught.
+  route.targets.topics.forEach((topic, index) => {
+    conflicts.push(
+      ...phraseConflicts(
+        route.route_id,
+        `targets.topics[${index}]`,
+        topic,
+        "tokens",
+        rules,
+        "blueprint",
+      ),
+    );
+  });
   for (const requirement of route.requirements) {
     const at = `requirements[${requirement.requirement_id}]`;
     const fields = [
@@ -392,6 +407,7 @@ export function resolveBlueprintRoute(
     targets: {
       ...route.targets,
       entities: route.targets.entities.filter((_, index) => keep(`targets.entities[${index}]`)),
+      topics: route.targets.topics.filter((_, index) => keep(`targets.topics[${index}]`)),
     },
     requirements: route.requirements.map((requirement) => {
       const at = `requirements[${requirement.requirement_id}]`;
@@ -468,23 +484,29 @@ export function describeForbiddenClaimInFact(entry: ForbiddenClaimInFact): strin
 
 /* ── Composed entities are topics (LIVE-F-9) ───────────────────────────────── */
 
-/** One entity the blueprint model composed, moved to the topic field. */
+/**
+ * One entity the blueprint model composed and no verified fact names: moved to
+ * the topic field, or, when it has no word a topic could be covered by, kept
+ * a literal entity.
+ */
 export interface ReclassifiedEntity {
   route_id: string;
   /** Where the entity was, e.g. `requirements[crm-trust].required_entities[0]`. */
   location: string;
-  /** Where it now is, e.g. `requirements[crm-trust].required_topics`. */
-  moved_to: string;
+  /** Where it now is, e.g. `requirements[crm-trust].required_topics`; null when kept literal. */
+  moved_to: string | null;
   phrase: string;
 }
 
-/** One line naming the route, the phrase, where it moved and why. */
+/** One line naming the route, the phrase, where it went and why. */
 export function describeReclassifiedEntity(entry: ReclassifiedEntity): string {
-  return (
+  const subject =
     `route "${entry.route_id}" ${entry.location} "${entry.phrase}" is not named in the ` +
-    "verified facts (business name, services, offers, stages, products), so it is covered " +
-    `as a topic, by its words, in ${entry.moved_to}`
-  );
+    "verified facts (business name, services, offers, stages, products)";
+  return entry.moved_to === null
+    ? `${subject}, but it has no word a topic is covered by (every word is three letters or ` +
+        "fewer, or a stopword), so it stays a literal entity"
+    : `${subject}, so it is covered as a topic, by its words, in ${entry.moved_to}`;
 }
 
 /**
@@ -496,7 +518,12 @@ export function describeReclassifiedEntity(entry: ReclassifiedEntity): string {
  * fact names (isNamedInFacts) is moved to its requirement's topics (target
  * entities to target topics), where coverage is by its significant words.
  * Nothing is dropped: the page must still cover it, and the satisfiability
- * checks then judge it as a topic. Named entities stay literal.
+ * checks then judge it as a topic. Named entities stay literal, and so does a
+ * composed phrase with no significant token, which a topic could not cover.
+ *
+ * "Named" is judged against every verified fact the REQUEST carries, not only
+ * the route's own: a business name, service line or offer is named site-wide,
+ * so a route need not carry the fact to name it (CTO note, LIVE-F-11).
  */
 export function reclassifyComposedEntities(
   route: SEOContentBlueprintRoute,
@@ -515,11 +542,16 @@ export function reclassifyComposedEntities(
         named.push(phrase);
         return;
       }
-      composed.push(phrase);
+      // A topic is covered by its significant tokens, and the coverage check
+      // skips a topic with none, so "3D CRM" as a topic would cover nothing.
+      // It stays literal: covered as written, as today (LIVE-F-11).
+      const keepLiteral = significantTokens(phrase).length === 0;
+      if (keepLiteral) named.push(phrase);
+      else composed.push(phrase);
       reclassified.push({
         route_id: route.route_id,
         location: `${at}[${index}]`,
-        moved_to: movedTo,
+        moved_to: keepLiteral ? null : movedTo,
         phrase,
       });
     });

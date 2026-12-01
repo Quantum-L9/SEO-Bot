@@ -526,10 +526,12 @@ export async function createSEOContentBlueprintWithEvidence(
       }
     }
     for (const entry of acceptedReclassified) {
-      requirementWarnings.push(`REQUIREMENT_RECLASSIFIED: ${describeReclassifiedEntity(entry)}`);
+      const code =
+        entry.moved_to === null ? "REQUIREMENT_KEPT_LITERAL" : "REQUIREMENT_RECLASSIFIED";
+      requirementWarnings.push(`${code}: ${describeReclassifiedEntity(entry)}`);
       logger.warn(
         { clientId: request.client_id, buildId: request.build_id, routeId: entry.route_id },
-        "REQUIREMENT_RECLASSIFIED: a composed entity is covered as a topic; see requirement_warnings",
+        `${code}: a composed entity was reclassified or kept literal; see requirement_warnings`,
       );
     }
     for (const conflict of acceptedDrops) {

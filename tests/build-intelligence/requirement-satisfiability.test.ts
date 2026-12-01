@@ -397,6 +397,7 @@ describe("blueprint acceptance: requirements are satisfiable by construction", (
     expect(evidence.requirement_warnings).toEqual([
       'REQUIREMENT_RECLASSIFIED: route "contact" targets.entities[1] "lead endpoint" is not named in the verified facts (business name, services, offers, stages, products), so it is covered as a topic, by its words, in targets.topics',
       'REQUIREMENT_RECLASSIFIED: route "contact" requirements[contact-honesty].required_entities[0] "lead endpoint" is not named in the verified facts (business name, services, offers, stages, products), so it is covered as a topic, by its words, in requirements[contact-honesty].required_topics',
+      'REQUIREMENT_DROPPED: route "contact" targets.topics[1] requires "lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
       'REQUIREMENT_DROPPED: route "contact" requirements[contact-honesty].required_topics[1] requires "verified HTTPS lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
       'REQUIREMENT_DROPPED: route "contact" requirements[contact-honesty].required_topics[2] requires "lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
     ]);
@@ -1034,5 +1035,66 @@ describe("LIVE-F-9: an entity no verified fact names is covered as a topic", () 
     for (const route of QAP.blueprint_routes) {
       expect(reclassifyComposedEntities(route, QAP.business_facts).reclassified).toEqual([]);
     }
+  });
+});
+
+/* ── LIVE-F-11: audit of #203 ─────────────────────────────────────────────── */
+
+describe("LIVE-F-11: reclassification hardening", () => {
+  it("a target entity 'lead endpoint', reclassified to target topics, is still dropped there", () => {
+    const route = blueprintRoute();
+    const { route: moved } = reclassifyComposedEntities(route, FACTS);
+    expect(moved.targets.topics).toContain("lead endpoint");
+    const resolution = resolveBlueprintRoute(moved, FACTS);
+    expect(resolution.dropped.map((c) => [c.location, c.rule, c.conflicts_with])).toContainEqual([
+      "targets.topics[1]",
+      "build_mechanics",
+      "endpoint",
+    ]);
+    expect(resolution.route.targets.topics).not.toContain("lead endpoint");
+    expect(resolution.route.targets.topics).toEqual(["engagement options"]);
+  });
+
+  it("a target topic naming every word of a forbidden claim is dropped too", () => {
+    const route = blueprintRoute({
+      targets: {
+        primary_query: "contact quantum ai partners",
+        supporting_queries: [],
+        topics: ["live interactive 3D demo of a deployed customer graph"],
+        entities: ["Quantum AI Partners"],
+      },
+    });
+    const resolution = resolveBlueprintRoute(route, FACTS);
+    expect(
+      resolution.dropped.filter((c) => c.location.startsWith("targets.topics")).map((c) => c.rule),
+    ).toEqual(["forbidden_claim_words"]);
+    expect(resolution.route.targets.topics).toEqual([]);
+  });
+
+  it("'3D CRM' has no significant token, so it stays a literal entity, recorded as such", () => {
+    const route = blueprintRoute();
+    route.requirements[0].required_entities = ["Quantum AI Partners", "3D CRM"];
+    const { route: kept, reclassified } = reclassifyComposedEntities(route, FACTS);
+    expect(kept.requirements[0].required_entities).toEqual(["Quantum AI Partners", "3D CRM"]);
+    expect(kept.requirements[0].required_topics).not.toContain("3D CRM");
+    const entry = reclassified.find((e) => e.phrase === "3D CRM");
+    expect(entry?.moved_to).toBeNull();
+    expect(describeReclassifiedEntity(entry as NonNullable<typeof entry>)).toContain(
+      "so it stays a literal entity",
+    );
+  });
+
+  it("acceptance records '3D CRM' as REQUIREMENT_KEPT_LITERAL, not as covered by a topic", async () => {
+    const route = blueprintRoute();
+    route.requirements[0].required_entities = ["Quantum AI Partners", "3D CRM"];
+    const { llm } = blueprintLlm(() => route);
+    const { artifact, evidence } = await createSEOContentBlueprintWithEvidence(
+      firstPartyRequest(),
+      { llm },
+    );
+    expect(artifact.payload.routes[0].requirements[0].required_entities).toContain("3D CRM");
+    const kept = (evidence.requirement_warnings ?? []).filter((w) => w.includes('"3D CRM"'));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(/^REQUIREMENT_KEPT_LITERAL: /);
   });
 });
