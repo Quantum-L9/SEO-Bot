@@ -130,15 +130,13 @@ const lower = (value: string): string => value.toLowerCase().replace(/\s+/g, " "
  *
  *   - literal (entities, and a proof with no significant token): the copy
  *     carries the phrase verbatim, so the phrase's own words are read. A
- *     plural ("webhooks") is a different word to the copy rule and passes it.
+ *     plural ("webhooks") fails the copy rule as its singular does (D20).
  *   - tokens (topics, proof): the writer is given the phrase's STEMMED
  *     significant tokens and told to use them as written
  *     (structured-content.ts sectionInstructions), so those tokens are read.
  *     "lead endpoints" gives the writer "endpoint", which the rule rejects, so
  *     it is refused exactly as "lead endpoint" is (LIVE-F-4, CTO remediation).
- *
- * Open finding, not changed here: the copy rule itself lets plural mechanics
- * words through ("our endpoints", "webhooks" pass BUILD_MECHANICS_IN_COPY).
+
  */
 function mechanicsTermIn(
   phrase: string,
