@@ -25,10 +25,12 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type {
-  PageContentContractRoute,
-  StructuredContentRoute,
-  VerifiedBusinessFact,
+import {
+  type PageContentContractRoute,
+  type StructuredContentRoute,
+  specFactIndex,
+  type VerifiedBusinessFact,
+  withoutSpecFactSentences,
 } from "@quantum-l9/bot-interop";
 
 function collectSectionProse(section: StructuredContentRoute["sections"][number]): string {
@@ -91,6 +93,32 @@ export function wholeWordPattern(term: string, flags = "gu"): RegExp {
 /** Whether `text` contains `term` as a whole word. */
 export function containsWholeWord(text: string, term: string): boolean {
   return wholeWordPattern(term, "u").test(text);
+}
+
+/**
+ * Whether `text` carries `claim` as the forbidden-claim gate reads copy: the
+ * whole claim, normalized, as whole words, regardless of negation. One
+ * definition for the copy gate and the blueprint stage (LIVE-F-3 ruling 1).
+ */
+export function containsForbiddenClaim(text: string, claim: string): boolean {
+  const normalized = normalize(claim);
+  return normalized.trim().length > 0 && containsWholeWord(normalize(text), normalized);
+}
+
+/**
+ * Copy with every sentence that restates a verified fact verbatim removed,
+ * for the forbidden-claim gate only (LIVE-F-3 ruling 2, Campaign 8 D14): the
+ * client's own fact may be restated word for word even when it contains a
+ * phrase the route forbids ("... not a guaranteed result"). Matching is the
+ * shared spec-fact helper the duplicate rules use (bot-interop
+ * converged-rules), so "verbatim" means the same thing in every rule. Every
+ * model-written sentence is kept unchanged and judged exactly as before.
+ */
+export function withoutVerifiedFactSentences(
+  text: string,
+  facts: readonly VerifiedBusinessFact[],
+): string {
+  return withoutSpecFactSentences(text, specFactIndex(facts.map((fact) => fact.value)));
 }
 
 /* ── Verified URLs ───────────────────────────────────────────────────────────
@@ -543,8 +571,12 @@ export function checkRouteGrounding(
   }
 
   // 4. Explicitly forbidden claims from the contract.
+  //    A sentence that restates a verified fact verbatim is the client's own
+  //    words, not a claim the model made (ruling LIVE-F-3): it is left out of
+  //    this check only. A model-written sentence fails as before, negated or not.
+  const modelWritten = normalize(withoutVerifiedFactSentences(text, contractRoute.business_facts));
   for (const forbidden of checklist.forbidden_claims) {
-    if (containsWholeWord(haystack, normalize(forbidden))) {
+    if (containsWholeWord(modelWritten, normalize(forbidden))) {
       failures.push(`${route.route_id}: contains forbidden claim "${forbidden}"`);
     }
   }
