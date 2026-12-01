@@ -26,7 +26,10 @@
  */
 
 import {
+  isSpecFactVerbatim,
+  normalizeRenderedText,
   type PageContentContractRoute,
+  type SpecFactIndex,
   type StructuredContentRoute,
   specFactIndex,
   type VerifiedBusinessFact,
@@ -117,8 +120,52 @@ export function containsForbiddenClaim(text: string, claim: string): boolean {
 export function withoutVerifiedFactSentences(
   text: string,
   facts: readonly VerifiedBusinessFact[],
+  claim: string,
 ): string {
-  return withoutSpecFactSentences(text, specFactIndex(facts.map((fact) => fact.value)));
+  return withoutSpecFactSentences(text, verifiedFactIndexFor(facts, claim));
+}
+
+/**
+ * The verified fact texts (whole values and their sentences, as the shared
+ * spec-fact index holds them) that may exempt a sentence from one forbidden
+ * claim: only those LONGER than the claim (LIVE-F-5). A fact whose whole text
+ * is the claim itself ("Live demo") restates nothing beyond the claim, so a
+ * heading "Live demo" or a paragraph "Live demo!" is the claim written as copy
+ * and still fails. Lengths compare in the index's own normalization.
+ */
+export function verifiedFactIndexFor(
+  facts: readonly VerifiedBusinessFact[],
+  claim: string,
+): SpecFactIndex {
+  const index = specFactIndex(facts.map((fact) => fact.value));
+  const claimLength = normalizeRenderedText(claim).length;
+  return { texts: new Set([...index.texts].filter((text) => text.length > claimLength)) };
+}
+
+/**
+ * Sentence split of one single-line text. Mirrors the converged-rules split
+ * (bot-interop sentencesOf, not exported) for text whose whitespace is already
+ * collapsed, so rejoining with one space reproduces the text exactly.
+ */
+function sentencesOfLine(text: string): string[] {
+  return text.split(/(?<=[.!?])\s+/);
+}
+
+/**
+ * Apply `edit` to each model-written sentence of a single-line text, leaving
+ * every sentence that restates an indexed verified fact verbatim exactly as
+ * written (LIVE-F-5: the remediation scrub never rewrites the client's words).
+ */
+export function mapModelWrittenSentences(
+  text: string,
+  index: SpecFactIndex,
+  edit: (sentence: string) => string,
+): string {
+  if (index.texts.size === 0) return edit(text);
+  if (isSpecFactVerbatim(text, index)) return text;
+  return sentencesOfLine(text)
+    .map((sentence) => (isSpecFactVerbatim(sentence, index) ? sentence : edit(sentence)))
+    .join(" ");
 }
 
 /* ── Verified URLs ───────────────────────────────────────────────────────────
@@ -574,8 +621,11 @@ export function checkRouteGrounding(
   //    A sentence that restates a verified fact verbatim is the client's own
   //    words, not a claim the model made (ruling LIVE-F-3): it is left out of
   //    this check only. A model-written sentence fails as before, negated or not.
-  const modelWritten = normalize(withoutVerifiedFactSentences(text, contractRoute.business_facts));
+  //    Only a fact text longer than the claim exempts (LIVE-F-5).
   for (const forbidden of checklist.forbidden_claims) {
+    const modelWritten = normalize(
+      withoutVerifiedFactSentences(text, contractRoute.business_facts, forbidden),
+    );
     if (containsWholeWord(modelWritten, normalize(forbidden))) {
       failures.push(`${route.route_id}: contains forbidden claim "${forbidden}"`);
     }
