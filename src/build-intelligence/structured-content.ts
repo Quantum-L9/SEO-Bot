@@ -52,6 +52,7 @@ import {
   routeRequirementChecklist,
   SUBSTANCE_MIN_WORDS,
   unsatisfiedProofRequirements,
+  withoutVerifiedFactSentences,
 } from "./claim-grounding.js";
 import {
   BUILD_MECHANICS_TERMS,
@@ -1307,7 +1308,11 @@ async function generateRoute(
     "proof-signaling phrases (proven, measurable outcomes, measurable results, " +
     "immediate value, industry-leading, best-in-class, trusted by) unless a " +
     "verified fact asserts them — write concrete, specific prose about " +
-    "methodology, process, and approach instead. Cover the " +
+    "methodology, process, and approach instead. The contract route's purpose (and " +
+    "this_route_subject, built from it) is the builder's instruction for this page, " +
+    "not copy: never quote or paraphrase it into the page, and never restate a " +
+    "prohibition it gives (a purpose saying 'No live demo claim' means: write nothing " +
+    "about a live demo). Cover the " +
     "required topics, answer the required questions, and satisfy the proof " +
     "requirements. THE requirement_checklist IS WHAT THE VALIDATOR CHECKS, word for " +
     "word: follow every instruction in it literally. 'Exact phrases' and 'exact words' " +
@@ -1461,6 +1466,24 @@ function sectionInstructions(section: RouteRequirementChecklist["sections"][numb
 }
 
 /**
+ * The forbidden-claim instruction (LIVE-F-3 ruling 4). The gate matches a
+ * forbidden claim whole and regardless of negation, so "this is not a live
+ * demo" fails exactly as "live demo" does; the writer is told to state the
+ * business truth in other words. The one exception the gate allows is a
+ * verified fact restated verbatim. Prompt guidance only: the gate and its
+ * verbatim exemption do not depend on the model following it.
+ */
+export function forbiddenClaimInstructions(forbiddenClaims: readonly string[]): string[] {
+  if (forbiddenClaims.length === 0) return [];
+  return [
+    `Never write these forbidden claims anywhere, not even in the negative: ${quoteList(forbiddenClaims)}. ` +
+      "A sentence such as 'this is not a live demo' fails exactly as 'live demo' does. State the " +
+      "business truth in other words instead ('this page shows a conceptual illustration'). The " +
+      "one exception is a verified business fact quoted verbatim, as a whole sentence, word for word.",
+  ];
+}
+
+/**
  * The requirement checklist in plain terms, for the generation prompt. It is
  * rendered from `routeRequirementChecklist`, which the validator also reads,
  * so every deterministic check has an instruction here.
@@ -1473,7 +1496,6 @@ export function renderRequirementChecklist(
   route_instructions: string[];
 } {
   const neverWrite = [
-    ...checklist.forbidden_claims,
     ...checklist.ungrounded_claim_tokens,
     ...checklist.ungrounded_magnitude_phrases,
     ...checklist.placeholder_markers,
@@ -1489,6 +1511,7 @@ export function renderRequirementChecklist(
         ? ` The description must satisfy: ${quoteList(checklist.metadata.description)}.`
         : ""),
     `Never write any of these words or phrases anywhere (title, sections, faqs, links): ${quoteList(neverWrite)}.`,
+    ...forbiddenClaimInstructions(checklist.forbidden_claims),
     checklist.verified_numbers.length > 0
       ? `A number in any claim about years, projects, clients, team size, response time, warranty term, price, rating or founding year must be one of: ${quoteList(checklist.verified_numbers)}.`
       : "Do not state any number of years, projects, clients, staff, response time, warranty term, price, rating or founding year: no verified fact supplies one.",
@@ -1811,7 +1834,8 @@ function routeSpecificFraming(
       instruction:
         "These components and FAQ questions also appear on earlier routes. Keep the structure, " +
         "never the words: tie every step, item and answer to this route's subject " +
-        "(this_route_subject), so each reads as written for this page. A repeated FAQ question " +
+        "(this_route_subject), so each reads as written for this page. this_route_subject is " +
+        "guidance about the page's subject, never text to quote. A repeated FAQ question " +
         "gets a new answer for this route's context, never the earlier route's answer.",
       this_route_subject: `${contractRoute.purpose} (${contractRoute.search_context.primary_query})`,
       shared_components,
@@ -1924,7 +1948,7 @@ export function applyDeterministicRemediation(
   //    ("we come the when the schedule allows").
   const flagged = verdictFlags(verdict, contractRoute);
   if (flagged.tokens.size > 0 || flagged.numbers || flagged.forbidden.length > 0) {
-    scrubTextSurfaces(route, corpus, allowedNumbers, flagged);
+    scrubTextSurfaces(route, corpus, allowedNumbers, flagged, contractRoute.business_facts);
   }
 
   // b. Never render an identifier-shaped fact value into prose.
@@ -2321,6 +2345,7 @@ function scrubTextSurfaces(
   corpus: string,
   allowedNumbers: Set<string>,
   flagged: GroundingFlags,
+  facts: PageContentContractRoute["business_facts"],
 ): void {
   const tokens = [...CREDENTIAL_CLAIM_TOKENS, ...MAGNITUDE_PHRASES].filter((token) =>
     flagged.tokens.has(token),
@@ -2365,11 +2390,17 @@ function scrubTextSurfaces(
       out = out.replace(new RegExp(String.raw`\b[a-z0-9]*${flexible}[a-z0-9]*\b`, "gi"), " ");
     }
     // Forbidden claims: the deterministic check flags them wherever the
-    // phrase appears; remove the same maximal-word way, with NO corpus
-    // guard — a forbidden phrase is forbidden even if a fact contains it
-    // (golden run #55).
+    // phrase appears in model-written copy; remove the same maximal-word way,
+    // with NO corpus guard — a forbidden phrase is forbidden even if a fact
+    // contains it (golden run #55). A surface that carries the phrase only
+    // inside a verified fact restated verbatim is not touched (LIVE-F-3: the
+    // gate does not flag it, and removing it would break the client's words).
+    const modelWritten =
+      forbidden.length > 0
+        ? withoutVerifiedFactSentences(out, facts).toLowerCase().replace(/\s+/g, " ")
+        : "";
     for (const phrase of forbidden) {
-      if (!haystack.includes(phrase)) continue;
+      if (!haystack.includes(phrase) || !modelWritten.includes(phrase)) continue;
       const flexible = escapeRegex(phrase).replaceAll(" ", String.raw`\s+`);
       out = out.replace(new RegExp(String.raw`\b[a-z0-9]*${flexible}[a-z0-9]*\b`, "gi"), " ");
     }
