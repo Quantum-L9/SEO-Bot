@@ -60,6 +60,11 @@ import {
   getDeepSeekBuildIntelligenceLlm,
 } from "./deepseek-llm.js";
 import { PRODUCER } from "./producer.js";
+import {
+  describeRequirementConflict,
+  type RequirementConflict,
+  resolveBlueprintRoute,
+} from "./requirement-satisfiability.js";
 import { type GlobalRouteIntentRoute, seoContentBlueprintRoutesSchema } from "./schema-guards.js";
 import {
   batchOutputContract,
@@ -300,6 +305,12 @@ export interface SEOContentBlueprintEvidence {
   batch_size: number;
   batch_count: number;
   completed_batches: number;
+  /**
+   * One line per requirement phrase dropped at acceptance because no copy
+   * could carry it (requirement-satisfiability.ts): it names the route, the
+   * requirement and the copy rule it contradicted. Absent when none was.
+   */
+  requirement_warnings?: string[];
 }
 
 export interface SEOContentBlueprintResult {
@@ -407,6 +418,7 @@ export async function createSEOContentBlueprintWithEvidence(
   // ── PHASE B — deterministic route batches (the LLM never chooses batching) ──
   const batches = chunkRoutes(request.routes, SEO_BLUEPRINT_BATCH_SIZE);
   const producedById = new Map<string, SEOContentBlueprintRoute>();
+  const requirementWarnings: string[] = [];
   let completedBatches = 0;
   for (const [batchIndex, batch] of batches.entries()) {
     let batchRoutes: SEOContentBlueprintRoute[];
@@ -417,6 +429,9 @@ export async function createSEOContentBlueprintWithEvidence(
     // apart from a failed call (see describeBatchFailure).
     const batchValidation: { lastError: unknown } = { lastError: undefined };
     const availableSlotsByRoute = availableSlotsForBatch(batch);
+    // Requirements dropped by the attempt that was accepted: a rejected first
+    // reply's drops are never recorded (each attempt overwrites this).
+    let acceptedDrops: RequirementConflict[] = [];
     try {
       batchRoutes = await llm.strategizeJson<SEOContentBlueprintRoute[]>({
         clientId: request.client_id,
@@ -452,10 +467,13 @@ export async function createSEOContentBlueprintWithEvidence(
         ),
         validate: (value) => {
           try {
-            return reconcileBatch(value, batch, allRouteIds, intentById, {
+            const reconciled = reconcileBatch(value, batch, allRouteIds, intentById, {
               firstParty: !landscape,
               availableSlotsByRoute,
+              businessFacts: request.business_facts,
             });
+            acceptedDrops = reconciled.dropped;
+            return reconciled.routes;
           } catch (validationError) {
             batchValidation.lastError = validationError;
             throw validationError;
@@ -480,6 +498,14 @@ export async function createSEOContentBlueprintWithEvidence(
     }
     for (const route of batchRoutes) {
       producedById.set(route.route_id, route);
+    }
+    for (const conflict of acceptedDrops) {
+      const warning = `REQUIREMENT_DROPPED: ${describeRequirementConflict(conflict)}; a requirement no copy can satisfy is not a requirement`;
+      requirementWarnings.push(warning);
+      logger.warn(
+        { clientId: request.client_id, buildId: request.build_id, routeId: conflict.route_id },
+        warning,
+      );
     }
     completedBatches += 1;
   }
@@ -562,6 +588,7 @@ export async function createSEOContentBlueprintWithEvidence(
       batch_size: SEO_BLUEPRINT_BATCH_SIZE,
       batch_count: batches.length,
       completed_batches: completedBatches,
+      ...(requirementWarnings.length > 0 ? { requirement_warnings: requirementWarnings } : {}),
     },
   };
 }
@@ -700,8 +727,10 @@ function reconcileBatch(
   options: {
     firstParty: boolean;
     availableSlotsByRoute?: ReadonlyMap<string, readonly ContentSlot[]>;
+    /** The request's verified facts: they decide which build-mechanics terms are grounded. */
+    businessFacts: VerifiedBusinessFact[];
   },
-): SEOContentBlueprintRoute[] {
+): { routes: SEOContentBlueprintRoute[]; dropped: RequirementConflict[] } {
   // Slot vocabulary is enforced here: `target_slots` is a zod enum over the
   // shared ContentSlot union, so an invented slot name fails the parse.
   const parsed = seoContentBlueprintRoutesSchema.parse(value);
@@ -757,7 +786,34 @@ function reconcileBatch(
     }
   }
   assertTargetSlotsAvailable(routes, options.availableSlotsByRoute ?? new Map());
-  return routes;
+  return resolveRequirementConflicts(routes, options.businessFacts);
+}
+
+/**
+ * Requirement satisfiability at acceptance (CTO ruling, c8-live-2): a
+ * requirement that names build-mechanics vocabulary is dropped and recorded;
+ * one that demands a claim the same route forbids is thrown, so the model
+ * repairs it inside the batch's one bounded repair, and a repair that still
+ * contradicts fails the batch typed (SEO_CONTENT_BLUEPRINT_BATCH_INVALID) —
+ * before any structured-content call is paid for.
+ */
+function resolveRequirementConflicts(
+  routes: SEOContentBlueprintRoute[],
+  facts: VerifiedBusinessFact[],
+): { routes: SEOContentBlueprintRoute[]; dropped: RequirementConflict[] } {
+  const resolutions = routes.map((route) => resolveBlueprintRoute(route, facts));
+  const unresolved = resolutions.flatMap((resolution) => resolution.unresolved);
+  if (unresolved.length > 0) {
+    throw new Error(
+      `Requirement contradicts a copy rule on the same route (a requirement must be satisfiable by copy that passes every rule; drop or rewrite it): ${unresolved
+        .map(describeRequirementConflict)
+        .join("; ")}`,
+    );
+  }
+  return {
+    routes: resolutions.map((resolution) => resolution.route),
+    dropped: resolutions.flatMap((resolution) => resolution.dropped),
+  };
 }
 
 /**
