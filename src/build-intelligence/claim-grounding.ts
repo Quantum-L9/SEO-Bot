@@ -152,6 +152,33 @@ function sentencesOfLine(text: string): string[] {
 }
 
 /**
+ * Whether `span` lies inside a sentence of `text` that restates a verified
+ * fact verbatim and is longer than the span: the sentences the forbidden-claim
+ * gate exempts (LIVE-F-3, LIVE-F-5). A sentence that is only the span (a bare
+ * "Live demo" fact) is not one.
+ */
+export function isInsideVerbatimFactSentence(
+  text: string,
+  span: string,
+  facts: readonly VerifiedBusinessFact[],
+): boolean {
+  const needle = normalizeRenderedText(span);
+  if (!needle) return false;
+  const index = specFactIndex(facts.map((fact) => fact.value));
+  if (index.texts.size === 0) return false;
+  return text.split("\n").some((line) =>
+    sentencesOfLine(line.replace(/\s+/g, " ").trim()).some((sentence) => {
+      const normalized = normalizeRenderedText(sentence);
+      return (
+        normalized.length > needle.length &&
+        normalized.includes(needle) &&
+        isSpecFactVerbatim(sentence, index)
+      );
+    }),
+  );
+}
+
+/**
  * Apply `edit` to each model-written sentence of a single-line text, leaving
  * every sentence that restates an indexed verified fact verbatim exactly as
  * written (LIVE-F-5: the remediation scrub never rewrites the client's words).

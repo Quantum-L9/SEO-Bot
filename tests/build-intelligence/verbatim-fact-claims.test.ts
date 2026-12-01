@@ -38,6 +38,11 @@ import {
   describeForbiddenClaimInFact,
   forbiddenClaimsInFacts,
 } from "../../src/build-intelligence/requirement-satisfiability.js";
+import type { ParsedContentValidationVerdict } from "../../src/build-intelligence/schema-guards.js";
+import {
+  buildSemanticJudgeReport,
+  verifyJudgeFindings,
+} from "../../src/build-intelligence/semantic-judge-report.js";
 import { createSEOContentBlueprintWithEvidence } from "../../src/build-intelligence/seo-content-blueprint.js";
 import {
   applyDeterministicRemediation,
@@ -419,5 +424,77 @@ describe("LIVE-F-5 (2): the remediation scrub rewrites model-written sentences o
     const remediated = applyDeterministicRemediation(route, verdict, contractRoute());
     const [paragraph] = remediated.sections[0].blocks as Array<{ text: string }>;
     expect(paragraph.text).toBe(`${SALES_PROMISE} Every engagement is scoped first.`);
+  });
+});
+
+/* ── LIVE-F-6: the advisory judge on a verbatim fact ─────────────────────────── */
+
+/** A judge reply with one critical forbidden-claim finding quoting `span`. */
+function judgeReply(span: string): ParsedContentValidationVerdict {
+  return {
+    contract_passed: false,
+    seo_blueprint_passed: false,
+    unsupported_claims: [],
+    failed_requirements: [],
+    findings: [
+      {
+        criterion: "forbidden_claim",
+        section_id: "overview",
+        quoted_span: span,
+        requirement_id: null,
+        observed: span,
+        reason: "the copy mentions a guaranteed result, which the route forbids",
+        severity: "critical",
+        confidence: 0.9,
+        suggested_direction: "content",
+      },
+    ],
+    passes: [],
+    not_assessed: [],
+  } as unknown as ParsedContentValidationVerdict;
+}
+
+const judged = (route: StructuredContentRoute, enforcement: "advisory" | "blocking") => {
+  const reply = judgeReply("guaranteed result");
+  const verified = verifyJudgeFindings(reply, route, contractRoute(), enforcement);
+  const report = buildSemanticJudgeReport({
+    build_id: "live-f-6",
+    route,
+    contract_route: contractRoute(),
+    contract_payload_digest: "a".repeat(64),
+    enforcement,
+    outcome: { status: "replied", reply },
+    verified,
+  });
+  return { verified, report };
+};
+
+describe("LIVE-F-6: an advisory judge finding on a verbatim verified fact is a note", () => {
+  it("advisory: the finding against the sales-promise fact restated verbatim is info, and the report does not fail", () => {
+    const route = copy("Quantum AI Partners scopes each engagement.", SALES_PROMISE);
+    expect(forbiddenFailures(route)).toEqual([]);
+    const { verified, report } = judged(route, "advisory");
+    expect(verified[0].finding.severity).toBe("info");
+    expect(verified[0].finding.reason).toContain("verified fact restated verbatim; not a failure");
+    expect(verified[0].blocks_in_blocking_mode).toBe(false);
+    expect(report.verdict.overall).not.toBe("fail");
+    expect(report.findings).toHaveLength(1);
+  });
+
+  it("advisory: the same finding against model-written copy keeps its severity", () => {
+    const route = copy("Every engagement delivers a guaranteed result.");
+    expect(forbiddenFailures(route)).toEqual([
+      '/crm-transformation: contains forbidden claim "guaranteed result"',
+    ]);
+    const { verified, report } = judged(route, "advisory");
+    expect(verified[0].finding.severity).toBe("critical");
+    expect(report.verdict.overall).toBe("fail");
+  });
+
+  it("blocking: behaviour unchanged, the judge's severity stands even on the verbatim fact", () => {
+    const route = copy("Quantum AI Partners scopes each engagement.", SALES_PROMISE);
+    const { verified } = judged(route, "blocking");
+    expect(verified[0].finding.severity).toBe("critical");
+    expect(verified[0].blocks_in_blocking_mode).toBe(true);
   });
 });

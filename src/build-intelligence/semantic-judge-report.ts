@@ -41,7 +41,7 @@ import {
   type PageContentContractRoute,
   type StructuredContentRoute,
 } from "@quantum-l9/bot-interop";
-import { collectRouteText } from "./claim-grounding.js";
+import { collectRouteText, isInsideVerbatimFactSentence } from "./claim-grounding.js";
 import { DEEPSEEK_PROVIDER_POLICIES } from "./deepseek-llm.js";
 import { loadDeepSeekProviderConfig } from "./deepseek-provider-config.js";
 import type { JudgeEnforcement } from "./judge-enforcement.js";
@@ -180,18 +180,32 @@ export function verifyJudgeFindings(
   reply: ParsedContentValidationVerdict,
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
+  enforcement?: JudgeEnforcement,
 ): VerifiedJudgeFinding[] {
   const verified: VerifiedJudgeFinding[] = [];
+  const routeText = collectRouteText(route);
   reply.findings.forEach((entry, index) => {
     const { location, requirementId, notes } = verifyLocation(entry, route, contractRoute);
+    // Advisory mode (D14, ADR-0019): a forbidden-claim finding against text the
+    // copy gate exempts as a verified fact restated verbatim is a note, never a
+    // failure, so it cannot turn the report's verdict to fail. Blocking mode is
+    // unchanged: its findings keep the judge's severity.
+    const exemptFact =
+      enforcement === "advisory" &&
+      entry.criterion === "forbidden_claim" &&
+      location?.quoted_span !== undefined &&
+      isInsideVerbatimFactSentence(routeText, location.quoted_span, contractRoute.business_facts);
     const observed = entry.observed.trim();
     const unsupported = location === null || observed === "";
     const criterion = requirementId ? `${entry.criterion} (${requirementId})` : entry.criterion;
     if (!(SEMANTIC_JUDGE_CRITERIA as readonly string[]).includes(entry.criterion)) {
       notes.push(`criterion "${entry.criterion}" is not in the rubric`);
     }
-    const reason =
+    const verifiedReason =
       notes.length > 0 ? `${entry.reason} [not verified: ${notes.join("; ")}]` : entry.reason;
+    const reason = exemptFact
+      ? `${verifiedReason} [note: the copy gate exempts this text as a verified fact restated verbatim; not a failure]`
+      : verifiedReason;
     const finding: JudgeFinding = {
       finding_id: `${route.route_id}.judge.${index + 1}`,
       trial: 1,
@@ -199,7 +213,7 @@ export function verifyJudgeFindings(
       location,
       observed,
       reason,
-      severity: entry.severity,
+      severity: exemptFact ? "info" : entry.severity,
       confidence: entry.confidence,
       suggested_direction: entry.suggested_direction,
       unsupported_opinion: unsupported,
@@ -207,6 +221,7 @@ export function verifyJudgeFindings(
     verified.push({
       finding,
       blocks_in_blocking_mode:
+        !exemptFact &&
         !unsupported &&
         BLOCKING_SEVERITIES.has(entry.severity) &&
         BLOCKING_CRITERIA.has(entry.criterion),
@@ -408,7 +423,9 @@ export function buildSemanticJudgeReport(
   const { outcome, route, contract_route: contractRoute } = context;
   const verified =
     context.verified ??
-    (outcome.status === "replied" ? verifyJudgeFindings(outcome.reply, route, contractRoute) : []);
+    (outcome.status === "replied"
+      ? verifyJudgeFindings(outcome.reply, route, contractRoute, context.enforcement)
+      : []);
   const overall = overallFor(outcome, verified);
   const report: JudgeReportV1 = {
     schema: JUDGE_REPORT_SCHEMA,

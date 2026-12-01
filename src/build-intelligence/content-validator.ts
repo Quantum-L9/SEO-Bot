@@ -327,7 +327,7 @@ export async function validateRouteWithJudge(
       judge_findings: [],
     };
   }
-  const findings = verifyJudgeFindings(reply, route, contractRoute);
+  const findings = verifyJudgeFindings(reply, route, contractRoute, args.enforcement);
   const blocking =
     args.enforcement === "blocking"
       ? findings
