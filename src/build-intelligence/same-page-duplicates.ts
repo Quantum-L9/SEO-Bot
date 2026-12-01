@@ -19,12 +19,13 @@
  *   - the unit is an FAQ item, a list item or a standalone paragraph;
  *   - it is not a heading (those findings are HEADING_RESTATED, never here),
  *     not in a hero or CTA section, and not the only unit of its section;
- *   - an FAQ item whose question the contract requires is never removed, and
- *     the route keeps at least as many FAQ items as the contract requires
- *     questions.
+ *   - no FAQ item is ever removed from a route whose FAQ section requires
+ *     questions: required questions have no deterministic coverage check, so
+ *     an FAQ answering one in other words could be removed unnoticed. There
+ *     the earlier unit of the pair is removed instead, when that is safe by
+ *     the rules above, and otherwise the route fails as before.
  *
- * The earlier unit of the pair is always kept, so the content stays on the
- * page once. This module only plans and applies the removal; the caller
+ * One unit of each pair is always kept, so the content stays on the page once. This module only plans and applies the removal; the caller
  * re-validates the result against the whole contract (schema, section floors,
  * entities, topics, proof, judge, duplication) and fails the route exactly as
  * before when any of it no longer passes. A finding of any other kind, or a
@@ -70,12 +71,6 @@ function isHeroOrCta(section: PageContentContractRoute["sections"][number]): boo
   return /(^|_)(hero|cta)(_|$)/.test(component) || isFunctionalContractSection(section);
 }
 
-const normalizeQuestion = (value: string): string =>
-  value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-
 /** Every question the contract's FAQ sections require. */
 function requiredFaqQuestions(contractRoute: PageContentContractRoute): string[] {
   return contractRoute.sections
@@ -103,6 +98,35 @@ function targetOf(location: string, kind: string): Target | undefined {
   return undefined;
 }
 
+/** The kind of a unit, read from its location (the finding gives only the later unit's kind). */
+function kindAt(location: string): string {
+  if (/^faqs\[\d+\]\.answer$/.test(location)) return "faq_answer";
+  if (/\.items\[\d+\]$/.test(location)) return "item";
+  return "paragraph";
+}
+
+/** One unit to remove, and the unit of its pair that stays. */
+interface Removal {
+  location: string;
+  kind: string;
+  kept: string;
+  pair: SamePageDuplicate;
+}
+
+/**
+ * Which unit of a pair to remove: the later one, unless it is an FAQ item on
+ * a route whose FAQ section requires questions. Required questions have no
+ * deterministic coverage check, so no FAQ item is ever removed from such a
+ * route; the earlier unit of the pair is removed instead when that is safe,
+ * and otherwise the route fails as before (LIVE-F-7, audit remediation).
+ */
+function chooseRemoval(pair: SamePageDuplicate, requiresQuestions: boolean): Removal {
+  if (pair.kind === "faq_answer" && requiresQuestions) {
+    return { location: pair.repeats, kind: kindAt(pair.repeats), kept: pair.location, pair };
+  }
+  return { location: pair.location, kind: pair.kind, kept: pair.repeats, pair };
+}
+
 /** The outcome of planning the removals for one route. */
 export type SamePageResolution =
   | { resolved: true; route: StructuredContentRoute; removals: string[] }
@@ -125,41 +149,42 @@ const addTo = <K>(map: Map<K, Set<number>>, key: K, value: number): void => {
   map.set(key, set);
 };
 
-/** The finding as a removal target, or why it cannot be removed. */
+/** The unit as a removal target, or why it cannot be removed. */
 function planTarget(
-  pair: SamePageDuplicate,
+  removal: Removal,
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
-  requiredQuestions: readonly string[],
+  requiresQuestions: boolean,
   plan: RemovalPlan,
 ): string | undefined {
-  const target = targetOf(pair.location, pair.kind);
-  if (!target) return `${pair.location} (${pair.kind}) is not an FAQ item, list item or paragraph`;
+  const target = targetOf(removal.location, removal.kind);
+  if (!target) {
+    return `${removal.location} (${removal.kind}) is not an FAQ item, list item or paragraph`;
+  }
   if (target.type === "faq") {
-    const faq = route.faqs[target.index];
-    if (!faq) return `${pair.location} does not exist`;
-    if (requiredQuestions.includes(normalizeQuestion(faq.question))) {
-      return `faqs[${target.index}] answers a question the contract requires`;
+    if (requiresQuestions) {
+      return `${removal.location} is an FAQ item on a route whose FAQ section requires questions; no FAQ item is removed there`;
     }
+    if (!route.faqs[target.index]) return `${removal.location} does not exist`;
     plan.faqs.add(target.index);
     return undefined;
   }
   const contractSection = contractRoute.sections.find(
     (section) => section.section_id === target.sectionId,
   );
-  if (!contractSection) return `${pair.location} is not in a contract section`;
-  if (isHeroOrCta(contractSection)) return `${pair.location} is in a hero or CTA section`;
+  if (!contractSection) return `${removal.location} is not in a contract section`;
+  if (isHeroOrCta(contractSection)) return `${removal.location} is in a hero or CTA section`;
   const block = route.sections.find((section) => section.section_id === target.sectionId)?.blocks[
     target.block
   ];
-  if (!block) return `${pair.location} does not exist`;
+  if (!block) return `${removal.location} does not exist`;
   if (target.type === "paragraph") {
-    if (block.kind !== "paragraph") return `${pair.location} is not a paragraph`;
+    if (block.kind !== "paragraph") return `${removal.location} is not a paragraph`;
     addTo(plan.blocks, target.sectionId, target.block);
     return undefined;
   }
   if (block.kind !== "bullets" && block.kind !== "steps") {
-    return `${pair.location} is not a list item`;
+    return `${removal.location} is not a list item`;
   }
   const lists = plan.items.get(target.sectionId) ?? new Map<number, Set<number>>();
   addTo(lists, target.block, target.item);
@@ -194,27 +219,18 @@ function applyBlockRemovals(route: StructuredContentRoute, plan: RemovalPlan): s
   return undefined;
 }
 
-/** Drop the planned FAQ items; refuses below the contract's required questions. */
-function applyFaqRemovals(
-  route: StructuredContentRoute,
-  plan: RemovalPlan,
-  requiredCount: number,
-): string | undefined {
-  if (plan.faqs.size === 0) return undefined;
-  route.faqs = route.faqs.filter((_, index) => !plan.faqs.has(index));
-  if (route.faqs.length >= requiredCount) return undefined;
-  return (
-    `removing the duplicate FAQ item would leave ${route.faqs.length} FAQ item(s); the ` +
-    `contract requires ${requiredCount} question(s) answered`
-  );
+/** Drop the planned FAQ items (only ever planned on a route that requires no questions). */
+function applyFaqRemovals(route: StructuredContentRoute, plan: RemovalPlan): void {
+  if (plan.faqs.size > 0) route.faqs = route.faqs.filter((_, index) => !plan.faqs.has(index));
 }
 
-function removalRecord(pair: SamePageDuplicate): string {
+function removalRecord(removal: Removal): string {
+  const { pair } = removal;
   return (
-    `SAME_PAGE_DUPLICATE_REMOVED: ${pair.location} (${pair.kind}) removed after the one bounded ` +
-    `repair: it repeated ${pair.repeats} on the same page (${pair.similarity}% 3-word-shingle ` +
-    `similarity, limit ${pair.limit}%); ${pair.repeats} is kept unchanged, and the route was ` +
-    "re-validated against its contract"
+    `SAME_PAGE_DUPLICATE_REMOVED: ${removal.location} (${removal.kind}) removed after the one ` +
+    `bounded repair: ${pair.location} repeated ${pair.repeats} on the same page ` +
+    `(${pair.similarity}% 3-word-shingle similarity, limit ${pair.limit}%); ${removal.kept} is ` +
+    "kept unchanged, and the route was re-validated against its contract"
   );
 }
 
@@ -238,17 +254,21 @@ export function resolveSamePageDuplicates(
   }
 
   const resolved = structuredClone(route);
-  const required = requiredFaqQuestions(contractRoute).map(normalizeQuestion);
+  const requiresQuestions = requiredFaqQuestions(contractRoute).length > 0;
   const plan: RemovalPlan = { faqs: new Set(), blocks: new Map(), items: new Map() };
+  const removals: Removal[] = [];
   for (const pair of pairs) {
-    const refusal = planTarget(pair, resolved, contractRoute, required, plan);
+    const removal = chooseRemoval(pair, requiresQuestions);
+    if (removals.some((known) => known.location === removal.location)) continue;
+    const refusal = planTarget(removal, resolved, contractRoute, requiresQuestions, plan);
     if (refusal) return refuse(refusal);
+    removals.push(removal);
   }
   applyItemRemovals(resolved, plan);
-  const refusal =
-    applyBlockRemovals(resolved, plan) ?? applyFaqRemovals(resolved, plan, required.length);
+  const refusal = applyBlockRemovals(resolved, plan);
   if (refusal) return refuse(refusal);
-  return { resolved: true, route: resolved, removals: pairs.map(removalRecord) };
+  applyFaqRemovals(resolved, plan);
+  return { resolved: true, route: resolved, removals: removals.map(removalRecord) };
 }
 
 /**

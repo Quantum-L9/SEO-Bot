@@ -185,9 +185,71 @@ describe("c9-live-6: what the repeated text is", () => {
 
 /* ── 2. The ruling: removal when safe, the typed failure otherwise ─────────── */
 
-describe("c9-live-6: the pair is resolved by removing the FAQ item when the contract still holds", () => {
-  it("removes faqs[0], keeps the body paragraph, and records both locations and the similarity", () => {
+/** The recorded contract with its FAQ section requiring no question. */
+function crmContractWithoutRequiredQuestions(): PageContentContractRoute {
+  const contract = crmContract();
+  for (const section of contract.sections) section.content_requirements.questions = [];
+  return contract;
+}
+
+const OTHER_PARAGRAPH =
+  "Enrichment adds the missing titles and reporting lines, and every inferred link keeps a pointer to the evidence behind it.";
+
+describe("c9-live-6 on a route whose FAQ section requires questions: no FAQ item is removed", () => {
+  // The recorded /crm-transformation FAQ section requires two questions.
+
+  it("removes the earlier body paragraph instead, when its section keeps another block", () => {
     const contract = crmContract();
+    const route = crmCopy(contract, [DUPLICATE_FAQ, DEMO_FAQ, RECORDS_FAQ], {
+      "spec-component-3": [BODY, OTHER_PARAGRAPH],
+    });
+    const findings = findingsOf(route, contract);
+    const resolution = resolveSamePageDuplicates(route, contract, findings);
+    if (!resolution.resolved) throw new Error(resolution.reason);
+    expect(resolution.route.faqs).toEqual(route.faqs);
+    const section = resolution.route.sections.find((s) => s.section_id === "spec-component-3");
+    expect(section?.blocks).toEqual([{ kind: "paragraph", text: OTHER_PARAGRAPH }]);
+    expect(findingsOf(resolution.route, contract)).toEqual([]);
+    const similarity = parseSamePageDuplicate(findings[0] as string)?.similarity;
+    expect(resolution.removals).toEqual([
+      `SAME_PAGE_DUPLICATE_REMOVED: sections.spec-component-3.blocks[0] (paragraph) removed after the one bounded repair: faqs[0].answer repeated sections.spec-component-3.blocks[0] on the same page (${similarity}% 3-word-shingle similarity, limit 60%); faqs[0].answer is kept unchanged, and the route was re-validated against its contract`,
+    ]);
+    // The input is never mutated.
+    expect(route.sections.find((s) => s.section_id === "spec-component-3")?.blocks).toHaveLength(2);
+  });
+
+  it("fails as today when the body paragraph is its section's only block (the live shape)", () => {
+    const contract = crmContract();
+    const route = crmCopy(contract, [DUPLICATE_FAQ, DEMO_FAQ, RECORDS_FAQ]);
+    expect(resolveSamePageDuplicates(route, contract, findingsOf(route, contract))).toEqual({
+      resolved: false,
+      reason: 'removing the duplicate would leave section "spec-component-3" with no block',
+    });
+  });
+
+  it("never removes an FAQ item that answers a required question in rephrased wording", () => {
+    // "Where are our CRM records kept?" answers the required "Where do our CRM
+    // records live?" in other words; no deterministic check would notice its loss.
+    const contract = crmContract();
+    const rephrased: Faq = { question: "Where are our CRM records kept?", answer: FAQ_ANSWER };
+    const route = crmCopy(contract, [rephrased, DEMO_FAQ, RECORDS_FAQ]);
+    const findings = findingsOf(route, contract);
+    expect(findings).toEqual([expect.stringMatching(/^DUPLICATE_CONTENT: faqs\[0\]\.answer /)]);
+    const resolution = resolveSamePageDuplicates(route, contract, findings);
+    expect(resolution.resolved).toBe(false);
+    // With a removable body paragraph, the FAQ item still stays and the body goes.
+    const withSpare = crmCopy(contract, [rephrased, DEMO_FAQ, RECORDS_FAQ], {
+      "spec-component-3": [BODY, OTHER_PARAGRAPH],
+    });
+    const spare = resolveSamePageDuplicates(withSpare, contract, findingsOf(withSpare, contract));
+    if (!spare.resolved) throw new Error(spare.reason);
+    expect(spare.route.faqs[0]).toEqual(rephrased);
+  });
+});
+
+describe("c9-live-6 on a route whose FAQ section requires no question: the FAQ item is removed", () => {
+  it("removes faqs[0], keeps the body paragraph, and records both locations and the similarity", () => {
+    const contract = crmContractWithoutRequiredQuestions();
     const route = crmCopy(contract, [DUPLICATE_FAQ, DEMO_FAQ, RECORDS_FAQ]);
     const findings = findingsOf(route, contract);
     const resolution = resolveSamePageDuplicates(route, contract, findings);
@@ -197,36 +259,9 @@ describe("c9-live-6: the pair is resolved by removing the FAQ item when the cont
     expect(findingsOf(resolution.route, contract)).toEqual([]);
     const similarity = parseSamePageDuplicate(findings[0] as string)?.similarity;
     expect(resolution.removals).toEqual([
-      `SAME_PAGE_DUPLICATE_REMOVED: faqs[0].answer (faq_answer) removed after the one bounded repair: it repeated sections.spec-component-3.blocks[0] on the same page (${similarity}% 3-word-shingle similarity, limit 60%); sections.spec-component-3.blocks[0] is kept unchanged, and the route was re-validated against its contract`,
+      `SAME_PAGE_DUPLICATE_REMOVED: faqs[0].answer (faq_answer) removed after the one bounded repair: faqs[0].answer repeated sections.spec-component-3.blocks[0] on the same page (${similarity}% 3-word-shingle similarity, limit 60%); sections.spec-component-3.blocks[0] is kept unchanged, and the route was re-validated against its contract`,
     ]);
-    // The input is never mutated: a refused resolution changes nothing.
     expect(route.faqs).toHaveLength(3);
-  });
-
-  it("fails as today when removing it would leave fewer FAQ items than the contract requires questions", () => {
-    const contract = crmContract();
-    const route = crmCopy(contract, [DUPLICATE_FAQ, DEMO_FAQ]);
-    const resolution = resolveSamePageDuplicates(route, contract, findingsOf(route, contract));
-    expect(resolution).toEqual({
-      resolved: false,
-      reason:
-        "removing the duplicate FAQ item would leave 1 FAQ item(s); the contract requires 2 question(s) answered",
-    });
-  });
-
-  it("never removes an FAQ item that answers a question the contract requires", () => {
-    const contract = crmContract();
-    const required: Faq = { question: "Where do our CRM records live?", answer: FAQ_ANSWER };
-    const route = crmCopy(contract, [
-      required,
-      DEMO_FAQ,
-      { ...RECORDS_FAQ, question: "What changes for our team?" },
-    ]);
-    const resolution = resolveSamePageDuplicates(route, contract, findingsOf(route, contract));
-    expect(resolution).toEqual({
-      resolved: false,
-      reason: "faqs[0] answers a question the contract requires",
-    });
   });
 });
 

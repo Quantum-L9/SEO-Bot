@@ -355,7 +355,7 @@ describe("structured content — duplicates are repair evidence inside the one r
     expect(process?.blocks).toEqual([{ kind: "paragraph", text: PROCESS_STEP }]);
     expect((evidence.content_warnings ?? []).map((entry) => entry.warning)).toEqual([
       expect.stringMatching(
-        /^SAME_PAGE_DUPLICATE_REMOVED: sections\.process\.blocks\[1\] \(paragraph\) removed after the one bounded repair: it repeated sections\.process\.blocks\[0\] on the same page \(\d+% 3-word-shingle similarity, limit 60%\)/,
+        /^SAME_PAGE_DUPLICATE_REMOVED: sections\.process\.blocks\[1\] \(paragraph\) removed after the one bounded repair: sections\.process\.blocks\[1\] repeated sections\.process\.blocks\[0\] on the same page \(\d+% 3-word-shingle similarity, limit 60%\)/,
       ),
     ]);
   });
