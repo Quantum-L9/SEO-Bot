@@ -405,41 +405,27 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
 });
 
 describe("build_mechanics: plurals, judged by what each field puts in the copy", () => {
-  // LIVE-F-4 (CTO remediation). An entity is written verbatim, and the copy
-  // rule matches the exact word only, so a plural entity passes it and is
-  // accepted. A topic or proof gives the writer its stemmed tokens, so
-  // "lead endpoints" gives "endpoint" and is refused exactly as "lead
-  // endpoint" is. Open finding, not changed: the copy rule itself lets plural
-  // mechanics words through ("our endpoints", "webhooks").
+  // Operator decision D20 (LIVE-F-8): BUILD_MECHANICS_IN_COPY matches plural
+  // and singular forms ("our endpoints", "webhooks" fail as "endpoint" and
+  // "webhook" do). LIVE-F-4 recorded the opposite as an open finding. The
+  // satisfiability check reads copy through the same function, so a plural
+  // requirement is refused in every field, exactly as its singular is.
   const plurals = ["webhooks for every update", "lead endpoints"] as const;
 
-  it.each(plurals)("entity %j: accepted, and its verbatim copy passes the rule", (phrase) => {
-    const route = withRequirement("/contact", "entities", phrase);
-    const copy = satisfyingCopy(route, "entities", phrase);
-    expect(coverageGaps(copy, route)).toEqual([]);
-    expect(conflictsOf(route, "build_mechanics")).toEqual([]);
-    expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).toEqual([]);
+  const cases = FIELDS.flatMap((field) => plurals.map((phrase) => [field, phrase] as const));
+  it.each(cases)("%s %j: refused, as its singular is", (field, phrase) => {
+    const singular = phrase.replace("webhooks", "webhook").replace("endpoints", "endpoint");
+    const term = singular.includes("webhook") ? "webhook" : "endpoint";
+    for (const candidate of [phrase, singular]) {
+      const route = withRequirement("/contact", field, candidate);
+      expect(conflictsOf(route, "build_mechanics").map((c) => c.conflicts_with)).toEqual([term]);
+      const copy = satisfyingCopy(route, field, candidate);
+      expect(coverageGaps(copy, route)).toEqual([]);
+      expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).not.toEqual([]);
+    }
   });
 
-  const tokenCases = (["topics", "proof"] as const).flatMap((field) =>
-    plurals.map((phrase) => [field, phrase] as const),
-  );
-  it.each(tokenCases)(
-    "%s %j: refused, as its singular is, because the writer is given the stem",
-    (field, phrase) => {
-      const singular = phrase.replace("webhooks", "webhook").replace("endpoints", "endpoint");
-      const term = singular.includes("webhook") ? "webhook" : "endpoint";
-      for (const candidate of [phrase, singular]) {
-        const route = withRequirement("/contact", field, candidate);
-        expect(conflictsOf(route, "build_mechanics").map((c) => c.conflicts_with)).toEqual([term]);
-        const copy = satisfyingCopy(route, field, candidate);
-        expect(coverageGaps(copy, route)).toEqual([]);
-        expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).not.toEqual([]);
-      }
-    },
-  );
-
-  it("the copy rule itself still lets plural mechanics words through (recorded finding)", () => {
+  it("the copy rule itself now fails plural mechanics words (D20)", () => {
     const route = withRequirement("/contact", "entities", "Quantum AI Partners");
     const copy = copyFor(
       route,
@@ -449,6 +435,17 @@ describe("build_mechanics: plurals, judged by what each field puts in the copy",
           "Quantum AI Partners keeps our endpoints and webhooks private.",
         ],
       ]),
+    );
+    const findings = ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY");
+    expect(findings.some((finding) => finding.includes('says "endpoint"'))).toBe(true);
+    expect(findings.some((finding) => finding.includes('says "webhook"'))).toBe(true);
+  });
+
+  it("a longer word that only contains a term ('endpointless') is not a mechanics word", () => {
+    const route = withRequirement("/contact", "entities", "Quantum AI Partners");
+    const copy = copyFor(
+      route,
+      new Map([[route.sections[0].section_id, "Quantum AI Partners runs an endpointless review."]]),
     );
     expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).toEqual([]);
   });
