@@ -77,7 +77,11 @@ import {
 } from "./content-duplication.js";
 
 /** The copy rule a requirement contradicts. */
-export type RequirementRule = "build_mechanics" | "forbidden_claim" | "internal_label";
+export type RequirementRule =
+  | "build_mechanics"
+  | "forbidden_claim"
+  | "forbidden_claim_words"
+  | "internal_label";
 
 /** One requirement that no copy can satisfy without breaking a copy rule. */
 export interface RequirementConflict {
@@ -94,6 +98,8 @@ export interface RequirementConflict {
 const RULE_TEXT: Record<RequirementRule, string> = {
   build_mechanics: "the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids",
   forbidden_claim: "the route's forbidden-claim rule forbids",
+  forbidden_claim_words:
+    "names every word of a claim the route's forbidden-claim rule forbids in copy (matched whole, regardless of negation), so copy that covers it risks the claim",
   internal_label: "the internal-label rule (INTERNAL_LABEL) forbids",
 };
 
@@ -172,12 +178,37 @@ function forbiddenClaimIn(
   });
 }
 
+/**
+ * Blueprint stage only (CTO ruling, LIVE-F-2): the forbidden claim whose every
+ * significant word the phrase names. Copy written to cover the phrase's words
+ * naturally says the claim, in either sense ("... without claiming a live
+ * demo", "live demo availability"), and the copy gate matches the claim whole
+ * and regardless of negation, so the phrase cannot be met without risking a
+ * failure after the content call is paid for. Any field, any order.
+ *
+ * Not counted: a claim with no significant word (only the literal match can
+ * reach it), and a snake_case identifier ("guaranteed_roi"), which the copy
+ * gate matches only with its underscores, so no prose word list can say it.
+ */
+function claimWordsIn(phrase: string, rules: CopyRules): string | undefined {
+  const tokens = new Set(significantTokens(phrase));
+  return rules.forbiddenClaims.find((claim) => {
+    if (claim.includes("_")) return false;
+    const claimTokens = significantTokens(claim);
+    return claimTokens.length > 0 && claimTokens.every((token) => tokens.has(token));
+  });
+}
+
+/** Which stage judges the phrase: the blueprint can drop, the contract cannot. */
+type Stage = "blueprint" | "contract";
+
 function phraseConflicts(
   routeId: string,
   location: string,
   phrase: string,
   enforcement: RequirementEnforcement,
   rules: CopyRules,
+  stage: Stage,
 ): RequirementConflict[] {
   const conflicts: RequirementConflict[] = [];
   const term = mechanicsTermIn(phrase, rules);
@@ -190,7 +221,15 @@ function phraseConflicts(
       conflicts_with: term,
     });
   }
-  const claim = forbiddenClaimIn(phrase, enforcement, rules);
+  // The contract stage keeps #194's contradiction test (literal phrase, or a
+  // one-word claim a token field forces). The blueprint stage refuses only a
+  // literal demand for the claim as a contradiction (the model repairs it) and
+  // drops every other phrase that names all of a claim's words.
+  const literalOnly = stage === "blueprint" && enforcement === "tokens";
+  const claim =
+    literalOnly && significantTokens(phrase).length > 0
+      ? undefined
+      : forbiddenClaimIn(phrase, enforcement, rules);
   if (claim !== undefined) {
     conflicts.push({
       route_id: routeId,
@@ -198,6 +237,17 @@ function phraseConflicts(
       requirement: phrase,
       rule: "forbidden_claim",
       conflicts_with: claim,
+    });
+    return conflicts;
+  }
+  const named = stage === "blueprint" ? claimWordsIn(phrase, rules) : undefined;
+  if (named !== undefined) {
+    conflicts.push({
+      route_id: routeId,
+      location,
+      requirement: phrase,
+      rule: "forbidden_claim_words",
+      conflicts_with: named,
     });
   }
   return conflicts;
@@ -213,16 +263,30 @@ function phraseConflicts(
 export function blueprintRequirementConflicts(
   route: SEOContentBlueprintRoute,
   facts: VerifiedBusinessFact[],
+  /**
+   * Forbidden claims the request carries beside the route's own
+   * (`seo_config.forbidden_claims`): the contract stage checks the route's
+   * claims together with the site's guardrail claims, so the blueprint stage
+   * checks the same union whenever the requester sends it.
+   */
+  requestForbiddenClaims: readonly string[] = [],
 ): RequirementConflict[] {
   const rules: CopyRules = {
     mechanicsTerms: ungroundedMechanicsTermsForFacts(facts),
     verifiedHosts: verifiedUrlHosts(facts),
-    forbiddenClaims: route.forbidden_claims,
+    forbiddenClaims: [...new Set([...route.forbidden_claims, ...requestForbiddenClaims])],
   };
   const conflicts: RequirementConflict[] = [];
   route.targets.entities.forEach((entity, index) => {
     conflicts.push(
-      ...phraseConflicts(route.route_id, `targets.entities[${index}]`, entity, "literal", rules),
+      ...phraseConflicts(
+        route.route_id,
+        `targets.entities[${index}]`,
+        entity,
+        "literal",
+        rules,
+        "blueprint",
+      ),
     );
   });
   for (const requirement of route.requirements) {
@@ -241,6 +305,7 @@ export function blueprintRequirementConflicts(
             phrase,
             enforcement,
             rules,
+            "blueprint",
           ),
         );
       });
@@ -249,7 +314,13 @@ export function blueprintRequirementConflicts(
   return conflicts;
 }
 
-/** A blueprint route with its build-mechanics requirements removed. */
+/** Rules whose requirements the blueprint stage drops instead of repairing. */
+const DROPPED_RULES: ReadonlySet<RequirementRule> = new Set([
+  "build_mechanics",
+  "forbidden_claim_words",
+]);
+
+/** A blueprint route with its unsatisfiable requirements removed. */
 export interface BlueprintRouteResolution {
   route: SEOContentBlueprintRoute;
   /** One recorded warning per requirement phrase removed. */
@@ -266,26 +337,40 @@ export interface BlueprintRouteResolution {
  *     copy may ever carry it, and the business meaning stays in the route's
  *     purpose, which the writer still receives as guidance. Dropping is
  *     deterministic and costs no call.
- *   - forbidden_claim → UNRESOLVED. The model's own strategy demands what it
- *     forbids on the same route; which side it meant is the model's call, so it
- *     goes back through the batch's one bounded repair, and a repair that still
- *     contradicts fails the batch typed.
+ *   - forbidden_claim_words → DROPPED with a recorded warning (CTO ruling,
+ *     LIVE-F-2). The phrase names every word of a forbidden claim, whether it
+ *     demands or prohibits it; copy that covers it risks the claim, which the
+ *     gate matches whole and regardless of negation. The prohibition is kept
+ *     where it belongs: the claim is in the route's forbidden_claims (added
+ *     there when it came from the request).
+ *   - forbidden_claim → UNRESOLVED. A literal requirement (an entity, or a
+ *     proof with no significant word) that carries the claim as a whole phrase:
+ *     the model's own strategy demands what it forbids on the same route;
+ *     which side it meant is the model's call, so it goes back through the
+ *     batch's one bounded repair, and a repair that still contradicts fails the
+ *     batch typed.
  *
  * A phrase that is both is dropped (dropping removes the forbidden demand too).
  */
 export function resolveBlueprintRoute(
   route: SEOContentBlueprintRoute,
   facts: VerifiedBusinessFact[],
+  requestForbiddenClaims: readonly string[] = [],
 ): BlueprintRouteResolution {
-  const conflicts = blueprintRequirementConflicts(route, facts);
-  const dropLocations = new Set(
-    conflicts
-      .filter((conflict) => conflict.rule === "build_mechanics")
-      .map((conflict) => conflict.location),
-  );
+  const conflicts = blueprintRequirementConflicts(route, facts, requestForbiddenClaims);
+  const dropped = conflicts.filter((conflict) => DROPPED_RULES.has(conflict.rule));
+  const dropLocations = new Set(dropped.map((conflict) => conflict.location));
+  const carriedClaims = dropped
+    .filter((conflict) => conflict.rule === "forbidden_claim_words")
+    .map((conflict) => conflict.conflicts_with)
+    .filter((claim) => !route.forbidden_claims.includes(claim));
   const keep = (location: string): boolean => !dropLocations.has(location);
   const resolved: SEOContentBlueprintRoute = {
     ...route,
+    forbidden_claims:
+      carriedClaims.length > 0
+        ? [...route.forbidden_claims, ...new Set(carriedClaims)]
+        : route.forbidden_claims,
     targets: {
       ...route.targets,
       entities: route.targets.entities.filter((_, index) => keep(`targets.entities[${index}]`)),
@@ -308,9 +393,9 @@ export function resolveBlueprintRoute(
   };
   return {
     route: resolved,
-    dropped: conflicts.filter((conflict) => conflict.rule === "build_mechanics"),
+    dropped,
     unresolved: conflicts.filter(
-      (conflict) => conflict.rule !== "build_mechanics" && !dropLocations.has(conflict.location),
+      (conflict) => !DROPPED_RULES.has(conflict.rule) && !dropLocations.has(conflict.location),
     ),
   };
 }
@@ -350,6 +435,7 @@ export function contractRequirementConflicts(
             phrase,
             enforcement,
             rules,
+            "contract",
           ),
         );
       });
