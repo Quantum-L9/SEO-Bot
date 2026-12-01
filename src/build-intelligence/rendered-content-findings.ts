@@ -1,0 +1,289 @@
+/* L9_META
+ * layer: service
+ * role: seo_bot_engine
+ * status: active
+ */
+
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * Rendered-site content rules, run on the route before it is accepted
+ * (Campaign 9 LIVE-F-14, audit finding AUD2-D3).
+ *
+ * Website-Bot's rendered checker fails copy for run-on title-case text,
+ * control labels pasted as body copy, a heading that is only the business
+ * name, a page under its word floor, another client's literal and an empty
+ * FAQ answer. It ran after this producer had accepted the route, where no
+ * repair could act. Each rule now runs here, on the units that render as body
+ * copy or controls, with the SAME predicate the rendered checker calls
+ * (@quantum-l9/bot-interop rendered-content-rules), so its findings join the
+ * route's one bounded repair. The repair bound is unchanged.
+ *
+ * Producer-side units are a subset of the rendered page (the template adds
+ * copy of its own), so every rule here is as strict as the rendered one or
+ * stricter, never looser. Findings are repair evidence; nothing here deletes
+ * or rewrites content.
+ * ═══════════════════════════════════════════════════════════════════════════════
+ */
+
+import {
+  type ContentBlock,
+  controlLabelsForMatching,
+  controlsAsBodyCopyMatches,
+  countRenderedWords,
+  crossClientLiteralsIn,
+  isBusinessNameHeading,
+  isTitleCaseRunOn,
+  type PageContentContractRoute,
+  type PageContentContractV1,
+  RENDERED_CONTROL_LIMITS,
+  RENDERED_CROSS_CLIENT_LITERALS,
+  type StructuredContentRoute,
+  wordFloorVerdict,
+} from "@quantum-l9/bot-interop";
+
+/** What the rendered rules need beyond the route and its contract. */
+export interface RenderedContentRuleInputs {
+  /** The route's rendered main-text floor (quality_rules main_text_word_floor). */
+  mainTextWordFloor?: number;
+  /** The route class the floor belongs to, for the message. */
+  routeClass?: string;
+  /** The site's primary navigation labels, when the contract carries them. */
+  navLabels?: readonly string[];
+}
+
+/**
+ * The rule inputs for one route from the contract's `quality_rules`. A
+ * contract without them (compiled before the rules existed) gives none, and
+ * the floor rule then judges nothing here; the rendered checker still does.
+ */
+export function renderedRuleInputsFor(
+  contract: Pick<PageContentContractV1, "quality_rules">,
+  routeId: string,
+): RenderedContentRuleInputs {
+  const rules = contract.quality_rules?.routes.find((route) => route.route_id === routeId);
+  if (!rules) return {};
+  return { mainTextWordFloor: rules.main_text_word_floor, routeClass: rules.route_class };
+}
+
+/** Findings fail the route; warnings are reported and fail nothing. */
+export interface RenderedContentReport {
+  findings: string[];
+  warnings: string[];
+}
+
+/** One piece of copy and where it sits in the route. */
+interface CopyUnit {
+  location: string;
+  kind: string;
+  text: string;
+}
+
+function snippet(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > 120 ? `${flat.slice(0, 117)}...` : flat;
+}
+
+function blockTexts(location: string, block: ContentBlock): CopyUnit[] {
+  if (block.kind === "paragraph" || block.kind === "quote")
+    return [{ location, kind: block.kind, text: block.text }];
+  return block.items.map((item, index) => ({
+    location: `${location}.items[${index}]`,
+    kind: "item",
+    text: item,
+  }));
+}
+
+/**
+ * Units the rendered page shows as body copy: every block, list item and FAQ
+ * answer, and each section's subheading and eyebrow (both render as a `<p>`
+ * the checker reads with the paragraphs).
+ */
+function paragraphUnits(route: StructuredContentRoute): CopyUnit[] {
+  const units: CopyUnit[] = [];
+  for (const section of route.sections) {
+    const at = `sections.${section.section_id}`;
+    for (const kind of ["eyebrow", "subheading"] as const) {
+      const text = section[kind];
+      if (typeof text === "string" && text.trim())
+        units.push({ location: `${at}.${kind}`, kind, text });
+    }
+    section.blocks.forEach((block, index) => {
+      units.push(...blockTexts(`${at}.blocks[${index}]`, block));
+    });
+  }
+  route.faqs.forEach((faq, index) => {
+    units.push({ location: `faqs[${index}].answer`, kind: "faq_answer", text: faq.answer });
+  });
+  return units;
+}
+
+/** Units the rendered page shows as links or buttons outside the navigation. */
+function controlUnits(route: StructuredContentRoute): CopyUnit[] {
+  const units: CopyUnit[] = [];
+  for (const section of route.sections) {
+    if (section.cta?.label.trim())
+      units.push({
+        location: `sections.${section.section_id}.cta.label`,
+        kind: "cta_label",
+        text: section.cta.label,
+      });
+  }
+  route.internal_links.forEach((link, index) => {
+    if (link.anchor_text.trim())
+      units.push({
+        location: `internal_links[${index}].anchor_text`,
+        kind: "anchor_text",
+        text: link.anchor_text,
+      });
+  });
+  return units;
+}
+
+/** Every piece of copy the route renders, the title included. */
+function allUnits(route: StructuredContentRoute): CopyUnit[] {
+  const headings: CopyUnit[] = [];
+  for (const section of route.sections)
+    if (typeof section.heading === "string" && section.heading.trim())
+      headings.push({
+        location: `sections.${section.section_id}.heading`,
+        kind: "heading",
+        text: section.heading,
+      });
+  const questions = route.faqs.map((faq, index) => ({
+    location: `faqs[${index}].question`,
+    kind: "faq_question",
+    text: faq.question,
+  }));
+  return [
+    { location: "metadata.title", kind: "title", text: route.metadata.title },
+    ...headings,
+    ...paragraphUnits(route),
+    ...questions,
+    ...controlUnits(route),
+  ];
+}
+
+/** The verified business name, when the contract route carries it. */
+export function businessNameFact(contractRoute: PageContentContractRoute): string | undefined {
+  const fact = contractRoute.business_facts.find((candidate) => candidate.key === "business_name");
+  return typeof fact?.value === "string" && fact.value.trim() ? fact.value : undefined;
+}
+
+function runOnFindings(route: StructuredContentRoute): string[] {
+  const findings: string[] = [];
+  for (const unit of paragraphUnits(route))
+    if (isTitleCaseRunOn(unit.text))
+      findings.push(
+        `RUN_ON_TEXT: ${unit.location} (${unit.kind}) is a run of title-case labels with no sentence punctuation: "${snippet(unit.text)}". Write it as a sentence in sentence case.`,
+      );
+  for (const unit of controlUnits(route))
+    if (isTitleCaseRunOn(unit.text, RENDERED_CONTROL_LIMITS.control_run_on_min_words))
+      findings.push(
+        `RUN_ON_TEXT: ${unit.location} (${unit.kind}) is a run of title-case words: "${snippet(unit.text)}". Write a shorter label in sentence case.`,
+      );
+  return findings;
+}
+
+function controlsAsCopyFindings(
+  route: StructuredContentRoute,
+  navLabels: readonly string[],
+): string[] {
+  const labels = controlLabelsForMatching([
+    ...navLabels,
+    ...controlUnits(route).map((unit) => unit.text),
+  ]);
+  const findings: string[] = [];
+  for (const unit of paragraphUnits(route)) {
+    const matched = controlsAsBodyCopyMatches(unit.text, labels);
+    if (matched > 0)
+      findings.push(
+        `CONTROLS_AS_COPY: ${unit.location} (${unit.kind}) is made of ${matched} of the page's link and button labels: "${snippet(unit.text)}". Write copy about the content instead of listing labels.`,
+      );
+  }
+  return findings;
+}
+
+function businessNameFindings(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+): string[] {
+  const name = businessNameFact(contractRoute);
+  if (!name) return [];
+  const components = new Map(
+    contractRoute.sections.map((section) => [section.section_id, section.component_class]),
+  );
+  const findings: string[] = [];
+  for (const section of route.sections) {
+    if (typeof section.heading !== "string") continue;
+    // The hero's heading renders as the page's H1 inside the hero; every other
+    // section heading renders as an H2 outside it.
+    const inHero = components.get(section.section_id) === "hero";
+    const heading = { level: inHero ? 1 : 2, text: section.heading, inHero };
+    if (isBusinessNameHeading(heading, name))
+      findings.push(
+        `BUSINESS_NAME_HEADING: sections.${section.section_id}.heading is only the business name "${snippet(section.heading)}". Write a heading that says what this section is about.`,
+      );
+  }
+  return findings;
+}
+
+function wordFloorReport(
+  route: StructuredContentRoute,
+  inputs: RenderedContentRuleInputs,
+): RenderedContentReport {
+  const floor = inputs.mainTextWordFloor;
+  if (floor === undefined || floor <= 0) return { findings: [], warnings: [] };
+  const count = allUnits(route)
+    .filter((unit) => unit.kind !== "title")
+    .reduce((total, unit) => total + countRenderedWords(unit.text), 0);
+  const verdict = wordFloorVerdict(count, floor);
+  if (!verdict) return { findings: [], warnings: [] };
+  const message = `WORD_FLOOR: the route's copy has ${count} rendered words; the rendered checker holds a ${inputs.routeClass ?? "route"} page to ${floor} words and fails it below 80% of that. Add substantive copy to the prose sections; never pad or repeat.`;
+  return verdict === "fail"
+    ? { findings: [message], warnings: [] }
+    : { findings: [], warnings: [message] };
+}
+
+function crossClientFindings(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+): string[] {
+  const name = businessNameFact(contractRoute) ?? "";
+  const findings: string[] = [];
+  for (const unit of allUnits(route))
+    for (const literal of crossClientLiteralsIn(unit.text, RENDERED_CROSS_CLIENT_LITERALS, name))
+      findings.push(
+        `CROSS_CLIENT_LITERAL: ${unit.location} contains "${literal}", which belongs to another client's site. Remove it.`,
+      );
+  return findings;
+}
+
+function emptyFaqFindings(route: StructuredContentRoute): string[] {
+  return route.faqs.flatMap((faq, index) =>
+    faq.answer.trim()
+      ? []
+      : [
+          `EMPTY_FAQ_ANSWER: faqs[${index}] has an empty answer to "${snippet(faq.question)}". Answer the question or remove it.`,
+        ],
+  );
+}
+
+/** Every rendered-site content finding and warning for one generated route. */
+export function renderedContentReport(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+  inputs: RenderedContentRuleInputs = {},
+): RenderedContentReport {
+  const floor = wordFloorReport(route, inputs);
+  return {
+    findings: [
+      ...runOnFindings(route),
+      ...controlsAsCopyFindings(route, inputs.navLabels ?? []),
+      ...businessNameFindings(route, contractRoute),
+      ...floor.findings,
+      ...crossClientFindings(route, contractRoute),
+      ...emptyFaqFindings(route),
+    ],
+    warnings: floor.warnings,
+  };
+}

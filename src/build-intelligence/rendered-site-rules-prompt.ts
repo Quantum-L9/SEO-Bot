@@ -67,6 +67,11 @@ function routeRules(rules: PageContentRouteQualityRules): string[] {
     `Within this route, never write two passages of ${noRepeat.near_within_page.min_words} or more words that are near-duplicates (${noRepeat.near_within_page.shingle_words}-word shingle overlap of ${noRepeat.near_within_page.jaccard_at_least} or more): the rendered checker fails the page. The same near-duplicate across routes is flagged.`,
     `Exempt from the no-repeat rule: ${noRepeat.exempt.join(", ")}.`,
     `Internal-link anchor text: at most ${producer.anchor_text} words. Eyebrows: at most ${producer.eyebrow} words. CTA labels: at most ${producer.cta_label} words; a rendered button label fails above ${rendered.button_label_max_words} words.`,
+    `Run-on text fails: a paragraph, list item, subheading or eyebrow of ${rendered.prose_run_on_min_words} or more words, or a link or button label of ${rendered.control_run_on_min_words} or more, with no sentence punctuation and at least ${Math.round(rendered.run_on_capitalized_ratio * 100)}% of its words capitalized reads as pasted navigation. Write copy in sentence case.`,
+    "A paragraph made mostly of the page's own link and button labels (two or more of them, with at most a quarter of its words left over) fails as pasted navigation. Write about the content instead.",
+    "A section heading that is only the business name fails outside the hero. Say what the section is about.",
+    `The page fails below 80% of its ${rules.main_text_word_floor}-word floor and is flagged below the floor itself.`,
+    "An FAQ answer must never be empty, and no copy may name another client.",
   ];
   if (rules.internal_labels.length > 0) {
     lines.push(

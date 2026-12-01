@@ -27,6 +27,7 @@
 import {
   isInternalComponentLabel,
   type PageContentContractRoute,
+  renderedWords,
   type SpecFactIndex,
   type StructuredContentRoute,
   specFactIndex,
@@ -41,6 +42,10 @@ import {
   verifiedUrlHosts,
   withoutUrls,
 } from "./claim-grounding.js";
+import {
+  type RenderedContentRuleInputs,
+  renderedContentReport,
+} from "./rendered-content-findings.js";
 
 /** Units shorter than this are never compared (checker parity). */
 export const DUPLICATE_MIN_WORDS = 8;
@@ -126,11 +131,14 @@ function shingles(words: readonly string[]): Set<string> {
 
 /**
  * Word 3-shingle Jaccard similarity of two texts, or null when either is
- * shorter than DUPLICATE_MIN_WORDS (such pairs are never compared).
+ * shorter than DUPLICATE_MIN_WORDS (such pairs are never compared). Tokens
+ * are the rendered checker's, so "client's" is one word on both sides.
  */
 export function shingleSimilarity(left: string, right: string): number | null {
-  const leftWords = contentWords(left);
-  const rightWords = contentWords(right);
+  // The rendered checker's tokens (bot-interop renderedWords): an apostrophe
+  // stays inside its word, so a pair scores the same here and there (AUD2-D3).
+  const leftWords = renderedWords(left);
+  const rightWords = renderedWords(right);
   if (leftWords.length < DUPLICATE_MIN_WORDS || rightWords.length < DUPLICATE_MIN_WORDS) {
     return null;
   }
@@ -466,8 +474,8 @@ export interface ContentReport {
 
 /** Whether two texts are the same words in the same order (an exact repeat). */
 function isExactRepeat(left: string, right: string): boolean {
-  const words = contentWords(left);
-  return words.length >= DUPLICATE_MIN_WORDS && words.join(" ") === contentWords(right).join(" ");
+  const words = renderedWords(left);
+  return words.length >= DUPLICATE_MIN_WORDS && words.join(" ") === renderedWords(right).join(" ");
 }
 
 /**
@@ -489,6 +497,7 @@ export function findContentReport(
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
   specFacts: SpecFactIndex = requestSpecFacts([contractRoute]),
+  renderedRules: RenderedContentRuleInputs = {},
 ): ContentReport {
   const units = contentUnits(route, contractRoute);
   const body = units.filter((unit) => !isHeadingUnit(unit));
@@ -543,9 +552,21 @@ export function findContentReport(
   // A subheading renders as a paragraph, so it takes part in the cross-route
   // rules too (within the route it is a heading body copy must not restate).
   for (const unit of headings) if (rendersAsParagraph(unit)) crossRouteReport(unit);
+  // Two subheadings on one page are two rendered paragraphs: the rendered
+  // checker compares them with each other, so they are compared here too.
+  const subheadings = headings.filter((unit) => unit.kind === "subheading");
+  subheadings.forEach((unit, index) => {
+    const repeated = nearDuplicate(comparable(unit), subheadings.slice(0, index));
+    if (repeated) findings.push(duplicateFinding(unit, repeated.other, repeated.similarity));
+  });
 
   findings.push(...internalLabelFindings(units, contractRoute));
   findings.push(...mechanicsFindings(units, contractRoute));
+  // The rendered checker's content rules (bot-interop rendered-content-rules),
+  // judged here so the route's one repair can act on them.
+  const rendered = renderedContentReport(route, contractRoute, renderedRules);
+  findings.push(...rendered.findings);
+  warnings.push(...rendered.warnings);
   return { findings, warnings };
 }
 
@@ -558,6 +579,7 @@ export function findContentFindings(
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
   specFacts?: SpecFactIndex,
+  renderedRules?: RenderedContentRuleInputs,
 ): string[] {
-  return findContentReport(route, contractRoute, accepted, specFacts).findings;
+  return findContentReport(route, contractRoute, accepted, specFacts, renderedRules).findings;
 }

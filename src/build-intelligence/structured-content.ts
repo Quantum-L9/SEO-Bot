@@ -79,6 +79,10 @@ import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./de
 import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
+import {
+  type RenderedContentRuleInputs,
+  renderedRuleInputsFor,
+} from "./rendered-content-findings.js";
 import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
 import {
   contractRequirementConflicts,
@@ -360,7 +364,15 @@ export async function createStructuredContentPackageWithEvidence(
       requirements_digest: routeRequirementsDigest(contractRoute, contract, enforcement),
     };
     const stored = resume
-      ? resumedRoute(resume, lookup, contractRoute, accepted, now(), specFacts)
+      ? resumedRoute(
+          resume,
+          lookup,
+          contractRoute,
+          accepted,
+          now(),
+          specFacts,
+          renderedRuleInputsFor(contract, contractRoute.route_id),
+        )
       : null;
     let produced: ProducedRoute;
     if (stored) {
@@ -431,7 +443,13 @@ export async function createStructuredContentPackageWithEvidence(
     }
     for (const warning of [
       ...(produced.resolution_warnings ?? []),
-      ...findContentReport(produced.route, contractRoute, accepted, specFacts).warnings,
+      ...findContentReport(
+        produced.route,
+        contractRoute,
+        accepted,
+        specFacts,
+        renderedRuleInputsFor(contract, contractRoute.route_id),
+      ).warnings,
     ]) {
       contentWarnings.push({ route_id: contractRoute.route_id, warning });
     }
@@ -579,6 +597,7 @@ function resumedRoute(
   accepted: readonly ContentUnit[],
   now: Date,
   specFacts: SpecFactIndex,
+  renderedRules: RenderedContentRuleInputs,
 ): { record: AcceptedRouteRecord; produced: ProducedRoute } | null {
   const { record, miss } = store.load(lookup, now);
   if (!record) {
@@ -596,7 +615,7 @@ function resumedRoute(
   // accepted; nothing in it is re-asked here.
   if (
     validateRouteDeterministic(route, contractRoute).length > 0 ||
-    findContentFindings(route, contractRoute, accepted, specFacts).length > 0 ||
+    findContentFindings(route, contractRoute, accepted, specFacts, renderedRules).length > 0 ||
     !routePassed(route, contractRoute, verdict)
   ) {
     logger.warn(
@@ -711,11 +730,15 @@ async function produceRoute(args: {
 }): Promise<ProducedRoute> {
   const { llm, request, contractRoute, recorder, accepted, enforcement } = args;
   const specFacts = requestSpecFacts(request.page_content_contract.payload.routes);
+  const renderedRules = renderedRuleInputsFor(
+    request.page_content_contract.payload,
+    contractRoute.route_id,
+  );
   // Deterministic duplicate / copy-hygiene gate (checker parity). Its findings
   // are repair evidence alongside the verdict, and never pass through the
   // verdict's heuristic filters.
   const contentFindings = (route: StructuredContentRoute): string[] =>
-    findContentFindings(route, contractRoute, accepted, specFacts);
+    findContentFindings(route, contractRoute, accepted, specFacts, renderedRules);
   // Per-route counters. THIS route's generation spend is owned by THIS route:
   // the package total is the sum of them, never their source.
   const generationCalls: LlmCallCounter = { value: 0 };
@@ -1579,6 +1602,12 @@ export function renderRequirementChecklist(
       "in the verified business facts. Never attribute a quote to the business itself or to its " +
       `methodology, statement, philosophy or approach (never use: ${quoteList(checklist.quote_attribution.self_reference_terms)}). ` +
       "With no such source, write the words as a paragraph instead of a quote. Never invent an attribution.",
+    "The rendered site fails copy that reads as navigation or filler, so: write every paragraph, " +
+      "list item, subheading and eyebrow in sentence case, never as a run of capitalized labels " +
+      '("Audit Map Enrich Prioritize Act Measure"); never fill a paragraph with the page\'s own link ' +
+      "or button labels; never make a section heading only the business name; give the route enough " +
+      "substantive copy to reach its rendered word floor; never name another client; never leave an " +
+      "FAQ answer empty.",
     `Short rendered fields have word limits: every internal_links[].anchor_text at most ${checklist.presentation_limits.anchor_text} words (it is a nav label); every sections[].eyebrow at most ${checklist.presentation_limits.eyebrow} words (it renders uppercase); every sections[].cta.label at most ${checklist.presentation_limits.cta_label} words (it is a button).`,
   ];
   if (checklist.internal_link_targets.length > 0) {
@@ -1746,6 +1775,7 @@ function repairTarget(
       return only(samePageDuplicateRepairInstruction(classified.message) ?? classified.message);
     case "heading_restated":
     case "internal_label":
+    case "rendered_content_rule":
       // The finding already names the exact location, the repeated text and
       // what to do; it is the evidence.
       return only(classified.message);
