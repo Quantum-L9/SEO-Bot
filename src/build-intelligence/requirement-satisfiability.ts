@@ -25,8 +25,19 @@
  *     forbidden claims into the copy (the gate's own whole-phrase match). That
  *     depends on how the requirement's field is enforced (see Enforcement);
  *     merely mentioning a claim, e.g. to prohibit it, is not a contradiction;
- *   - internal_label: a required entity reads as its section's internal
- *     component name (contract stage only: the blueprint has no components).
+ *
+ * Not checked: the internal-label rule (INTERNAL_LABEL). Live run c9-live-4
+ * (2026-12-01) was refused before any content call because "/" required the
+ * entity "CRM Transformation" in the section whose component is
+ * crm_transformation: a false contradiction. INTERNAL_LABEL rejects a copy
+ * UNIT whose whole text IS the section's component name, and only an eyebrow
+ * or a short non-heading unit (content-duplication.ts internalLabelFindings);
+ * coverage reads the route's whole text for entities and topics (title,
+ * headings, paragraphs, list items, FAQ) and the section's prose for proof.
+ * Any phrase can therefore be carried by a sentence or a heading, which
+ * INTERNAL_LABEL never rejects, so no requirement field can contradict that
+ * rule, and the branch that claimed one is removed (LIVE-F-4). The rule on
+ * copy is unchanged.
  *
  * Enforcement — what each requirement field obliges the copy to contain
  * (claim-grounding.ts checkRequiredCoverage / unsatisfiedProofRequirements,
@@ -49,19 +60,17 @@
  * phrase forces a forbidden claim only when the claim is one word whose token
  * the phrase requires. build_mechanics terms are single words, and the writer
  * is told to use each token as written, so "do not mention the lead endpoint"
- * as a topic still demands "endpoint": that branch is unchanged. internal_label
- * is checked on entities only (LITERAL), also unchanged.
+ * as a topic still demands "endpoint": that branch is unchanged.
  *
  * The rules themselves are not changed or relaxed here; only requirements
  * that contradict them are refused.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import {
-  isInternalComponentLabel,
-  type PageContentContractRoute,
-  type SEOContentBlueprintRoute,
-  type VerifiedBusinessFact,
+import type {
+  PageContentContractRoute,
+  SEOContentBlueprintRoute,
+  VerifiedBusinessFact,
 } from "@quantum-l9/bot-interop";
 import {
   containsWholeWord,
@@ -71,17 +80,12 @@ import {
 } from "./claim-grounding.js";
 import {
   contentWords,
-  sectionLabelIds,
   ungroundedMechanicsTerms,
   ungroundedMechanicsTermsForFacts,
 } from "./content-duplication.js";
 
 /** The copy rule a requirement contradicts. */
-export type RequirementRule =
-  | "build_mechanics"
-  | "forbidden_claim"
-  | "forbidden_claim_words"
-  | "internal_label";
+export type RequirementRule = "build_mechanics" | "forbidden_claim" | "forbidden_claim_words";
 
 /** One requirement that no copy can satisfy without breaking a copy rule. */
 export interface RequirementConflict {
@@ -100,7 +104,6 @@ const RULE_TEXT: Record<RequirementRule, string> = {
   forbidden_claim: "the route's forbidden-claim rule forbids",
   forbidden_claim_words:
     "names every word of a claim the route's forbidden-claim rule forbids in copy (matched whole, regardless of negation), so copy that covers it risks the claim",
-  internal_label: "the internal-label rule (INTERNAL_LABEL) forbids",
 };
 
 /** One line naming the route, the requirement and the rule it contradicts. */
@@ -405,8 +408,8 @@ export function resolveBlueprintRoute(
 /**
  * Every requirement of one page-content contract route that contradicts a copy
  * rule SEO-Bot enforces on that route: section entities, topics and proof
- * requirements against build mechanics and forbidden claims, and section
- * entities against the section's own internal component label.
+ * requirements against build mechanics and forbidden claims. A section's own
+ * component name is not checked: prose can always carry it (see the header).
  */
 export function contractRequirementConflicts(
   contractRoute: PageContentContractRoute,
@@ -416,7 +419,6 @@ export function contractRequirementConflicts(
     verifiedHosts: verifiedUrlHosts(contractRoute.business_facts),
     forbiddenClaims: contractRoute.forbidden_claims,
   };
-  const labelIds = sectionLabelIds(contractRoute);
   const conflicts: RequirementConflict[] = [];
   for (const section of contractRoute.sections) {
     const at = `sections.${section.section_id}`;
@@ -440,18 +442,6 @@ export function contractRequirementConflicts(
         );
       });
     }
-    const own = labelIds.get(section.section_id) ?? [section.section_id];
-    entities.forEach((entity, index) => {
-      if (isInternalComponentLabel(entity, own)) {
-        conflicts.push({
-          route_id: contractRoute.route_id,
-          location: `${at}.content_requirements.entities[${index}]`,
-          requirement: entity,
-          rule: "internal_label",
-          conflicts_with: section.component_class,
-        });
-      }
-    });
   }
   return conflicts;
 }

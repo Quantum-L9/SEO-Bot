@@ -224,7 +224,10 @@ describe("c8-live-2 /contact: a required entity the copy rule forbids", () => {
     expect(calls).toBe(0);
   });
 
-  it("names a forbidden-claim and an internal-label requirement the same way", () => {
+  it("names a forbidden-claim requirement the same way; the section's own name is no contradiction", () => {
+    // LIVE-F-4 (c9-live-4): an entity equal to the section's component name
+    // is satisfiable by prose, which INTERNAL_LABEL never rejects; see
+    // requirement-satisfiability-copy-rules.test.ts.
     const conflicts = contractRequirementConflicts(
       contactRoute([
         "a live interactive 3D demo or a deployed customer graph",
@@ -233,7 +236,6 @@ describe("c8-live-2 /contact: a required entity the copy rule forbids", () => {
     );
     expect(conflicts.map((conflict) => [conflict.rule, conflict.conflicts_with])).toEqual([
       ["forbidden_claim", "a live interactive 3D demo or a deployed customer graph"],
-      ["internal_label", "contact_availability"],
     ]);
   });
 
@@ -682,13 +684,13 @@ describe("each rule, judged by how the requirement's field is enforced", () => {
     expect(resolution.unresolved).toEqual([]);
   });
 
-  it("internal_label: only a literal entity can force the label; a topic naming it cannot", () => {
+  it("internal label: neither an entity nor a topic naming the section's own component is a contradiction", () => {
+    // LIVE-F-4: INTERNAL_LABEL rejects a unit that IS the name; coverage takes
+    // the name anywhere in prose, so no field is forced into such a unit.
     const asTopic = contactRoute([]);
     asTopic.sections[0].content_requirements.topics = ["Contact Availability"];
     expect(contractRequirementConflicts(asTopic)).toEqual([]);
-    expect(
-      contractRequirementConflicts(contactRoute(["Contact Availability"])).map((c) => c.rule),
-    ).toEqual(["internal_label"]);
+    expect(contractRequirementConflicts(contactRoute(["Contact Availability"]))).toEqual([]);
   });
 });
 
