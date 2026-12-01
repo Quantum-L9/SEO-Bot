@@ -115,7 +115,8 @@ export function isIdentifierLikeFactValue(value: string): boolean {
  * value written as prose (the business name, a service line, an offer, a
  * stage, a product). An identifier-shaped value ("transparent_security_scope")
  * names nothing a visitor reads, so it never makes a phrase a named entity
- * (LIVE-F-9, c9-live-7 "security scope").
+ * (LIVE-F-9, c9-live-7 "security scope"). Callers pass the request's facts:
+ * a business name or service is named site-wide, not per route.
  */
 export function isNamedInFacts(phrase: string, facts: readonly VerifiedBusinessFact[]): boolean {
   const needle = normalizeRenderedText(phrase);
