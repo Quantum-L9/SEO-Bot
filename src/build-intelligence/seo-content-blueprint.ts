@@ -62,9 +62,12 @@ import {
 import { PRODUCER } from "./producer.js";
 import {
   describeForbiddenClaimInFact,
+  describeReclassifiedEntity,
   describeRequirementConflict,
   forbiddenClaimsInFacts,
+  type ReclassifiedEntity,
   type RequirementConflict,
+  reclassifyComposedEntities,
   resolveBlueprintRoute,
 } from "./requirement-satisfiability.js";
 import { type GlobalRouteIntentRoute, seoContentBlueprintRoutesSchema } from "./schema-guards.js";
@@ -434,6 +437,7 @@ export async function createSEOContentBlueprintWithEvidence(
     // Requirements dropped by the attempt that was accepted: a rejected first
     // reply's drops are never recorded (each attempt overwrites this).
     let acceptedDrops: RequirementConflict[] = [];
+    let acceptedReclassified: ReclassifiedEntity[] = [];
     try {
       batchRoutes = await llm.strategizeJson<SEOContentBlueprintRoute[]>({
         clientId: request.client_id,
@@ -476,6 +480,7 @@ export async function createSEOContentBlueprintWithEvidence(
               requestForbiddenClaims: request.seo_config?.forbidden_claims ?? [],
             });
             acceptedDrops = reconciled.dropped;
+            acceptedReclassified = reconciled.reclassified;
             return reconciled.routes;
           } catch (validationError) {
             batchValidation.lastError = validationError;
@@ -519,6 +524,13 @@ export async function createSEOContentBlueprintWithEvidence(
           "FORBIDDEN_CLAIM_IN_FACT: a verified fact states one of this route's forbidden claims whole; see requirement_warnings",
         );
       }
+    }
+    for (const entry of acceptedReclassified) {
+      requirementWarnings.push(`REQUIREMENT_RECLASSIFIED: ${describeReclassifiedEntity(entry)}`);
+      logger.warn(
+        { clientId: request.client_id, buildId: request.build_id, routeId: entry.route_id },
+        "REQUIREMENT_RECLASSIFIED: a composed entity is covered as a topic; see requirement_warnings",
+      );
     }
     for (const conflict of acceptedDrops) {
       const warning = `REQUIREMENT_DROPPED: ${describeRequirementConflict(conflict)}; a requirement no copy can satisfy is not a requirement`;
@@ -753,7 +765,11 @@ function reconcileBatch(
     /** The request's own forbidden claims (`seo_config.forbidden_claims`), checked with each route's. */
     requestForbiddenClaims?: readonly string[];
   },
-): { routes: SEOContentBlueprintRoute[]; dropped: RequirementConflict[] } {
+): {
+  routes: SEOContentBlueprintRoute[];
+  dropped: RequirementConflict[];
+  reclassified: ReclassifiedEntity[];
+} {
   // Slot vocabulary is enforced here: `target_slots` is a zod enum over the
   // shared ContentSlot union, so an invented slot name fails the parse.
   const parsed = seoContentBlueprintRoutesSchema.parse(value);
@@ -829,8 +845,15 @@ function resolveRequirementConflicts(
   routes: SEOContentBlueprintRoute[],
   facts: VerifiedBusinessFact[],
   requestForbiddenClaims: readonly string[],
-): { routes: SEOContentBlueprintRoute[]; dropped: RequirementConflict[] } {
-  const resolutions = routes.map((route) =>
+): {
+  routes: SEOContentBlueprintRoute[];
+  dropped: RequirementConflict[];
+  reclassified: ReclassifiedEntity[];
+} {
+  // Composed entities become topics first (LIVE-F-9), so the satisfiability
+  // checks judge each requirement in the field that will enforce it.
+  const reclassifications = routes.map((route) => reclassifyComposedEntities(route, facts));
+  const resolutions = reclassifications.map(({ route }) =>
     resolveBlueprintRoute(route, facts, requestForbiddenClaims),
   );
   const unresolved = resolutions.flatMap((resolution) => resolution.unresolved);
@@ -844,6 +867,7 @@ function resolveRequirementConflicts(
   return {
     routes: resolutions.map((resolution) => resolution.route),
     dropped: resolutions.flatMap((resolution) => resolution.dropped),
+    reclassified: reclassifications.flatMap((entry) => entry.reclassified),
   };
 }
 

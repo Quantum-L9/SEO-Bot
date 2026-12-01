@@ -119,12 +119,17 @@ describe("QAP 5-route blueprint — recorded transport, no live calls", () => {
       ["home", "crm-transformation", "revops", "how-it-works"],
       ["contact"],
     ]);
-    expect(evidence).toEqual({
+    // The transport's schema placeholders ("home-targets-entities") name no
+    // verified fact, so each is covered as a topic (LIVE-F-9) and recorded.
+    const { requirement_warnings: warnings, ...counts } = evidence;
+    expect(counts).toEqual({
       route_count: 5,
       batch_size: 4,
       batch_count: 2,
       completed_batches: 2,
     });
+    expect(warnings).toHaveLength(10);
+    expect(warnings?.every((w) => w.startsWith("REQUIREMENT_RECLASSIFIED: "))).toBe(true);
 
     // Per-call max_tokens comes from the output budget module.
     expect(requests.map((r) => r.max_tokens)).toEqual([

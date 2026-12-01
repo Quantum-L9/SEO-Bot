@@ -1051,12 +1051,17 @@ describe("SEOContentBlueprint — measured run evidence", () => {
   it.each([1, 4, 5, 8, 29, 40])("counts the actual run for %i routes", async (count) => {
     const expectedBatches = Math.ceil(count / SEO_BLUEPRINT_BATCH_SIZE);
     const { artifact, evidence } = await buildWithEvidence(count);
-    expect(evidence).toEqual({
+    // With no verified facts, the fixture's entity "metal roof" names nothing:
+    // it is covered as a topic (LIVE-F-9), recorded once per place it was.
+    const { requirement_warnings: warnings, ...counts } = evidence;
+    expect(counts).toEqual({
       route_count: count,
       batch_size: SEO_BLUEPRINT_BATCH_SIZE,
       batch_count: expectedBatches,
       completed_batches: expectedBatches,
     });
+    expect(warnings?.length).toBe(2 * count);
+    expect(warnings?.every((w) => w.startsWith("REQUIREMENT_RECLASSIFIED: "))).toBe(true);
     // The evidence describes the artifact that was actually sealed.
     expect(artifact.payload.routes).toHaveLength(count);
   });

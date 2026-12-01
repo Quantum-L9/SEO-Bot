@@ -40,7 +40,9 @@ import { findContentFindings } from "../../src/build-intelligence/content-duplic
 import {
   blueprintRequirementConflicts,
   contractRequirementConflicts,
+  describeReclassifiedEntity,
   describeRequirementConflict,
+  reclassifyComposedEntities,
   resolveBlueprintRoute,
 } from "../../src/build-intelligence/requirement-satisfiability.js";
 import { batchOutputContract } from "../../src/build-intelligence/seo-blueprint-output-contract.js";
@@ -342,7 +344,7 @@ function blueprintLlm(reply: (attempt: number) => SEOContentBlueprintRoute): {
   return { llm, batchCalls: () => batch, batchPrompts };
 }
 
-function firstPartyRequest() {
+function firstPartyRequest(extraFacts: VerifiedBusinessFact[] = []) {
   return {
     client_id: "qap",
     build_id: "c8-live-2",
@@ -353,9 +355,22 @@ function firstPartyRequest() {
       donor_count: 0 as const,
     },
     routes: [CONTACT_REQUEST_ROUTE],
-    business_facts: FACTS,
+    business_facts: [...FACTS, ...extraFacts],
   };
 }
+
+/**
+ * A verified fact that NAMES the forbidden phrase, so an entity carrying it
+ * stays a literal entity (LIVE-F-9: an entity no fact names is a topic). The
+ * #193 repair path is the literal-named-entity path.
+ */
+const NAMING_FACT: VerifiedBusinessFact = {
+  fact_id: "fact-demo_policy",
+  key: "demo_policy",
+  value: "We never present a live interactive 3D demo or a deployed customer graph as available.",
+  verified: true,
+  source_refs: ["domain_spec:business_facts.demo_policy"],
+};
 
 describe("blueprint acceptance: requirements are satisfiable by construction", () => {
   it("drops every build-mechanics requirement with a recorded warning, without a repair call", async () => {
@@ -377,10 +392,13 @@ describe("blueprint acceptance: requirements are satisfiable by construction", (
     // Acceptance tests are not copy requirements and are kept as written.
     expect(sealed.acceptance_tests).toEqual(["No invented email or live booking form"]);
     expect(blueprintRequirementConflicts(sealed, FACTS)).toEqual([]);
+    // LIVE-F-9: no verified fact names "lead endpoint", so it is first covered
+    // as a topic, and as a topic the build-mechanics check still drops it.
     expect(evidence.requirement_warnings).toEqual([
-      'REQUIREMENT_DROPPED: route "contact" targets.entities[1] requires "lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
-      'REQUIREMENT_DROPPED: route "contact" requirements[contact-honesty].required_entities[0] requires "lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
+      'REQUIREMENT_RECLASSIFIED: route "contact" targets.entities[1] "lead endpoint" is not named in the verified facts (business name, services, offers, stages, products), so it is covered as a topic, by its words, in targets.topics',
+      'REQUIREMENT_RECLASSIFIED: route "contact" requirements[contact-honesty].required_entities[0] "lead endpoint" is not named in the verified facts (business name, services, offers, stages, products), so it is covered as a topic, by its words, in requirements[contact-honesty].required_topics',
       'REQUIREMENT_DROPPED: route "contact" requirements[contact-honesty].required_topics[1] requires "verified HTTPS lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
+      'REQUIREMENT_DROPPED: route "contact" requirements[contact-honesty].required_topics[2] requires "lead endpoint", which the build-mechanics copy rule (BUILD_MECHANICS_IN_COPY) forbids ("endpoint"); a requirement no copy can satisfy is not a requirement',
     ]);
   });
 
@@ -396,7 +414,10 @@ describe("blueprint acceptance: requirements are satisfiable by construction", (
     const { llm, batchCalls } = blueprintLlm((attempt) =>
       attempt === 1 ? contradicted : blueprintRoute(),
     );
-    const { artifact } = await createSEOContentBlueprintWithEvidence(firstPartyRequest(), { llm });
+    const { artifact } = await createSEOContentBlueprintWithEvidence(
+      firstPartyRequest([NAMING_FACT]),
+      { llm },
+    );
     expect(batchCalls()).toBe(2);
     expect(artifact.payload.routes[0].targets.entities).toEqual(["Quantum AI Partners"]);
   });
@@ -411,7 +432,7 @@ describe("blueprint acceptance: requirements are satisfiable by construction", (
       },
     });
     const { llm, batchCalls } = blueprintLlm(() => contradicted);
-    const error = await createSEOContentBlueprint(firstPartyRequest(), { llm }).catch(
+    const error = await createSEOContentBlueprint(firstPartyRequest([NAMING_FACT]), { llm }).catch(
       (caught: unknown) => caught,
     );
     expect(batchCalls()).toBe(2);
@@ -927,4 +948,91 @@ describe("SEO-Bot's other recorded contract fixture: every route is satisfiable"
       expect(contractRequirementConflicts(route)).toEqual([]);
     },
   );
+});
+
+/* ── LIVE-F-9 (c9-live-7): a composed "entity" is a topic ─────────────────────
+ * Live run c9-live-7 failed 422 CONTENT_REQUIREMENT_UNSATISFIED: /crm-transformation
+ * "required entity \"security scope\" is not represented", identical before and
+ * after its one repair. The blueprint model composed "security scope" from the
+ * spec identifier transparent_security_scope (business_facts.trust_requirements);
+ * the copy covered the idea with both words but not the literal phrase.
+ */
+
+const LIVE_7_COPY =
+  "We describe product maturity honestly and scope security considerations per engagement, so your team knows exactly what is real and what is illustrative.";
+
+describe("LIVE-F-9: an entity no verified fact names is covered as a topic", () => {
+  const crmBlueprint = () =>
+    QAP.blueprint_routes.find(
+      (route) => route.path === "/crm-transformation",
+    ) as SEOContentBlueprintRoute;
+
+  it("'security scope' with the QAP facts is reclassified to the requirement's topics, not dropped", () => {
+    const route = structuredClone(crmBlueprint());
+    route.requirements[0].required_entities = [
+      ...route.requirements[0].required_entities,
+      "security scope",
+    ];
+    const { route: moved, reclassified } = reclassifyComposedEntities(route, QAP.business_facts);
+    const id = route.requirements[0].requirement_id;
+    expect(reclassified.map(describeReclassifiedEntity)).toEqual([
+      `route "${route.route_id}" requirements[${id}].required_entities[${route.requirements[0].required_entities.length - 1}] "security scope" is not named in the verified facts (business name, services, offers, stages, products), so it is covered as a topic, by its words, in requirements[${id}].required_topics`,
+    ]);
+    expect(moved.requirements[0].required_entities).not.toContain("security scope");
+    expect(moved.requirements[0].required_topics).toContain("security scope");
+    // The identifier fact that inspired it names nothing a visitor reads.
+    expect(
+      QAP.business_facts.some((fact) =>
+        JSON.stringify(fact.value).includes("transparent_security_scope"),
+      ),
+    ).toBe(true);
+  });
+
+  it("the live copy fails 'security scope' as a literal entity and satisfies it as a topic", () => {
+    const asEntity = crmContractRoute();
+    asEntity.sections[0].content_requirements.entities = ["security scope"];
+    asEntity.sections[0].proof_requirements = [];
+    const asTopic = crmContractRoute();
+    asTopic.sections[0].content_requirements.topics = ["security scope"];
+    asTopic.sections[0].proof_requirements = [];
+    const copy = crmCopy();
+    copy.sections[0].blocks = [
+      { kind: "paragraph", text: LIVE_7_COPY },
+    ] as StructuredContentRoute["sections"][number]["blocks"];
+    const coverage = (route: PageContentContractRoute) =>
+      checkRouteGrounding(copy, route).failures.filter((f) => /required (entity|topic)/.test(f));
+    expect(coverage(asEntity)).toEqual([
+      '/crm-transformation: required entity "security scope" is not represented',
+    ]);
+    expect(coverage(asTopic)).toEqual([]);
+  });
+
+  it.each(["CRM Transformation", "AI RevOps", "Close Deals"])(
+    "%j is named in the QAP facts and stays a literal entity",
+    (name) => {
+      const route = structuredClone(crmBlueprint());
+      route.requirements[0].required_entities = [name];
+      const { route: kept, reclassified } = reclassifyComposedEntities(route, QAP.business_facts);
+      expect(reclassified).toEqual([]);
+      expect(kept.requirements[0].required_entities).toEqual([name]);
+    },
+  );
+
+  it("'lead endpoint' is still caught: no fact names it, and as a topic the mechanics check drops it", () => {
+    const route = blueprintRoute();
+    const { route: moved } = reclassifyComposedEntities(route, FACTS);
+    const resolution = resolveBlueprintRoute(moved, FACTS);
+    expect(resolution.dropped.map((c) => [c.location, c.rule, c.conflicts_with])).toContainEqual([
+      "requirements[contact-honesty].required_topics[2]",
+      "build_mechanics",
+      "endpoint",
+    ]);
+    expect(resolution.route.requirements[1].required_topics).not.toContain("lead endpoint");
+  });
+
+  it("every entity of the recorded QAP blueprint is named in its facts: nothing is reclassified", () => {
+    for (const route of QAP.blueprint_routes) {
+      expect(reclassifyComposedEntities(route, QAP.business_facts).reclassified).toEqual([]);
+    }
+  });
 });

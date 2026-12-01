@@ -48,6 +48,7 @@ import {
   checkRouteGrounding,
   classifyRequirementFailure,
   collectRouteText,
+  isIdentifierLikeFactValue,
   MAGNITUDE_PHRASES,
   mapModelWrittenSentences,
   type RouteRequirementChecklist,
@@ -1635,7 +1636,9 @@ function entityRepair(subject: string, checklist: RouteRequirementChecklist): Re
   return {
     sectionIds,
     mustWrite: [subject],
-    instruction: `Write the exact phrase ${JSON.stringify(subject)} (case-insensitive) ${inSections(sectionIds)}, in a sentence that uses it naturally. A synonym or variant does not count.`,
+    // LIVE-F-9 (c9-live-7): the writer kept the words of "security scope" but
+    // apart ("scope security considerations"), which literal coverage rejects.
+    instruction: `Write the exact phrase ${JSON.stringify(subject)} verbatim (case-insensitive) ${inSections(sectionIds)}, in a sentence that uses it naturally: its words together, in this order, as one phrase. The same words apart or in another order, a synonym or a variant do not count.`,
   };
 }
 
@@ -2135,16 +2138,7 @@ function verdictFlags(
   return { tokens, numbers, forbidden: contractRoute.forbidden_claims };
 }
 
-/**
- * True when a fact value is a machine identifier rather than prose: snake_case,
- * or a single space-free token containing an underscore. Such a value has no
- * customer-facing rendering unless the contract supplies a human label.
- */
-export function isIdentifierLikeFactValue(value: string): boolean {
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || /\s/.test(trimmed)) return false;
-  return trimmed.includes("_");
-}
+export { isIdentifierLikeFactValue } from "./claim-grounding.js";
 
 /** Identifier-shaped string values among the verified facts (array entries included). */
 function identifierFactValues(facts: PageContentContractRoute["business_facts"]): string[] {
