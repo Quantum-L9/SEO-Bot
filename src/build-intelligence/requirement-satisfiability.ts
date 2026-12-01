@@ -192,7 +192,13 @@ function forbiddenClaimIn(
     const claimWords = words(claim);
     if (claimWords.length !== 1) return false;
     const claimTokens = significantTokens(claim);
-    return claimTokens.length === 1 && tokens.has(claimTokens[0]);
+    // Forced only when the token the copy must carry IS the claim word: the
+    // copy gate matches the claim as a whole word, so a stemmed token such as
+    // "guarante" (claim "guaranteed") is met by "guarantee", which the gate
+    // never flags (AUD2-S4a). An uninflected claim ("free") stays forced.
+    return (
+      claimTokens.length === 1 && tokens.has(claimTokens[0]) && claimTokens[0] === claimWords[0]
+    );
   });
 }
 

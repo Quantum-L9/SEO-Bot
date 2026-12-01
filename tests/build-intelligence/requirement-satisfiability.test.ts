@@ -1098,3 +1098,48 @@ describe("LIVE-F-11: reclassification hardening", () => {
     expect(kept[0]).toMatch(/^REQUIREMENT_KEPT_LITERAL: /);
   });
 });
+
+describe("AUD2-S4a: a one-word claim is forced only when the copy must write the claim word itself", () => {
+  const withTopic = (claim: string, topic: string): PageContentContractRoute => {
+    const route = crmContractRoute();
+    route.forbidden_claims = [claim];
+    route.sections = [
+      {
+        ...route.sections[2],
+        content_requirements: { ...route.sections[2].content_requirements, topics: [topic] },
+      },
+    ];
+    return route;
+  };
+
+  it('"guaranteed" vs topic "outcomes measured, not guaranteed" is not a conflict', () => {
+    expect(
+      contractRequirementConflicts(withTopic("guaranteed", "outcomes measured, not guaranteed")),
+    ).toEqual([]);
+  });
+
+  it("and is satisfiable: copy saying 'guarantee' covers the topic and passes the claim gate", () => {
+    const contractRoute = withTopic("guaranteed", "outcomes measured, not guaranteed");
+    const copy = crmCopy();
+    copy.sections = [
+      {
+        section_id: "crm-faq-answers",
+        heading: "How outcomes are measured",
+        blocks: [
+          {
+            kind: "paragraph",
+            text: "Outcomes are measured against the deals your CRM records as won, and we never guarantee a win.",
+          },
+        ],
+      },
+    ] as StructuredContentRoute["sections"];
+    const failures = checkRouteGrounding(copy, contractRoute).failures;
+    expect(failures.filter((failure) => /forbidden claim|required topic/.test(failure))).toEqual(
+      [],
+    );
+  });
+
+  it("an uninflected claim word the topic requires is still a conflict", () => {
+    expect(contractRequirementConflicts(withTopic("free", "free assessment"))).toHaveLength(1);
+  });
+});
