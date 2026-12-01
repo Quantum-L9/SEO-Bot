@@ -110,6 +110,114 @@ export type SamePageResolution =
 
 const refuse = (reason: string): SamePageResolution => ({ resolved: false, reason });
 
+/** What is to be removed, by container. */
+interface RemovalPlan {
+  faqs: Set<number>;
+  /** section id → block indexes */
+  blocks: Map<string, Set<number>>;
+  /** section id → block index → item indexes */
+  items: Map<string, Map<number, Set<number>>>;
+}
+
+const addTo = <K>(map: Map<K, Set<number>>, key: K, value: number): void => {
+  const set = map.get(key) ?? new Set<number>();
+  set.add(value);
+  map.set(key, set);
+};
+
+/** The finding as a removal target, or why it cannot be removed. */
+function planTarget(
+  pair: SamePageDuplicate,
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+  requiredQuestions: readonly string[],
+  plan: RemovalPlan,
+): string | undefined {
+  const target = targetOf(pair.location, pair.kind);
+  if (!target) return `${pair.location} (${pair.kind}) is not an FAQ item, list item or paragraph`;
+  if (target.type === "faq") {
+    const faq = route.faqs[target.index];
+    if (!faq) return `${pair.location} does not exist`;
+    if (requiredQuestions.includes(normalizeQuestion(faq.question))) {
+      return `faqs[${target.index}] answers a question the contract requires`;
+    }
+    plan.faqs.add(target.index);
+    return undefined;
+  }
+  const contractSection = contractRoute.sections.find(
+    (section) => section.section_id === target.sectionId,
+  );
+  if (!contractSection) return `${pair.location} is not in a contract section`;
+  if (isHeroOrCta(contractSection)) return `${pair.location} is in a hero or CTA section`;
+  const block = route.sections.find((section) => section.section_id === target.sectionId)?.blocks[
+    target.block
+  ];
+  if (!block) return `${pair.location} does not exist`;
+  if (target.type === "paragraph") {
+    if (block.kind !== "paragraph") return `${pair.location} is not a paragraph`;
+    addTo(plan.blocks, target.sectionId, target.block);
+    return undefined;
+  }
+  if (block.kind !== "bullets" && block.kind !== "steps") {
+    return `${pair.location} is not a list item`;
+  }
+  const lists = plan.items.get(target.sectionId) ?? new Map<number, Set<number>>();
+  addTo(lists, target.block, target.item);
+  plan.items.set(target.sectionId, lists);
+  return undefined;
+}
+
+/** Drop the planned list items; a list left empty becomes a block to remove. */
+function applyItemRemovals(route: StructuredContentRoute, plan: RemovalPlan): void {
+  for (const [sectionId, lists] of plan.items) {
+    const section = route.sections.find((entry) => entry.section_id === sectionId);
+    for (const [blockIndex, items] of lists) {
+      const block = section?.blocks[blockIndex];
+      if (!block || (block.kind !== "bullets" && block.kind !== "steps")) continue;
+      block.items = block.items.filter((_, index) => !items.has(index));
+      if (block.items.length === 0) addTo(plan.blocks, sectionId, blockIndex);
+    }
+  }
+}
+
+/** Drop the planned blocks; refuses when a section would be left with none. */
+function applyBlockRemovals(route: StructuredContentRoute, plan: RemovalPlan): string | undefined {
+  for (const [sectionId, blocks] of plan.blocks) {
+    const section = route.sections.find((entry) => entry.section_id === sectionId);
+    if (!section) continue;
+    const kept = section.blocks.filter((_, index) => !blocks.has(index));
+    if (kept.length === 0) {
+      return `removing the duplicate would leave section "${sectionId}" with no block`;
+    }
+    section.blocks = kept;
+  }
+  return undefined;
+}
+
+/** Drop the planned FAQ items; refuses below the contract's required questions. */
+function applyFaqRemovals(
+  route: StructuredContentRoute,
+  plan: RemovalPlan,
+  requiredCount: number,
+): string | undefined {
+  if (plan.faqs.size === 0) return undefined;
+  route.faqs = route.faqs.filter((_, index) => !plan.faqs.has(index));
+  if (route.faqs.length >= requiredCount) return undefined;
+  return (
+    `removing the duplicate FAQ item would leave ${route.faqs.length} FAQ item(s); the ` +
+    `contract requires ${requiredCount} question(s) answered`
+  );
+}
+
+function removalRecord(pair: SamePageDuplicate): string {
+  return (
+    `SAME_PAGE_DUPLICATE_REMOVED: ${pair.location} (${pair.kind}) removed after the one bounded ` +
+    `repair: it repeated ${pair.repeats} on the same page (${pair.similarity}% 3-word-shingle ` +
+    `similarity, limit ${pair.limit}%); ${pair.repeats} is kept unchanged, and the route was ` +
+    "re-validated against its contract"
+  );
+}
+
 /**
  * Remove the later unit of every same-page duplicate pair in `findings`, on a
  * copy of `route`. Refuses — and changes nothing — when any finding is not a
@@ -126,98 +234,21 @@ export function resolveSamePageDuplicates(
   for (const finding of findings) {
     const pair = parseSamePageDuplicate(finding);
     if (!pair) return refuse(`not a same-page duplicate: ${finding}`);
-    pairs.push(pair);
+    if (!pairs.some((known) => known.location === pair.location)) pairs.push(pair);
   }
 
   const resolved = structuredClone(route);
-  const sections = new Map(contractRoute.sections.map((section) => [section.section_id, section]));
   const required = requiredFaqQuestions(contractRoute).map(normalizeQuestion);
-  const faqRemovals = new Set<number>();
-  const blockRemovals = new Map<string, Set<number>>();
-  const itemRemovals = new Map<string, Set<number>>();
-  const removals: string[] = [];
-  const seen = new Set<string>();
-
+  const plan: RemovalPlan = { faqs: new Set(), blocks: new Map(), items: new Map() };
   for (const pair of pairs) {
-    if (seen.has(pair.location)) continue;
-    seen.add(pair.location);
-    const target = targetOf(pair.location, pair.kind);
-    if (!target) {
-      return refuse(`${pair.location} (${pair.kind}) is not an FAQ item, list item or paragraph`);
-    }
-    if (target.type === "faq") {
-      const faq = resolved.faqs[target.index];
-      if (!faq) return refuse(`${pair.location} does not exist`);
-      if (required.includes(normalizeQuestion(faq.question))) {
-        return refuse(`faqs[${target.index}] answers a question the contract requires`);
-      }
-      faqRemovals.add(target.index);
-    } else {
-      const contractSection = sections.get(target.sectionId);
-      if (!contractSection) return refuse(`${pair.location} is not in a contract section`);
-      if (isHeroOrCta(contractSection)) {
-        return refuse(`${pair.location} is in a hero or CTA section`);
-      }
-      const block = resolved.sections.find((section) => section.section_id === target.sectionId)
-        ?.blocks[target.block];
-      if (!block) return refuse(`${pair.location} does not exist`);
-      if (target.type === "paragraph") {
-        if (block.kind !== "paragraph") return refuse(`${pair.location} is not a paragraph`);
-        const key = target.sectionId;
-        const set = blockRemovals.get(key) ?? new Set<number>();
-        set.add(target.block);
-        blockRemovals.set(key, set);
-      } else {
-        if (block.kind !== "bullets" && block.kind !== "steps") {
-          return refuse(`${pair.location} is not a list item`);
-        }
-        const key = `${target.sectionId}\u0000${target.block}`;
-        const set = itemRemovals.get(key) ?? new Set<number>();
-        set.add(target.item);
-        itemRemovals.set(key, set);
-      }
-    }
-    removals.push(
-      `SAME_PAGE_DUPLICATE_REMOVED: ${pair.location} (${pair.kind}) removed after the one bounded ` +
-        `repair: it repeated ${pair.repeats} on the same page (${pair.similarity}% 3-word-shingle ` +
-        `similarity, limit ${pair.limit}%); ${pair.repeats} is kept unchanged, and the route was ` +
-        "re-validated against its contract",
-    );
+    const refusal = planTarget(pair, resolved, contractRoute, required, plan);
+    if (refusal) return refuse(refusal);
   }
-
-  // List items first: an emptied list becomes a block to remove.
-  for (const [key, items] of itemRemovals) {
-    const [sectionId, blockIndex] = key.split("\u0000");
-    const block = resolved.sections.find((section) => section.section_id === sectionId)?.blocks[
-      Number(blockIndex)
-    ];
-    if (!block || (block.kind !== "bullets" && block.kind !== "steps")) continue;
-    block.items = block.items.filter((_, index) => !items.has(index));
-    if (block.items.length === 0 && sectionId !== undefined) {
-      const set = blockRemovals.get(sectionId) ?? new Set<number>();
-      set.add(Number(blockIndex));
-      blockRemovals.set(sectionId, set);
-    }
-  }
-  for (const [sectionId, blocks] of blockRemovals) {
-    const section = resolved.sections.find((entry) => entry.section_id === sectionId);
-    if (!section) continue;
-    const kept = section.blocks.filter((_, index) => !blocks.has(index));
-    if (kept.length === 0) {
-      return refuse(`removing the duplicate would leave section "${sectionId}" with no block`);
-    }
-    section.blocks = kept;
-  }
-  if (faqRemovals.size > 0) {
-    resolved.faqs = resolved.faqs.filter((_, index) => !faqRemovals.has(index));
-    if (resolved.faqs.length < required.length) {
-      return refuse(
-        `removing the duplicate FAQ item would leave ${resolved.faqs.length} FAQ item(s); the ` +
-          `contract requires ${required.length} question(s) answered`,
-      );
-    }
-  }
-  return { resolved: true, route: resolved, removals };
+  applyItemRemovals(resolved, plan);
+  const refusal =
+    applyBlockRemovals(resolved, plan) ?? applyFaqRemovals(resolved, plan, required.length);
+  if (refusal) return refuse(refusal);
+  return { resolved: true, route: resolved, removals: pairs.map(removalRecord) };
 }
 
 /**
