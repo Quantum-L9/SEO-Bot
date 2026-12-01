@@ -32,7 +32,10 @@ import {
   WEBSITE_INTELLIGENCE_SCHEMAS,
 } from "@quantum-l9/bot-interop";
 import { describe, expect, it, vi } from "vitest";
-import { checkRouteGrounding } from "../../src/build-intelligence/claim-grounding.js";
+import {
+  checkRouteGrounding,
+  unsatisfiedProofRequirements,
+} from "../../src/build-intelligence/claim-grounding.js";
 import { findContentFindings } from "../../src/build-intelligence/content-duplication.js";
 import {
   blueprintRequirementConflicts,
@@ -432,6 +435,224 @@ describe("blueprint acceptance: requirements are satisfiable by construction", (
     expect(JSON.stringify(batchOutputContract().route_shape)).toContain(
       "never a phrase this route lists in forbidden_claims",
     );
+  });
+});
+
+/* ── 2b. c8-live-3: a requirement that PROHIBITS a forbidden claim ───────────
+ * Live run c8-live-3 (2026-12-01) failed SEO_CONTENT_BLUEPRINT_BATCH_INVALID
+ * after its bounded repair: three /crm-transformation requirements were read
+ * as demanding the route's forbidden claims, though each prohibits them. They
+ * are topics and proof, held to their words, never to the phrase.
+ */
+
+const CRM_FORBIDDEN = ["deployed interactive graph", "live demo"];
+const CRM_OVERVIEW_PROOF =
+  "description of enrichment and relationship visualization without claiming a deployed interactive graph";
+const CRM_PROCESS_PROOF = "description of the transformation steps without claiming a live demo";
+const CRM_FAQ_TOPIC = "no live demo claim";
+
+function crmBlueprintRoute(
+  overrides: Partial<SEOContentBlueprintRoute> = {},
+): SEOContentBlueprintRoute {
+  const requirement = (
+    requirement_id: string,
+    fields: Partial<SEOContentBlueprintRoute["requirements"][number]>,
+  ): SEOContentBlueprintRoute["requirements"][number] => ({
+    requirement_id,
+    target_slots: [requirement_id === "crm-faq" ? "faq" : "service_overview"],
+    placement: "FIRST_MATCH",
+    required_topics: [],
+    required_entities: [],
+    questions: [],
+    proof_needed: [],
+    required: true,
+    ...fields,
+  });
+  return blueprintRoute({
+    targets: {
+      primary_query: "crm transformation",
+      supporting_queries: [],
+      topics: [],
+      entities: ["Quantum AI Partners"],
+    },
+    requirements: [
+      requirement("crm-service-overview", { proof_needed: [CRM_OVERVIEW_PROOF] }),
+      requirement("crm-process", { proof_needed: [CRM_PROCESS_PROOF] }),
+      requirement("crm-faq", { required_topics: [CRM_FAQ_TOPIC] }),
+    ],
+    forbidden_claims: CRM_FORBIDDEN,
+    acceptance_tests: [],
+    ...overrides,
+  });
+}
+
+function crmContractRoute(): PageContentContractRoute {
+  const section = (
+    section_id: string,
+    topics: string[],
+    proof_requirements: string[],
+  ): PageContentContractRoute["sections"][number] => ({
+    section_id,
+    component_class: "prose",
+    objective: section_id,
+    slots: [],
+    content_requirements: { requirement_ids: [section_id], topics, entities: [], questions: [] },
+    allowed_fact_ids: FACTS.map((fact) => fact.fact_id),
+    proof_requirements,
+    acceptance_tests: [],
+  });
+  return {
+    ...contactRoute([]),
+    route_id: "/crm-transformation",
+    path: "/crm-transformation",
+    purpose: "Explain CRM Transformation.",
+    sections: [
+      section("crm-service-overview", [], [CRM_OVERVIEW_PROOF]),
+      section("crm-process", [], [CRM_PROCESS_PROOF]),
+      section("crm-faq-answers", [CRM_FAQ_TOPIC], []),
+    ],
+    forbidden_claims: CRM_FORBIDDEN,
+  };
+}
+
+/** Copy that meets every word the three requirements demand and no forbidden claim. */
+function crmCopy(): StructuredContentRoute {
+  const prose = (section_id: string, text: string) => ({
+    section_id,
+    heading: `Quantum AI Partners ${section_id}`,
+    blocks: [{ kind: "paragraph", text }],
+  });
+  return {
+    route_id: "/crm-transformation",
+    path: "/crm-transformation",
+    metadata: {
+      title: "CRM Transformation by Quantum AI Partners",
+      description: "How Quantum AI Partners runs CRM Transformation.",
+    },
+    sections: [
+      prose(
+        "crm-service-overview",
+        "A plain description of enrichment and relationship visualization, without overstatement: we claim nothing beyond what is deployed today, and the graph we show is a static picture, not interactive software.",
+      ),
+      prose(
+        "crm-process",
+        "A description of each transformation step in order, without shortcuts; we make no claim that a demo is live, and every step is reviewed by a person before it ships.",
+      ),
+      prose(
+        "crm-faq-answers",
+        "Questions come up about demos: Quantum AI Partners walks through the engagement in a call, and nothing about the service is offered live before scoping.",
+      ),
+    ],
+    faqs: [],
+    internal_links: [],
+  } as unknown as StructuredContentRoute;
+}
+
+describe("c8-live-3 /crm-transformation: a requirement that prohibits a forbidden claim", () => {
+  it("is not a contradiction at the blueprint stage", () => {
+    expect(blueprintRequirementConflicts(crmBlueprintRoute(), FACTS)).toEqual([]);
+    expect(resolveBlueprintRoute(crmBlueprintRoute(), FACTS).unresolved).toEqual([]);
+  });
+
+  it("is not a contradiction at the contract stage", () => {
+    expect(contractRequirementConflicts(crmContractRoute())).toEqual([]);
+  });
+
+  it("is satisfiable: copy carrying every required word passes coverage and the forbidden-claim rule", () => {
+    const contractRoute = crmContractRoute();
+    const copy = crmCopy();
+    const failures = checkRouteGrounding(copy, contractRoute).failures;
+    expect(
+      failures.filter((failure) => /forbidden claim|required (topic|entity)/.test(failure)),
+    ).toEqual([]);
+    expect([...unsatisfiedProofRequirements(copy, contractRoute)]).toEqual([]);
+  });
+
+  it("the forbidden-claim rule on copy is unchanged: copy that writes the claim still fails", () => {
+    const copy = crmCopy();
+    copy.sections[2].blocks = [
+      { kind: "paragraph", text: "There is no live demo claim anywhere in this engagement." },
+    ] as StructuredContentRoute["sections"][number]["blocks"];
+    expect(checkRouteGrounding(copy, crmContractRoute()).failures).toContain(
+      '/crm-transformation: contains forbidden claim "live demo"',
+    );
+  });
+
+  it("the batch is accepted on its first reply, with no repair call", async () => {
+    const { llm, batchCalls } = blueprintLlm(() => crmBlueprintRoute());
+    const { artifact, evidence } = await createSEOContentBlueprintWithEvidence(
+      firstPartyRequest(),
+      { llm },
+    );
+    expect(batchCalls()).toBe(1);
+    expect(evidence.requirement_warnings).toBeUndefined();
+    const sealed = artifact.payload.routes[0];
+    expect(sealed.requirements.map((r) => [...r.proof_needed, ...r.required_topics])).toEqual([
+      [CRM_OVERVIEW_PROOF],
+      [CRM_PROCESS_PROOF],
+      [CRM_FAQ_TOPIC],
+    ]);
+  });
+
+  it("a literal requirement that carries the claim is still a contradiction (#193 kept)", () => {
+    const route = crmBlueprintRoute({
+      targets: {
+        primary_query: "crm transformation",
+        supporting_queries: [],
+        topics: [],
+        entities: ["live demo"],
+      },
+    });
+    route.requirements[0].required_entities = ["deployed interactive graph"];
+    expect(
+      blueprintRequirementConflicts(route, FACTS).map((c) => [c.location, c.conflicts_with]),
+    ).toEqual([
+      ["targets.entities[0]", "live demo"],
+      ["requirements[crm-service-overview].required_entities[0]", "deployed interactive graph"],
+    ]);
+  });
+
+  it("tells the model prohibitions belong in forbidden_claims, not in topics or proof", () => {
+    const shape = JSON.stringify(batchOutputContract().route_shape);
+    expect(shape).toContain("belongs in this route's forbidden_claims, not here");
+  });
+});
+
+describe("each rule, judged by how the requirement's field is enforced", () => {
+  it("forbidden_claim, topic: a one-word claim whose word the topic requires is forced", () => {
+    const route = crmBlueprintRoute({ forbidden_claims: ["guarantee"] });
+    route.requirements[2].required_topics = ["no guarantee language"];
+    expect(blueprintRequirementConflicts(route, FACTS).map((c) => [c.location, c.rule])).toEqual([
+      ["requirements[crm-faq].required_topics[0]", "forbidden_claim"],
+    ]);
+  });
+
+  it("forbidden_claim, proof with no significant word: matched as a phrase, so a claim in it is forced", () => {
+    const route = crmContractRoute();
+    route.forbidden_claims = ["3D"];
+    route.sections[0].proof_requirements = ["no 3D"];
+    expect(contractRequirementConflicts(route).map((c) => [c.location, c.conflicts_with])).toEqual([
+      ["sections.crm-service-overview.proof_requirements[0]", "3D"],
+    ]);
+  });
+
+  it("build_mechanics, topic: 'do not mention the lead endpoint' still demands the word, so it is dropped", () => {
+    const route = crmBlueprintRoute();
+    route.requirements[2].required_topics = ["do not mention the lead endpoint"];
+    const resolution = resolveBlueprintRoute(route, FACTS);
+    expect(resolution.dropped.map((c) => [c.location, c.conflicts_with])).toEqual([
+      ["requirements[crm-faq].required_topics[0]", "endpoint"],
+    ]);
+    expect(resolution.unresolved).toEqual([]);
+  });
+
+  it("internal_label: only a literal entity can force the label; a topic naming it cannot", () => {
+    const asTopic = contactRoute([]);
+    asTopic.sections[0].content_requirements.topics = ["Contact Availability"];
+    expect(contractRequirementConflicts(asTopic)).toEqual([]);
+    expect(
+      contractRequirementConflicts(contactRoute(["Contact Availability"])).map((c) => c.rule),
+    ).toEqual(["internal_label"]);
   });
 });
 

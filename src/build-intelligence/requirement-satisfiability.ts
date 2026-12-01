@@ -21,10 +21,36 @@
  * Checked here, deterministically, before any structured-content call:
  *   - build_mechanics: the requirement names build-mechanics vocabulary that no
  *     verified fact uses (BUILD_MECHANICS_TERMS, the gate's own filter);
- *   - forbidden_claim: the requirement contains one of the route's forbidden
- *     claims as a whole phrase (the gate's own match);
+ *   - forbidden_claim: satisfying the requirement would put one of the route's
+ *     forbidden claims into the copy (the gate's own whole-phrase match). That
+ *     depends on how the requirement's field is enforced (see Enforcement);
+ *     merely mentioning a claim, e.g. to prohibit it, is not a contradiction;
  *   - internal_label: a required entity reads as its section's internal
  *     component name (contract stage only: the blueprint has no components).
+ *
+ * Enforcement — what each requirement field obliges the copy to contain
+ * (claim-grounding.ts checkRequiredCoverage / unsatisfiedProofRequirements,
+ * structured-content.ts sectionInstructions):
+ *
+ *   - LITERAL: required_entities → contract content_requirements.entities, the
+ *     whole phrase, verbatim. targets.entities → contract search_context.entities
+ *     is checked on no copy today; it is held to the literal standard because
+ *     the output contract describes entities as phrases (#193 behaviour kept).
+ *     A proof requirement with no significant token is matched as a phrase too.
+ *   - TOKENS: required_topics → contract content_requirements.topics (each
+ *     significant token anywhere in the route) and proof_needed → contract
+ *     proof_requirements (each significant token in that section). The phrase,
+ *     its word order and any negation never reach the copy.
+ *
+ * Live run c8-live-3 (2026-12-01) failed because the forbidden-claim branch
+ * matched the claim inside TOKENS phrases that prohibit it ("description of the
+ * transformation steps without claiming a live demo", "no live demo claim"
+ * against the claim "live demo"). Tokens can be written apart, so a TOKENS
+ * phrase forces a forbidden claim only when the claim is one word whose token
+ * the phrase requires. build_mechanics terms are single words, and the writer
+ * is told to use each token as written, so "do not mention the lead endpoint"
+ * as a topic still demands "endpoint": that branch is unchanged. internal_label
+ * is checked on entities only (LITERAL), also unchanged.
  *
  * The rules themselves are not changed or relaxed here; only requirements
  * that contradict them are refused.
@@ -37,7 +63,12 @@ import {
   type SEOContentBlueprintRoute,
   type VerifiedBusinessFact,
 } from "@quantum-l9/bot-interop";
-import { containsWholeWord, stripVerifiedUrls, verifiedUrlHosts } from "./claim-grounding.js";
+import {
+  containsWholeWord,
+  significantTokens,
+  stripVerifiedUrls,
+  verifiedUrlHosts,
+} from "./claim-grounding.js";
 import {
   contentWords,
   sectionLabelIds,
@@ -94,12 +125,50 @@ function mechanicsTermIn(phrase: string, rules: CopyRules): string | undefined {
   return rules.mechanicsTerms.find((term) => words.has(term) || words.has(`${term}s`));
 }
 
-/** The forbidden claim a phrase contains as a whole phrase, as the gate matches it. */
-function forbiddenClaimIn(phrase: string, rules: CopyRules): string | undefined {
-  const text = lower(phrase);
+/**
+ * How the copy is held to a requirement field (see Enforcement above):
+ * `literal` fields must appear verbatim; `tokens` fields only oblige each
+ * significant token of the phrase to appear.
+ */
+export type RequirementEnforcement = "literal" | "tokens";
+
+/** The words of a phrase, as the copy gate splits it for a whole-word match. */
+const words = (value: string): string[] =>
+  lower(value)
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+/**
+ * The forbidden claim satisfying `phrase` would put into the copy, as the gate
+ * matches copy (whole phrase, negation-blind):
+ *
+ *   - literal: the copy carries the phrase itself, so any claim the phrase
+ *     contains is in the copy;
+ *   - tokens: the copy carries each significant token, in any order and apart,
+ *     so only a one-word claim whose token the phrase requires is forced. A
+ *     multi-word claim, or a claim the phrase only names among stopwords, can
+ *     always be avoided. A proof phrase with no significant token is matched as
+ *     a phrase (unsatisfiedProofRequirements), so it is literal.
+ */
+function forbiddenClaimIn(
+  phrase: string,
+  enforcement: RequirementEnforcement,
+  rules: CopyRules,
+): string | undefined {
+  const required = significantTokens(phrase);
+  if (enforcement === "literal" || required.length === 0) {
+    const text = lower(phrase);
+    return rules.forbiddenClaims.find((claim) => {
+      const normalized = lower(claim);
+      return normalized.length > 0 && containsWholeWord(text, normalized);
+    });
+  }
+  const tokens = new Set(required);
   return rules.forbiddenClaims.find((claim) => {
-    const normalized = lower(claim);
-    return normalized.length > 0 && containsWholeWord(text, normalized);
+    const claimWords = words(claim);
+    if (claimWords.length !== 1) return false;
+    const claimTokens = significantTokens(claim);
+    return claimTokens.length === 1 && tokens.has(claimTokens[0]);
   });
 }
 
@@ -107,6 +176,7 @@ function phraseConflicts(
   routeId: string,
   location: string,
   phrase: string,
+  enforcement: RequirementEnforcement,
   rules: CopyRules,
 ): RequirementConflict[] {
   const conflicts: RequirementConflict[] = [];
@@ -120,7 +190,7 @@ function phraseConflicts(
       conflicts_with: term,
     });
   }
-  const claim = forbiddenClaimIn(phrase, rules);
+  const claim = forbiddenClaimIn(phrase, enforcement, rules);
   if (claim !== undefined) {
     conflicts.push({
       route_id: routeId,
@@ -151,19 +221,27 @@ export function blueprintRequirementConflicts(
   };
   const conflicts: RequirementConflict[] = [];
   route.targets.entities.forEach((entity, index) => {
-    conflicts.push(...phraseConflicts(route.route_id, `targets.entities[${index}]`, entity, rules));
+    conflicts.push(
+      ...phraseConflicts(route.route_id, `targets.entities[${index}]`, entity, "literal", rules),
+    );
   });
   for (const requirement of route.requirements) {
     const at = `requirements[${requirement.requirement_id}]`;
     const fields = [
-      ["required_entities", requirement.required_entities],
-      ["required_topics", requirement.required_topics],
-      ["proof_needed", requirement.proof_needed],
+      ["required_entities", requirement.required_entities, "literal"],
+      ["required_topics", requirement.required_topics, "tokens"],
+      ["proof_needed", requirement.proof_needed, "tokens"],
     ] as const;
-    for (const [field, phrases] of fields) {
+    for (const [field, phrases, enforcement] of fields) {
       phrases.forEach((phrase, index) => {
         conflicts.push(
-          ...phraseConflicts(route.route_id, `${at}.${field}[${index}]`, phrase, rules),
+          ...phraseConflicts(
+            route.route_id,
+            `${at}.${field}[${index}]`,
+            phrase,
+            enforcement,
+            rules,
+          ),
         );
       });
     }
@@ -259,14 +337,20 @@ export function contractRequirementConflicts(
     const at = `sections.${section.section_id}`;
     const { entities, topics } = section.content_requirements;
     const fields = [
-      ["content_requirements.entities", entities],
-      ["content_requirements.topics", topics],
-      ["proof_requirements", section.proof_requirements ?? []],
+      ["content_requirements.entities", entities, "literal"],
+      ["content_requirements.topics", topics, "tokens"],
+      ["proof_requirements", section.proof_requirements ?? [], "tokens"],
     ] as const;
-    for (const [field, phrases] of fields) {
+    for (const [field, phrases, enforcement] of fields) {
       phrases.forEach((phrase, index) => {
         conflicts.push(
-          ...phraseConflicts(contractRoute.route_id, `${at}.${field}[${index}]`, phrase, rules),
+          ...phraseConflicts(
+            contractRoute.route_id,
+            `${at}.${field}[${index}]`,
+            phrase,
+            enforcement,
+            rules,
+          ),
         );
       });
     }

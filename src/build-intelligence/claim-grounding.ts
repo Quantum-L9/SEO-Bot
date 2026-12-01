@@ -427,7 +427,14 @@ function stem(token: string): string {
   return token;
 }
 
-function significantTokens(phrase: string): string[] {
+/**
+ * The words a required topic or proof requirement obliges the copy to contain:
+ * each significant token (longer than three letters, not a stopword, stemmed).
+ * The phrase itself is never required, so its word order and any negation in
+ * it ("no live demo claim") do not reach the copy; requirement-satisfiability.ts
+ * reads the same tokens to decide what a requirement can force into copy.
+ */
+export function significantTokens(phrase: string): string[] {
   return normalize(phrase)
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length > 3 && !STOPWORDS.has(token))
