@@ -104,6 +104,17 @@ export const REQUIREMENT_PHRASE_HINT =
   "business terms a visitor reads (the business's name, offers, services, subjects). A route's purpose is guidance for the writer, not a source of phrases: turn a build instruction in it (e.g. 'until a verified HTTPS lead endpoint exists, do not render a booking form') into its plain business meaning, never into a required phrase. " +
   `Never require build-mechanics words (${BUILD_MECHANICS_TERMS.join(", ")}) unless a verified business fact uses them, and never a phrase this route lists in forbidden_claims: the copy is rejected if it contains them, so such a requirement can never be met`;
 
+/**
+ * A requirement states what the copy must say, never what it must not. Live
+ * run c8-live-3 wrote prohibitions as requirements ("description of the
+ * transformation steps without claiming a live demo", "no live demo claim");
+ * the copy is held only to a topic's or proof's words, so the prohibition
+ * never reached the writer as one. requirement-satisfiability.ts does not rely
+ * on this hint: it decides contradictions from how each field is enforced.
+ */
+export const PROHIBITION_HINT =
+  "state what the copy must say, never what it must not: a prohibition ('without claiming X', 'no X claim') belongs in this route's forbidden_claims, not here";
+
 const BATCH_ROUTE_HINTS: OutputShapeHints = {
   route_id: "reassert the route_id from the current_batch entry exactly",
   path: "reassert the path from the current_batch entry exactly",
@@ -119,9 +130,8 @@ const BATCH_ROUTE_HINTS: OutputShapeHints = {
     requirement_id: "unique within this route",
     target_slots: "at least one content slot",
     required_entities: `phrases the copy must contain literally: ${REQUIREMENT_PHRASE_HINT}`,
-    required_topics: `subjects the copy must cover: ${REQUIREMENT_PHRASE_HINT}`,
-    proof_needed:
-      "only proof the verified business facts or honest methodology can support; never demand quantifiable achievements, third-party validation, client names, or credentials the facts cannot back",
+    required_topics: `subjects the copy must cover; ${PROHIBITION_HINT}: ${REQUIREMENT_PHRASE_HINT}`,
+    proof_needed: `only proof the verified business facts or honest methodology can support; never demand quantifiable achievements, third-party validation, client names, or credentials the facts cannot back; ${PROHIBITION_HINT}`,
   },
   internal_links: {
     target_route_id:
