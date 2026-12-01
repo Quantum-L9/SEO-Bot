@@ -76,11 +76,10 @@ import {
   containsForbiddenClaim,
   containsWholeWord,
   significantTokens,
-  stripVerifiedUrls,
   verifiedUrlHosts,
 } from "./claim-grounding.js";
 import {
-  contentWords,
+  mechanicsTermsInText,
   ungroundedMechanicsTerms,
   ungroundedMechanicsTermsForFacts,
 } from "./content-duplication.js";
@@ -125,14 +124,20 @@ interface CopyRules {
 const lower = (value: string): string => value.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * The build-mechanics term a phrase names, as the gate reads copy: whole
- * words, verified URLs removed. The plural counts too ("webhooks"): a
- * requirement for the term family is builder vocabulary either way, and a
- * topic's stemmed token would otherwise demand the singular.
+ * The build-mechanics term a phrase names, read by the copy rule's own
+ * function (BUILD_MECHANICS_IN_COPY, mechanicsTermsInText): whole words,
+ * verified URLs removed, the exact term only. Copy that meets the phrase
+ * carries its words as written (an entity verbatim; a topic or proof each
+ * significant word, which the writer is told to use as written), so the
+ * phrase names a term exactly when that copy would say it.
+ *
+ * A plural ("webhooks") is a different word to the copy rule, and copy can
+ * carry it, so it is not refused (LIVE-F-4; earlier the check counted the
+ * plural as the term and refused requirements copy could meet). Whether the
+ * copy rule should also reject plurals is a separate question for the rule.
  */
 function mechanicsTermIn(phrase: string, rules: CopyRules): string | undefined {
-  const words = new Set(contentWords(stripVerifiedUrls(phrase, rules.verifiedHosts)));
-  return rules.mechanicsTerms.find((term) => words.has(term) || words.has(`${term}s`));
+  return mechanicsTermsInText(phrase, rules.mechanicsTerms, rules.verifiedHosts)[0];
 }
 
 /**

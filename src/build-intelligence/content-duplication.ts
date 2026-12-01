@@ -265,6 +265,21 @@ export function ungroundedMechanicsTermsForFacts(facts: VerifiedBusinessFact[]):
   return BUILD_MECHANICS_TERMS.filter((term) => !factWords.has(term) && !factWords.has(`${term}s`));
 }
 
+/**
+ * The build-mechanics terms a text says, as BUILD_MECHANICS_IN_COPY reads copy:
+ * each term as a whole word (its plural is a different word), verified URLs
+ * removed. The requirement-satisfiability check calls this same function, so
+ * the two cannot disagree about what copy says a term.
+ */
+export function mechanicsTermsInText(
+  text: string,
+  terms: readonly string[],
+  hosts: ReadonlySet<string>,
+): string[] {
+  const words = new Set(contentWords(stripVerifiedUrls(text, hosts)));
+  return terms.filter((term) => words.has(term));
+}
+
 function mechanicsFindings(
   units: readonly ContentUnit[],
   contractRoute: PageContentContractRoute,
@@ -273,14 +288,11 @@ function mechanicsFindings(
   const terms = ungroundedMechanicsTerms(contractRoute);
   const hosts = verifiedUrlHosts(contractRoute.business_facts);
   for (const unit of units) {
-    const words = new Set(contentWords(stripVerifiedUrls(unit.text, hosts)));
-    for (const term of terms) {
-      if (words.has(term)) {
-        findings.push(
-          `BUILD_MECHANICS_IN_COPY: ${unit.location} says "${term}", which describes how the site ` +
-            `is built, not the business: "${snippet(unit.text)}". Remove it and state availability plainly.`,
-        );
-      }
+    for (const term of mechanicsTermsInText(unit.text, terms, hosts)) {
+      findings.push(
+        `BUILD_MECHANICS_IN_COPY: ${unit.location} says "${term}", which describes how the site ` +
+          `is built, not the business: "${snippet(unit.text)}". Remove it and state availability plainly.`,
+      );
     }
   }
   return findings;

@@ -240,6 +240,38 @@ describe("c9-live-4 /: an entity that is its section's component name", () => {
   });
 });
 
+describe("the fix is general: any entity equal to its section's component name", () => {
+  // Not specific to "CRM Transformation": e.g. "Close Deals" required in the
+  // close_deals section of /, /revops and /how-it-works.
+  const closeDeals = (["/", "/revops", "/how-it-works"] as const).map((path) => [path] as const);
+
+  it.each(closeDeals)(
+    '%s: "Close Deals" in the close_deals section is accepted and satisfiable',
+    (path) => {
+      const contract = qapContractRoute(path);
+      const section = contract.sections.find((entry) => entry.component_class === "close_deals");
+      if (!section) throw new Error(`recorded ${path} has no close_deals section`);
+      section.content_requirements.entities.push("Close Deals");
+      expect(contractRequirementConflicts(contract).map(describeRequirementConflict)).toEqual([]);
+      const copy = copyFor(
+        contract,
+        new Map([
+          [
+            section.section_id,
+            "Close Deals is the step where approved opportunities are followed through.",
+          ],
+        ]),
+      );
+      expect(ruleFindings(copy, contract, "INTERNAL_LABEL")).toEqual([]);
+      expect(
+        checkRouteGrounding(copy, contract).failures.filter((failure) =>
+          failure.includes('"Close Deals"'),
+        ),
+      ).toEqual([]);
+    },
+  );
+});
+
 /* ── 2. Audit: the contract-stage check over the recorded QAP contract ──────── */
 
 /** Every copy-facing phrase the recorded blueprint holds for a route. */
@@ -350,6 +382,8 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
     ...BUILD_MECHANICS_TERMS.map((term) => `the ${term} behind the booking form`),
     "a verified lead endpoint",
     "do not mention the lead endpoint",
+    "webhooks for every update",
+    "endpoints and webhooks",
   ];
   const cases = FIELDS.flatMap((field) => phrases.map((phrase) => [field, phrase] as const));
 
@@ -371,23 +405,20 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
   });
 });
 
-describe("build_mechanics: the one place the check is stricter than the copy rule", () => {
-  // Found by the property above (LIVE-F-4) and raised to the CTO, not changed
-  // here: the check counts a term's plural ("webhooks") as the term, by design
-  // (mechanicsTermIn), while BUILD_MECHANICS_IN_COPY matches the term as a
-  // whole word only, so copy saying "webhooks" passes it. A requirement naming
-  // the plural is therefore refused although copy can carry it. This test
-  // records the divergence exactly; it is not an expected behaviour to keep.
+describe("build_mechanics: a plural is a different word to the copy rule", () => {
+  // Found by the property above (LIVE-F-4): the check used to count a term's
+  // plural as the term and refused requirements copy can meet. It now reads
+  // phrases with the copy rule's own function (mechanicsTermsInText). Whether
+  // the copy rule itself should also reject plurals is a separate, open
+  // question; the rule is unchanged here.
   it.each(FIELDS)(
-    "%s: 'webhooks for every update' is refused, and its copy passes the rule",
+    "%s: 'webhooks for every update' is accepted, and its copy passes the rule",
     (field) => {
       const phrase = "webhooks for every update";
       const route = withRequirement("/contact", field, phrase);
       const copy = satisfyingCopy(route, field, phrase);
       expect(coverageGaps(copy, route)).toEqual([]);
-      expect(conflictsOf(route, "build_mechanics").map((c) => c.conflicts_with)).toEqual([
-        "webhook",
-      ]);
+      expect(conflictsOf(route, "build_mechanics")).toEqual([]);
       expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).toEqual([]);
     },
   );
