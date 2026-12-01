@@ -224,6 +224,45 @@ describe("claim grounding — contract failures", () => {
   });
 });
 
+describe("AUD2-S5: a topic and the copy are stemmed alike", () => {
+  // Each copy sentence covers its topic in another inflection; before AUD2-S5
+  // only the topic was stemmed and the copy matched by substring.
+  const covered: Array<[string, string]> = [
+    ["sales activities", "Our team reviews every sales activity with the account owner."],
+    ["activity", "We log the activities behind each opportunity for review."],
+    ["opportunity prioritization", "We prioritize each opportunity by the evidence behind it."],
+    ["LLMs", "The analysis is LLM-assisted and every output is reviewed by a person."],
+    ["open opportunities", "Each open opportunity gets a next action a person approves."],
+  ];
+  for (const [topic, sentence] of covered) {
+    it(`"${topic}" is covered by: ${sentence}`, () => {
+      const contract = contractRoute();
+      contract.sections[0]!.content_requirements.topics = [topic];
+      const verdict = checkRouteGrounding(route(`${GROUNDED} ${sentence}`), contract);
+      expect(verdict.failures.filter((failure) => failure.includes("required topic"))).toEqual([]);
+    });
+  }
+
+  it("a different word that only shares a prefix still does not cover the topic", () => {
+    const contract = contractRoute();
+    contract.sections[0]!.content_requirements.topics = ["opportunity prioritization"];
+    const verdict = checkRouteGrounding(
+      route(`${GROUNDED} Each opportunity is a priority for the team.`),
+      contract,
+    );
+    expect(verdict.failures.join(" ")).toMatch(
+      /required topic "opportunity prioritization" is not covered \(missing: prioritization\)/,
+    );
+  });
+
+  it("a proof is covered by the same two-sided rule", () => {
+    const contract = contractRoute();
+    contract.sections[0]!.proof_requirements = ["documented activities"];
+    const generated = route(`${GROUNDED} Every activity is documented in the CRM.`);
+    expect([...unsatisfiedProofRequirements(generated, contract)]).toEqual([]);
+  });
+});
+
 describe("unsatisfiedProofRequirements", () => {
   it("is empty when the section prose contains the proof tokens", () => {
     const contract = contractRoute();

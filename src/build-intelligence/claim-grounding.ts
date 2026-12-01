@@ -570,10 +570,80 @@ function stem(token: string): string {
  * reads the same tokens to decide what a requirement can force into copy.
  */
 export function significantTokens(phrase: string): string[] {
+  return significantWords(phrase).map(stem);
+}
+
+/** The significant words of a phrase, unstemmed, in the order significantTokens stems them. */
+function significantWords(phrase: string): string[] {
   return normalize(phrase)
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 3 && !STOPWORDS.has(token))
-    .map(stem);
+    .filter((token) => token.length > 3 && !STOPWORDS.has(token));
+}
+
+const IZE_SUFFIXES = [
+  "izations",
+  "isations",
+  "ization",
+  "isation",
+  "izing",
+  "ising",
+  "ized",
+  "ised",
+  "izes",
+  "ises",
+  "ize",
+  "ise",
+];
+
+/**
+ * The comparison key both sides of a coverage check are reduced to (AUD2-S5):
+ * "activities" and "activity", "prioritization" and "prioritize", "LLMs" and
+ * "LLM" each share one key. A token covers the copy when some copy word has
+ * the same key; substring matching still applies alongside, so this only
+ * accepts inflections the one-sided stem missed.
+ */
+export function coverageKey(word: string): string {
+  const token = word.toLowerCase();
+  // An acronym plural: consonants only, then "s" ("llms", "crms").
+  if (/^[b-df-hj-np-tv-z]{2,5}s$/.test(token)) return token.slice(0, -1);
+  if (token.endsWith("ies") && token.length - 3 >= 3) return `${token.slice(0, -3)}y`;
+  for (const suffix of IZE_SUFFIXES) {
+    if (token.endsWith(suffix) && token.length - suffix.length >= 4) {
+      return token.slice(0, token.length - suffix.length);
+    }
+  }
+  return stem(token);
+}
+
+/** Whether the copy covers the phrase word whose stemmed token is `token`. */
+function covers(
+  haystack: string,
+  copyKeys: ReadonlySet<string>,
+  token: string,
+  word: string,
+): boolean {
+  return haystack.includes(token) || copyKeys.has(coverageKey(word));
+}
+
+/** The coverage keys of every word in the copy. */
+function coverageKeys(haystack: string): Set<string> {
+  return new Set(
+    haystack
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+      .map(coverageKey),
+  );
+}
+
+/** The tokens of a phrase the copy does not cover, by substring or by coverage key. */
+function uncoveredTokens(
+  phrase: string,
+  tokens: readonly string[],
+  haystack: string,
+  copyKeys: ReadonlySet<string>,
+): string[] {
+  const words = significantWords(phrase);
+  return tokens.filter((token, index) => !covers(haystack, copyKeys, token, words[index] ?? token));
 }
 
 /**
@@ -1221,6 +1291,7 @@ function checkRequiredCoverage(
   const failures: string[] = [];
   const reportedTopics = new Set<string>();
   const reportedEntities = new Set<string>();
+  const copyKeys = coverageKeys(haystack);
 
   for (const section of checklist.sections) {
     for (const entity of section.entities) {
@@ -1234,7 +1305,7 @@ function checkRequiredCoverage(
     for (const { topic, tokens } of section.topics) {
       const normalized = normalize(topic);
       if (reportedTopics.has(normalized)) continue;
-      const missing = tokens.filter((token) => !haystack.includes(token));
+      const missing = uncoveredTokens(topic, tokens, haystack, copyKeys);
       if (missing.length > 0) {
         reportedTopics.add(normalized);
         failures.push(
@@ -1266,7 +1337,7 @@ export function unsatisfiedProofRequirements(
       const uncovered =
         tokens.length === 0
           ? !haystack.includes(normalized)
-          : tokens.some((token) => !haystack.includes(token));
+          : uncoveredTokens(proof, tokens, haystack, coverageKeys(haystack)).length > 0;
       if (uncovered) missing.add(normalized);
     }
   }
