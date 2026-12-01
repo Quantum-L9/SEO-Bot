@@ -1056,6 +1056,15 @@
       "source_of_generation": null
     },
     {
+      "path": "packages/bot-interop/tests/live-1-rules.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "packages/bot-interop/tests/posthog-events.test.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
@@ -3918,6 +3927,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/live-1-content-rules.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/llm-audit.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4953,5 +4971,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "a5976e8bf69ec652becb76c95815a5fddf5142ce143d5055770fc6de4a451ba3"
+  "inventory_digest": "9775bbe14099a8a371c4a3c6b735ad449cc3d6060f48a3d5e036c709a9e67f60"
 }

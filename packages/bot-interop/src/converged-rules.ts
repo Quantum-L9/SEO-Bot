@@ -13,7 +13,7 @@
  */
 
 /** Version of the converged rule set. Bump on any change below. */
-export const CONVERGED_RULES_VERSION = "1.0.0" as const;
+export const CONVERGED_RULES_VERSION = "1.1.0" as const;
 
 /* ------------------------------------------------------------------ */
 /* D1 — one word count, the rendered method                           */
@@ -220,4 +220,112 @@ export function copyConvergedNoRepeatRule(): ConvergedNoRepeatRule {
     near_across_pages: { ...CONVERGED_NO_REPEAT_RULE.near_across_pages },
     exempt: CONVERGED_NO_REPEAT_RULE.exempt,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* D6a — spec-authored facts may repeat across routes (LIVE-1)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Text that reproduces a fact the client's spec authored (a stage
+ * definition, a named offer, a tagline) is a fact, not copy: a fact may
+ * legitimately appear on more than one route, and asking a model to reword a
+ * client-authored definition invites drift from the spec. Such text is exempt
+ * from the CROSS-ROUTE duplicate rules of both bots (exact repeat across
+ * routes, near-duplicate across routes), in the same way verified contact
+ * facts and template-owned copy are (D6). Within one route it is compared as
+ * before.
+ *
+ * The exemption is computed from the facts the request carries (the
+ * page-content contract's verified business_facts), never from a hand-kept
+ * list, and it covers only text equal to a fact value or to one sentence of a
+ * fact value after normalizeRenderedText. A sentence the model wrote is
+ * compared as before, including when it shares a paragraph with a fact.
+ *
+ * Deliberately not added to CONVERGED_NO_REPEAT_RULE.exempt: that object is
+ * compiled into every page-content contract payload, and changing it would
+ * change every contract digest without changing what either bot enforces.
+ */
+export const SPEC_FACT_VERBATIM_EXEMPTION = "spec_fact_verbatim_restatement" as const;
+
+/** A fact value as the contract carries it (VerifiedBusinessFact.value). */
+export type SpecFactValue = string | number | boolean | readonly string[];
+
+/** Normalized fact values and fact sentences a text is matched against. */
+export interface SpecFactIndex {
+  readonly texts: ReadonlySet<string>;
+}
+
+/** Sentence split shared by fact values and the copy matched against them. */
+function sentencesOf(text: string): string[] {
+  return text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+/**
+ * The index of every string fact value the request carries: each whole value
+ * and each of its sentences, normalized as the rendered checker normalizes.
+ * Numbers and booleans are not text a route could reproduce and are ignored.
+ */
+export function specFactIndex(values: Iterable<SpecFactValue>): SpecFactIndex {
+  const texts = new Set<string>();
+  const add = (value: string): void => {
+    for (const text of [value, ...sentencesOf(value)]) {
+      const normalized = normalizeRenderedText(text);
+      if (normalized) texts.add(normalized);
+    }
+  };
+  for (const value of values) {
+    if (typeof value === "string") add(value);
+    else if (Array.isArray(value))
+      for (const item of value) if (typeof item === "string") add(item);
+  }
+  return { texts };
+}
+
+/** Whether the whole text reproduces one spec-authored fact (value or sentence) verbatim. */
+export function isSpecFactVerbatim(text: string, index: SpecFactIndex): boolean {
+  const normalized = normalizeRenderedText(text);
+  return normalized.length > 0 && index.texts.has(normalized);
+}
+
+/**
+ * The text with every sentence that reproduces a spec-authored fact removed,
+ * the input that cross-route duplicate rules compare. A text that is itself a
+ * fact value returns "". Model-written sentences are kept unchanged.
+ */
+export function withoutSpecFactSentences(text: string, index: SpecFactIndex): string {
+  if (index.texts.size === 0) return text;
+  if (isSpecFactVerbatim(text, index)) return "";
+  return sentencesOf(text)
+    .filter((sentence) => !isSpecFactVerbatim(sentence, index))
+    .join(" ");
+}
+
+/* ------------------------------------------------------------------ */
+/* D3a — a component or section id is never an eyebrow or label        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A component or section id as it would read if printed: "revops_activation"
+ * reads "revops activation". The rendered checker fails a section that shows
+ * its own component name as a label (internal-label-visible), so an eyebrow
+ * or short label equal to it is an internal label, never copy.
+ */
+export function internalComponentLabel(id: string): string {
+  return normalizeRenderedText(id.replaceAll("_", " ").replaceAll("-", " "));
+}
+
+/** Whether a label reads as one of the given component or section ids. */
+export function isInternalComponentLabel(text: string, ids: readonly string[]): boolean {
+  const normalized = normalizeRenderedText(text);
+  return (
+    normalized.length > 0 &&
+    ids.some((id) => {
+      const label = internalComponentLabel(id);
+      return label.length > 0 && label === normalized;
+    })
+  );
 }
