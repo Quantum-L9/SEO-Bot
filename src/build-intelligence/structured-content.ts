@@ -35,6 +35,7 @@ import {
   sameArtifactRef,
   sealIntelligenceArtifact,
   WEBSITE_INTELLIGENCE_SCHEMAS,
+  withoutSpecFactSentences,
 } from "@quantum-l9/bot-interop";
 import { createModuleLogger } from "../core/logger.js";
 import type { LlmCallCounter } from "../services/llm.js";
@@ -48,11 +49,12 @@ import {
   classifyRequirementFailure,
   collectRouteText,
   MAGNITUDE_PHRASES,
+  mapModelWrittenSentences,
   type RouteRequirementChecklist,
   routeRequirementChecklist,
   SUBSTANCE_MIN_WORDS,
   unsatisfiedProofRequirements,
-  withoutVerifiedFactSentences,
+  verifiedFactIndexFor,
 } from "./claim-grounding.js";
 import {
   BUILD_MECHANICS_TERMS,
@@ -2395,14 +2397,16 @@ function scrubTextSurfaces(
     // contains it (golden run #55). A surface that carries the phrase only
     // inside a verified fact restated verbatim is not touched (LIVE-F-3: the
     // gate does not flag it, and removing it would break the client's words).
-    const modelWritten =
-      forbidden.length > 0
-        ? withoutVerifiedFactSentences(out, facts).toLowerCase().replace(/\s+/g, " ")
-        : "";
+    // When it does run, it rewrites model-written sentences only: a verbatim
+    // fact sentence in the same field keeps the client's words (LIVE-F-5).
     for (const phrase of forbidden) {
-      if (!haystack.includes(phrase) || !modelWritten.includes(phrase)) continue;
+      if (!haystack.includes(phrase)) continue;
+      const exempt = verifiedFactIndexFor(facts, phrase);
+      const modelWritten = withoutSpecFactSentences(out, exempt).toLowerCase();
+      if (!modelWritten.includes(phrase)) continue;
       const flexible = escapeRegex(phrase).replaceAll(" ", String.raw`\s+`);
-      out = out.replace(new RegExp(String.raw`\b[a-z0-9]*${flexible}[a-z0-9]*\b`, "gi"), " ");
+      const pattern = new RegExp(String.raw`\b[a-z0-9]*${flexible}[a-z0-9]*\b`, "gi");
+      out = mapModelWrittenSentences(out, exempt, (sentence) => sentence.replace(pattern, " "));
     }
     // Number passes run only when grounding flags a quantified claim.
     if (flagged.numbers) {
