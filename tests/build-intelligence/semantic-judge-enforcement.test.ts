@@ -654,3 +654,29 @@ describe("the judge's output cap and reply bound", () => {
     expect(JUDGE_MAX_FINDINGS).toBe(8);
   });
 });
+
+describe("advisory: a judge configuration fault still fails loudly (audit of #199)", () => {
+  it("a missing API key is a configuration error, not an inconclusive judge", async () => {
+    const transport = vi.fn();
+    const llm = createDeepSeekBuildIntelligenceLlm({
+      env: {},
+      transport,
+      ledgerDir: join(dir, "ledger"),
+    });
+    const route = structuredClone(THIN_FACTS_REPLIES[0]) as Parameters<
+      typeof validateRouteWithJudge
+    >[0];
+    await expect(
+      validateRouteWithJudge(route, FIRST_ROUTE, {
+        clientId: CLIENT,
+        buildId: BUILD,
+        llm,
+        enforcement: "advisory",
+      }),
+    ).rejects.toMatchObject({
+      code: "PROVIDER_NOT_CONFIGURED",
+      message: expect.stringContaining("DEEPSEEK_API_KEY"),
+    });
+    expect(transport).not.toHaveBeenCalled();
+  });
+});

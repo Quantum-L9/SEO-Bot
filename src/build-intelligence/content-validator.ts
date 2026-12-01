@@ -265,22 +265,28 @@ const JUDGE_TERMINAL_FAILURE_NAMES = new Set([
  * Judge-call failures that, under advisory enforcement, are evidence about the
  * judge and not about the run (LIVE-F-6, c9-live-6): a truncated reply (never
  * parsed or repaired, only recorded), a transport failure after its bounded
- * retries, a blank reply. In advisory mode the route proceeds on the
+ * retries, a blank reply (by error code). In advisory mode the route proceeds on the
  * deterministic gates' verdict and the judge report records an inconclusive
  * result with the exact reason. Budget, spend-ledger, configuration and
  * circuit-breaker faults stop the run in both modes, and blocking mode
  * surfaces every one of these as today.
  */
-const ADVISORY_SAFE_JUDGE_FAILURE_NAMES = new Set([
-  "LlmOutputTruncatedError",
-  "DeepSeekOutputTruncatedError",
-  "DeepSeekTransportError",
-  "DeepSeekBlankReplyError",
-  "ProviderRequestError",
+const ADVISORY_SAFE_JUDGE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "LLM_OUTPUT_TRUNCATED",
+  "DEEPSEEK_TRANSPORT_ERROR",
+  "DEEPSEEK_BLANK_REPLY",
 ]);
 
-function isAdvisorySafeJudgeFailure(error: unknown): error is Error {
-  return error instanceof Error && ADVISORY_SAFE_JUDGE_FAILURE_NAMES.has(error.name);
+/**
+ * Discriminated by the error's code, never its class name: the base
+ * ProviderRequestError (code PROVIDER_NOT_CONFIGURED) is also what a missing
+ * API key throws, and a configuration fault (missing key, unknown model,
+ * invalid provider profile) must fail loudly in both modes.
+ */
+function isAdvisorySafeJudgeFailure(error: unknown): error is Error & { code: string } {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && ADVISORY_SAFE_JUDGE_FAILURE_CODES.has(code);
 }
 
 function isUnusableJudgeReply(error: unknown): boolean {
@@ -375,7 +381,7 @@ export async function validateRouteWithJudge(
           status: "unusable",
           reason:
             `the judge call failed and advisory enforcement does not stop the route; it ` +
-            `proceeds on the deterministic gates' verdict (${error.name}): ${error.message}`,
+            `proceeds on the deterministic gates' verdict (${error.name}, ${error.code}): ${error.message}`,
         },
         judge_findings: [],
       };
