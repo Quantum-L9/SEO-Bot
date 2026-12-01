@@ -3936,15 +3936,6 @@
       "source_of_generation": null
     },
     {
-      "path": "tests/build-intelligence/judge-call-failure-advisory.test.ts",
-      "owner": "quality",
-      "purpose": "Automated behavioral and assurance tests",
-      "classification": "test",
-      "status": "active",
-      "generated": false,
-      "source_of_generation": null
-    },
-    {
       "path": "tests/build-intelligence/judge-enforcement-setting.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5025,5 +5016,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "f6b32d86e2198e5c2ac3933268d651007e976aaa7af034fc517a6885edabddd2"
+  "inventory_digest": "98005b6e0e0c1596ec782639cad6eb9350785b5484535c041ce1318e4bb2360a"
 }
