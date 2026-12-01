@@ -963,6 +963,7 @@ export type RequirementFailureKind =
   | "duplicate_content"
   | "heading_restated"
   | "build_mechanics_in_copy"
+  | "internal_label"
   | "presentation_limit"
   | "unsupported_quote_attribution";
 
@@ -1012,6 +1013,7 @@ export const REQUIREMENT_FAILURE_PATTERNS: ReadonlyArray<{
   },
   { kind: "duplicate_content", pattern: /^DUPLICATE_CONTENT: / },
   { kind: "heading_restated", pattern: /^HEADING_RESTATED: / },
+  { kind: "internal_label", pattern: /^INTERNAL_LABEL: / },
   { kind: "build_mechanics_in_copy", pattern: /^BUILD_MECHANICS_IN_COPY: .* says "([^"]*)"/ },
   {
     kind: "presentation_limit",

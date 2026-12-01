@@ -333,6 +333,7 @@ const CHECKLIST_INSTRUCTION_FOR: Record<RequirementFailureKind, string> = {
   duplicate_content: "Never repeat a paragraph",
   heading_restated: "never restate a heading as body copy",
   build_mechanics_in_copy: '"webhook"',
+  internal_label: "An eyebrow is optional",
   presentation_limit: "Short rendered fields have word limits",
   unsupported_quote_attribution: "A quote block needs an attribution",
 };
@@ -341,7 +342,7 @@ describe("validator ⇄ checklist conformance (property)", () => {
   const templates = validatorMessageTemplates();
 
   it("finds the validator's message templates", () => {
-    // claim-grounding 8, content-validator 6, content-duplication 3.
+    // claim-grounding 8, content-validator 6, content-duplication 4.
     expect(templates.length).toBeGreaterThanOrEqual(17);
   });
 

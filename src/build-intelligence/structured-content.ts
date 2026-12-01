@@ -28,6 +28,7 @@ import {
   type PageContentContractV1,
   refForArtifact,
   type SEOContentBlueprintArtifact,
+  type SpecFactIndex,
   type StructuredContentPackageArtifact,
   type StructuredContentPackageV1,
   type StructuredContentRoute,
@@ -60,6 +61,9 @@ import {
   DUPLICATE_MIN_WORDS,
   findContentFindings,
   findContentReport,
+  isSpecFactUnit,
+  requestSpecFacts,
+  stripInternalLabelEyebrows,
 } from "./content-duplication.js";
 import {
   type RouteValidation,
@@ -324,6 +328,8 @@ export async function createStructuredContentPackageWithEvidence(
   // Copy already accepted on earlier routes of this package. Generation is
   // sequential per route, so each route is checked against everything before it.
   const accepted: ContentUnit[] = [];
+  // Spec-authored facts the request carries: exempt from cross-route rules (D6a).
+  const specFacts = requestSpecFacts(contract.routes);
   const resume = deps.resume === false ? null : (deps.resume ?? fileStructuredContentResumeStore());
   const now = deps.now ?? (() => new Date());
   sweepExpiredResume(resume, now());
@@ -341,7 +347,9 @@ export async function createStructuredContentPackageWithEvidence(
       prior_digest: priorDigest(acceptedRecordDigests),
       requirements_digest: routeRequirementsDigest(contractRoute, contract, enforcement),
     };
-    const stored = resume ? resumedRoute(resume, lookup, contractRoute, accepted, now()) : null;
+    const stored = resume
+      ? resumedRoute(resume, lookup, contractRoute, accepted, now(), specFacts)
+      : null;
     let produced: ProducedRoute;
     if (stored) {
       produced = stored.produced;
@@ -409,7 +417,8 @@ export async function createStructuredContentPackageWithEvidence(
         ),
       );
     }
-    for (const warning of findContentReport(produced.route, contractRoute, accepted).warnings) {
+    for (const warning of findContentReport(produced.route, contractRoute, accepted, specFacts)
+      .warnings) {
       contentWarnings.push({ route_id: contractRoute.route_id, warning });
     }
     // With its contract route, so each unit keeps its section role: an exact
@@ -555,6 +564,7 @@ function resumedRoute(
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
   now: Date,
+  specFacts: SpecFactIndex,
 ): { record: AcceptedRouteRecord; produced: ProducedRoute } | null {
   const { record, miss } = store.load(lookup, now);
   if (!record) {
@@ -572,7 +582,7 @@ function resumedRoute(
   // accepted; nothing in it is re-asked here.
   if (
     validateRouteDeterministic(route, contractRoute).length > 0 ||
-    findContentFindings(route, contractRoute, accepted).length > 0 ||
+    findContentFindings(route, contractRoute, accepted, specFacts).length > 0 ||
     !routePassed(route, contractRoute, verdict)
   ) {
     logger.warn(
@@ -684,11 +694,12 @@ async function produceRoute(args: {
   contractPayloadDigest: string;
 }): Promise<ProducedRoute> {
   const { llm, request, contractRoute, recorder, accepted, enforcement } = args;
+  const specFacts = requestSpecFacts(request.page_content_contract.payload.routes);
   // Deterministic duplicate / copy-hygiene gate (checker parity). Its findings
   // are repair evidence alongside the verdict, and never pass through the
   // verdict's heuristic filters.
   const contentFindings = (route: StructuredContentRoute): string[] =>
-    findContentFindings(route, contractRoute, accepted);
+    findContentFindings(route, contractRoute, accepted, specFacts);
   // Per-route counters. THIS route's generation spend is owned by THIS route:
   // the package total is the sum of them, never their source.
   const generationCalls: LlmCallCounter = { value: 0 };
@@ -728,6 +739,17 @@ async function produceRoute(args: {
   const validatedTexts = new Map<string, RouteValidation>();
   const validateFinalText = async (route: StructuredContentRoute): Promise<RouteValidation> => {
     scrubIdentifierFactValues(route, contractRoute.business_facts);
+    // An eyebrow that reads as its section's component class or id is an
+    // internal label the rendered checker fails (D3a). An eyebrow is optional
+    // and comes from the producer only, so it is dropped here, before the text
+    // is judged or sealed, never sent to a repair.
+    const strippedEyebrows = stripInternalLabelEyebrows(route, contractRoute);
+    if (strippedEyebrows.length > 0) {
+      logger.info(
+        { routeId: contractRoute.route_id, strippedEyebrows },
+        "Dropped eyebrows that print the section's internal component name",
+      );
+    }
     const key = JSON.stringify(route);
     const known = validatedTexts.get(key);
     if (known) return known;
@@ -1343,7 +1365,10 @@ async function generateRoute(
         checklist,
         mechanicsTermsToAvoid(contractRoute),
       ),
-      ...earlierRouteCopy(priorUnits),
+      ...earlierRouteCopy(
+        priorUnits,
+        requestSpecFacts(request.page_content_contract.payload.routes),
+      ),
       ...routeSpecificFraming(contractRoute, earlierContractRoutes(request, contractRoute)),
       ...renderedSiteRulesBlock(request.page_content_contract.payload, contractRoute.route_id),
       ...repairBlock,
@@ -1452,7 +1477,13 @@ export function renderRequirementChecklist(
     checklist.verified_numbers.length > 0
       ? `A number in any claim about years, projects, clients, team size, response time, warranty term, price, rating or founding year must be one of: ${quoteList(checklist.verified_numbers)}.`
       : "Do not state any number of years, projects, clients, staff, response time, warranty term, price, rating or founding year: no verified fact supplies one.",
-    "Never repeat a paragraph, list item or FAQ answer, and never restate a heading as body copy.",
+    "Never repeat a paragraph, list item or FAQ answer, and never restate a heading as body copy. " +
+      "The one exception is a business fact quoted verbatim from the contract (a stage definition, " +
+      "a named offer, a tagline): it may appear on several routes and must never be reworded.",
+    "An eyebrow is optional. Never set sections[].eyebrow, or a short line of body copy, to the " +
+      "section's component_class or section_id written as words (component_class " +
+      '"revops_activation" never becomes the eyebrow "RevOps Activation"): the rendered checker ' +
+      "fails a section that prints its own internal name. Omit the eyebrow instead.",
     "A quote block needs an attribution naming an external person or publication that appears " +
       "in the verified business facts. Never attribute a quote to the business itself or to its " +
       `methodology, statement, philosophy or approach (never use: ${quoteList(checklist.quote_attribution.self_reference_terms)}). ` +
@@ -1619,6 +1650,7 @@ function repairTarget(
       return quoteAttributionRepair(subject);
     case "duplicate_content":
     case "heading_restated":
+    case "internal_label":
       // The finding already names the exact location, the repeated text and
       // what to do; it is the evidence.
       return only(classified.message);
@@ -1661,14 +1693,22 @@ export function repairEvidence(
  * cross-page duplicates. (QAP canary8: /crm-transformation's first draft
  * reused "/"'s four process steps and two FAQ answers.)
  */
-function earlierRouteCopy(units: readonly ContentUnit[]): {
+function earlierRouteCopy(
+  units: readonly ContentUnit[],
+  specFacts: SpecFactIndex,
+): {
   do_not_reuse_from_earlier_routes?: {
     instruction: string;
     sentences: Array<{ route_id: string; location: string; text: string }>;
     omitted_older_count?: number;
   };
 } {
-  const comparable = units.filter((unit) => contentWords(unit.text).length >= DUPLICATE_MIN_WORDS);
+  // A unit that only reproduces spec-authored facts may repeat on any route
+  // (D6a): it is never listed, so the model is never asked to reword a fact.
+  const comparable = units.filter(
+    (unit) =>
+      contentWords(unit.text).length >= DUPLICATE_MIN_WORDS && !isSpecFactUnit(unit, specFacts),
+  );
   if (comparable.length === 0) return {};
   const sentences: Array<{ route_id: string; location: string; text: string }> = [];
   let used = 0;

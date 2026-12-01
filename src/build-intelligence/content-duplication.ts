@@ -24,7 +24,14 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-l9/bot-interop";
+import {
+  isInternalComponentLabel,
+  type PageContentContractRoute,
+  type SpecFactIndex,
+  type StructuredContentRoute,
+  specFactIndex,
+  withoutSpecFactSentences,
+} from "@quantum-l9/bot-interop";
 import {
   buildFactCorpus,
   isFaqContractSection,
@@ -83,6 +90,20 @@ const HEADING_KINDS: ReadonlySet<string> = new Set(["heading", "subheading", "ey
 
 export function isHeadingUnit(unit: ContentUnit): boolean {
   return HEADING_KINDS.has(unit.kind);
+}
+
+/**
+ * Whether Website-Bot renders the unit as a body-copy paragraph its checker
+ * compares across routes. Every body kind does, and so does a subheading:
+ * every section component prints `subheading` as a `<p>` (hero__subheading,
+ * prose__subheading, editorial__lead, …), which the rendered checker's page
+ * extractor collects with the paragraphs. Headings render as `<h*>` and
+ * eyebrows are at most EYEBROW_LIMIT words, under DUPLICATE_MIN_WORDS, so
+ * neither is compared there. (Live run c8-live-1: a subheading repeated on "/"
+ * and /crm-transformation passed here and failed the rendered checker.)
+ */
+export function rendersAsParagraph(unit: ContentUnit): boolean {
+  return !isHeadingUnit(unit) || unit.kind === "subheading";
 }
 
 /** Lowercased word tokens: letters and digits only, punctuation dropped. */
@@ -213,7 +234,9 @@ function duplicateFinding(unit: ContentUnit, other: ContentUnit, similarity: num
     other.route_id === unit.route_id
       ? other.location
       : `route "${other.route_id}" ${other.location}`;
-  if (isHeadingUnit(other)) {
+  // A subheading compared across routes is a rendered paragraph repeating
+  // another one, not body copy restating a heading.
+  if (isHeadingUnit(other) && unit.kind !== "subheading") {
     return (
       `HEADING_RESTATED: ${unit.location} (${unit.kind}) restates the ${other.kind} at ${where} ` +
       `(${percent(similarity)} 3-word-shingle similarity, limit ${percent(DUPLICATE_SIMILARITY)}): ` +
@@ -311,6 +334,95 @@ function comparableText(text: string, factWords: ReadonlySet<string>): string {
     .join(" ");
 }
 
+/* ── Spec-authored facts (shared rule D6a, bot-interop) ───────────────────────
+ * Text that reproduces a fact the client's spec authored — a stage definition,
+ * a named offer, a tagline — may appear on several routes: it is a fact, not
+ * copy, and rewording it drifts from the spec. Its sentences are left out of
+ * the CROSS-ROUTE comparison only, exactly as Website-Bot's checker leaves
+ * them out (both read specFactIndex / withoutSpecFactSentences). The facts are
+ * the ones the request carries; text the model wrote is compared as before.
+ */
+
+/** The spec-fact index of every verified business fact the request carries. */
+export function requestSpecFacts(
+  routes: readonly Pick<PageContentContractRoute, "business_facts">[],
+): SpecFactIndex {
+  return specFactIndex(routes.flatMap((route) => route.business_facts.map((fact) => fact.value)));
+}
+
+/** Whether the unit's whole text reproduces spec-authored facts and nothing else. */
+export function isSpecFactUnit(unit: ContentUnit, facts: SpecFactIndex): boolean {
+  return withoutSpecFactSentences(unit.text, facts).trim() === "";
+}
+
+/* ── Internal labels (shared rule D3a, bot-interop) ──────────────────────────
+ * The rendered checker fails a section that prints its own component name as
+ * a label: an eyebrow, or short copy of at most four words. An eyebrow is
+ * optional, so one equal to the section's component class or section id is
+ * dropped before validation (stripInternalLabelEyebrows); short body copy that
+ * reads as the name is a finding the route's repair rewrites.
+ */
+
+/** Words up to which a body unit is short copy the rendered checker reads as a label. */
+const LABEL_SHORT_COPY_MAX_WORDS = 4;
+
+/** The ids a section's labels must never read as: its component class and section id. */
+function sectionLabelIds(contractRoute: PageContentContractRoute): Map<string, readonly string[]> {
+  return new Map(
+    contractRoute.sections.map((section) => [
+      section.section_id,
+      [section.component_class, section.section_id],
+    ]),
+  );
+}
+
+/**
+ * Remove every eyebrow that reads as its section's component class or section
+ * id ("RevOps Activation" on component `revops_activation`). Returns the
+ * locations removed. An eyebrow comes from the producer only (D3) and is
+ * optional, so dropping an internal label leaves a valid section.
+ */
+export function stripInternalLabelEyebrows(
+  route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
+): string[] {
+  const ids = sectionLabelIds(contractRoute);
+  const removed: string[] = [];
+  for (const section of route.sections) {
+    const own = ids.get(section.section_id) ?? [section.section_id];
+    if (typeof section.eyebrow === "string" && isInternalComponentLabel(section.eyebrow, own)) {
+      removed.push(`sections.${section.section_id}.eyebrow`);
+      delete section.eyebrow;
+    }
+  }
+  return removed;
+}
+
+function internalLabelFindings(
+  units: readonly ContentUnit[],
+  contractRoute: PageContentContractRoute,
+): string[] {
+  const ids = sectionLabelIds(contractRoute);
+  const findings: string[] = [];
+  for (const unit of units) {
+    const sectionId = /^sections\.([^.]+)\./.exec(unit.location)?.[1];
+    if (sectionId === undefined) continue;
+    const short =
+      unit.kind === "eyebrow" || contentWords(unit.text).length <= LABEL_SHORT_COPY_MAX_WORDS;
+    if (unit.kind === "heading" || unit.kind === "subheading" || !short) continue;
+    const own = ids.get(sectionId) ?? [sectionId];
+    if (!isInternalComponentLabel(unit.text, own)) continue;
+    findings.push(
+      `INTERNAL_LABEL: ${unit.location} (${unit.kind}) is the section's internal component name ` +
+        `"${snippet(unit.text)}"; the rendered checker fails a section that prints its own name as a label. ` +
+        (unit.kind === "eyebrow"
+          ? "Omit the eyebrow or write one about the content."
+          : "Write copy about the content instead."),
+    );
+  }
+  return findings;
+}
+
 /** Findings fail the route; warnings are reported and fail nothing. */
 export interface ContentReport {
   findings: string[];
@@ -341,6 +453,7 @@ export function findContentReport(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
+  specFacts: SpecFactIndex = requestSpecFacts([contractRoute]),
 ): ContentReport {
   const units = contentUnits(route, contractRoute);
   const body = units.filter((unit) => !isHeadingUnit(unit));
@@ -349,12 +462,37 @@ export function findContentReport(
   const warnings: string[] = [];
   const factWords = contactFactWords(contractRoute);
   const comparable = (candidate: ContentUnit) => comparableText(candidate.text, factWords);
-  const nearDuplicate = (text: string, others: readonly ContentUnit[]) => {
+  // Across routes, spec-authored fact sentences are not compared (D6a).
+  const crossComparable = (candidate: ContentUnit) =>
+    withoutSpecFactSentences(comparable(candidate), specFacts);
+  const nearDuplicate = (
+    text: string,
+    others: readonly ContentUnit[],
+    compare: (candidate: ContentUnit) => string = comparable,
+  ) => {
     for (const other of others) {
-      const similarity = shingleSimilarity(text, comparable(other));
+      const similarity = shingleSimilarity(text, compare(other));
       if (similarity !== null && similarity >= DUPLICATE_SIMILARITY) return { other, similarity };
     }
     return undefined;
+  };
+  // Rendered-paragraph units of earlier routes: what the checker compares.
+  const acceptedParagraphs = accepted.filter(rendersAsParagraph);
+  const crossRouteReport = (unit: ContentUnit): void => {
+    const text = crossComparable(unit);
+    // Across routes: an exact repeat fails — unless both copies sit in
+    // functional or FAQ sections, where it is a warning; a near-duplicate is
+    // a warning. Headings of earlier routes stay compared with body copy
+    // (stricter than the checker, never looser).
+    const pool = isHeadingUnit(unit) ? acceptedParagraphs : accepted;
+    const exact = pool.find((other) => isExactRepeat(text, crossComparable(other)));
+    if (exact) {
+      const tolerated = repeatTolerant(unit) && repeatTolerant(exact);
+      (tolerated ? warnings : findings).push(duplicateFinding(unit, exact, 1));
+      return;
+    }
+    const crossRoute = nearDuplicate(text, pool, crossComparable);
+    if (crossRoute) warnings.push(duplicateFinding(unit, crossRoute.other, crossRoute.similarity));
   };
 
   body.forEach((unit, index) => {
@@ -365,19 +503,13 @@ export function findContentReport(
       findings.push(duplicateFinding(unit, inRoute.other, inRoute.similarity));
       return;
     }
-    // Across routes: an exact repeat fails — unless both copies sit in
-    // functional or FAQ sections, where it is a warning; a near-duplicate is
-    // a warning.
-    const exact = accepted.find((other) => isExactRepeat(text, comparable(other)));
-    if (exact) {
-      const tolerated = repeatTolerant(unit) && repeatTolerant(exact);
-      (tolerated ? warnings : findings).push(duplicateFinding(unit, exact, 1));
-      return;
-    }
-    const crossRoute = nearDuplicate(text, accepted);
-    if (crossRoute) warnings.push(duplicateFinding(unit, crossRoute.other, crossRoute.similarity));
+    crossRouteReport(unit);
   });
+  // A subheading renders as a paragraph, so it takes part in the cross-route
+  // rules too (within the route it is a heading body copy must not restate).
+  for (const unit of headings) if (rendersAsParagraph(unit)) crossRouteReport(unit);
 
+  findings.push(...internalLabelFindings(units, contractRoute));
   findings.push(...mechanicsFindings(units, contractRoute));
   return { findings, warnings };
 }
@@ -390,6 +522,7 @@ export function findContentFindings(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
   accepted: readonly ContentUnit[],
+  specFacts?: SpecFactIndex,
 ): string[] {
-  return findContentReport(route, contractRoute, accepted).findings;
+  return findContentReport(route, contractRoute, accepted, specFacts).findings;
 }

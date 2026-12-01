@@ -5,11 +5,11 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "89d41b088ac363fcbda950c30fe264a22a3369ae8572c8e05ed488817745cbf0",
+  "set_digest": "e286d408f81d71b023956bf01be248cd14faedcd79e482dc9a797c616a6aa925",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
     "content-rules.ts": "1cc84cc2b3227b25a826091201b28c1d34c28943ca3bdb518c638e44ef96bac6",
-    "converged-rules.ts": "c385b2b903806461e73b211c0156cfb39b1c6bd4da007e09d1bdb3d505c65ae5",
+    "converged-rules.ts": "5a2efb096ac1a60cda3553b2fe8cac53cf2b335ad1b6d849b5a25ba1ea9cef56",
     "handoff.ts": "cc7bb1986dd7423985a7a3f48c75bb466fee53a341788852d1e8b950e03f309c",
     "index.ts": "118b6b7d3fca7344841575a0d9f88f90cc619dfcb0239d520733f29a913e9cd0",
     "judge-report.ts": "293a9496ed03750babfecdfbd8df51091278ed38907831f8d0063041af0ac63b",
