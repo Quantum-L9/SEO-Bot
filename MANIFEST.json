@@ -4026,6 +4026,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/requirement-satisfiability-copy-rules.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/requirement-satisfiability.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5007,5 +5016,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "b11d5cb9a022cfd5fbd6eb2a34b3bb7997f48388b443fb9fdfa391ca87f550d5"
+  "inventory_digest": "98005b6e0e0c1596ec782639cad6eb9350785b5484535c041ce1318e4bb2360a"
 }
