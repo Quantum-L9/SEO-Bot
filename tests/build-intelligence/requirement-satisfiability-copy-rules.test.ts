@@ -95,18 +95,21 @@ function qapContractRoute(path: string): PageContentContractRoute {
     },
     metadata_requirements: { title: [], description: [] },
     business_facts: businessFacts,
-    sections: sections.map((section) => ({
-      objective: section.component_class,
-      slots: [],
-      allowed_fact_ids: business_fact_ids,
-      acceptance_tests: [],
-      ...section,
-      content_requirements: {
-        requirement_ids: [],
-        questions: [],
-        ...section.content_requirements,
-      },
-    })),
+    sections: sections.map((section) => {
+      // The recorded subset omits these fields; the typed section does not.
+      const omitted = {
+        objective: section.component_class,
+        slots: [],
+        allowed_fact_ids: business_fact_ids,
+        acceptance_tests: [],
+      };
+      const omittedRequirements = { requirement_ids: [], questions: [] };
+      return {
+        ...omitted,
+        ...section,
+        content_requirements: { ...omittedRequirements, ...section.content_requirements },
+      };
+    }),
     internal_link_requirements: [],
     acceptance_tests: [],
   } as PageContentContractRoute);
