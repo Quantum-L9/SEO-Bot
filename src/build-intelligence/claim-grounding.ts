@@ -399,10 +399,17 @@ export function buildFactCorpus(facts: VerifiedBusinessFact[]): string {
   return normalize(parts.join(" | "));
 }
 
-/** Every distinct number appearing anywhere in the verified facts. */
+/**
+ * Every distinct number a verified fact VALUE states. A fact key is an
+ * identifier, not an assertion: "stage_4_close_deals" grounds no "4 clients"
+ * (AUD2-S8), so keys are left out.
+ */
 export function factNumbers(facts: VerifiedBusinessFact[]): Set<string> {
   const numbers = new Set<string>();
-  for (const match of buildFactCorpus(facts).matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+  const values = facts.flatMap((fact) =>
+    (Array.isArray(fact.value) ? fact.value : [fact.value]).map(String),
+  );
+  for (const match of normalize(values.join(" | ")).matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
     numbers.add(match[0].replaceAll(",", ""));
   }
   return numbers;
