@@ -75,6 +75,7 @@ import type {
 import {
   containsForbiddenClaim,
   containsWholeWord,
+  isNamedInFacts,
   significantTokens,
   verifiedUrlHosts,
 } from "./claim-grounding.js";
@@ -463,6 +464,97 @@ export function describeForbiddenClaimInFact(entry: ForbiddenClaimInFact): strin
     "states whole; the claim stays in force for model-written copy, and the writer may restate " +
     "that fact verbatim"
   );
+}
+
+/* ── Composed entities are topics (LIVE-F-9) ───────────────────────────────── */
+
+/** One entity the blueprint model composed, moved to the topic field. */
+export interface ReclassifiedEntity {
+  route_id: string;
+  /** Where the entity was, e.g. `requirements[crm-trust].required_entities[0]`. */
+  location: string;
+  /** Where it now is, e.g. `requirements[crm-trust].required_topics`. */
+  moved_to: string;
+  phrase: string;
+}
+
+/** One line naming the route, the phrase, where it moved and why. */
+export function describeReclassifiedEntity(entry: ReclassifiedEntity): string {
+  return (
+    `route "${entry.route_id}" ${entry.location} "${entry.phrase}" is not named in the ` +
+    "verified facts (business name, services, offers, stages, products), so it is covered " +
+    `as a topic, by its words, in ${entry.moved_to}`
+  );
+}
+
+/**
+ * A literal-match entity is only meaningful for a NAMED thing (CTO ruling,
+ * LIVE-F-9). c9-live-7: the blueprint model turned the spec identifier
+ * transparent_security_scope into the required entity "security scope"; the
+ * copy covered the idea ("scope security considerations per engagement") and
+ * failed literal coverage after its one repair. Every entity that no verified
+ * fact names (isNamedInFacts) is moved to its requirement's topics (target
+ * entities to target topics), where coverage is by its significant words.
+ * Nothing is dropped: the page must still cover it, and the satisfiability
+ * checks then judge it as a topic. Named entities stay literal.
+ */
+export function reclassifyComposedEntities(
+  route: SEOContentBlueprintRoute,
+  facts: readonly VerifiedBusinessFact[],
+): { route: SEOContentBlueprintRoute; reclassified: ReclassifiedEntity[] } {
+  const reclassified: ReclassifiedEntity[] = [];
+  const split = (
+    phrases: readonly string[],
+    at: string,
+    movedTo: string,
+  ): { named: string[]; composed: string[] } => {
+    const named: string[] = [];
+    const composed: string[] = [];
+    phrases.forEach((phrase, index) => {
+      if (isNamedInFacts(phrase, facts)) {
+        named.push(phrase);
+        return;
+      }
+      composed.push(phrase);
+      reclassified.push({
+        route_id: route.route_id,
+        location: `${at}[${index}]`,
+        moved_to: movedTo,
+        phrase,
+      });
+    });
+    return { named, composed };
+  };
+  const withTopics = (topics: readonly string[], added: readonly string[]): string[] => [
+    ...topics,
+    ...added.filter((phrase) => !topics.includes(phrase)),
+  ];
+  const targets = split(route.targets.entities, "targets.entities", "targets.topics");
+  const requirements = route.requirements.map((requirement) => {
+    const at = `requirements[${requirement.requirement_id}]`;
+    const entities = split(
+      requirement.required_entities,
+      `${at}.required_entities`,
+      `${at}.required_topics`,
+    );
+    return {
+      ...requirement,
+      required_entities: entities.named,
+      required_topics: withTopics(requirement.required_topics, entities.composed),
+    };
+  });
+  return {
+    route: {
+      ...route,
+      targets: {
+        ...route.targets,
+        entities: targets.named,
+        topics: withTopics(route.targets.topics, targets.composed),
+      },
+      requirements,
+    },
+    reclassified,
+  };
 }
 
 /* ── Contract stage (structured-content intake) ─────────────────────────────── */

@@ -240,7 +240,7 @@ describe("required entities are literal — prompt and repair name the exact phr
         section_ids: ["spec-component-4"],
         must_write: ["Relationship graph"],
         instruction:
-          'Write the exact phrase "Relationship graph" (case-insensitive) in section "spec-component-4", in a sentence that uses it naturally. A synonym or variant does not count.',
+          'Write the exact phrase "Relationship graph" verbatim (case-insensitive) in section "spec-component-4", in a sentence that uses it naturally: its words together, in this order, as one phrase. The same words apart or in another order, a synonym or a variant do not count.',
       },
       {
         failure: "unrelated failure",

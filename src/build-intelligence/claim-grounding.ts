@@ -99,6 +99,38 @@ export function containsWholeWord(text: string, term: string): boolean {
 }
 
 /**
+ * True when a fact value is a machine identifier rather than prose: snake_case,
+ * or a single space-free token containing an underscore. Such a value has no
+ * customer-facing rendering unless the contract supplies a human label.
+ */
+export function isIdentifierLikeFactValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || /\s/.test(trimmed)) return false;
+  return trimmed.includes("_");
+}
+
+/**
+ * Whether `phrase` names a thing the client's verified facts name: it appears
+ * whole, in the shared rendered-text normalization, inside a verified fact
+ * value written as prose (the business name, a service line, an offer, a
+ * stage, a product). An identifier-shaped value ("transparent_security_scope")
+ * names nothing a visitor reads, so it never makes a phrase a named entity
+ * (LIVE-F-9, c9-live-7 "security scope").
+ */
+export function isNamedInFacts(phrase: string, facts: readonly VerifiedBusinessFact[]): boolean {
+  const needle = normalizeRenderedText(phrase);
+  if (!needle) return false;
+  return facts.some((fact) =>
+    (Array.isArray(fact.value) ? fact.value : [fact.value]).some(
+      (value) =>
+        typeof value === "string" &&
+        !isIdentifierLikeFactValue(value) &&
+        ` ${normalizeRenderedText(value)} `.includes(` ${needle} `),
+    ),
+  );
+}
+
+/**
  * Whether `text` carries `claim` as the forbidden-claim gate reads copy: the
  * whole claim, normalized, as whole words, regardless of negation. One
  * definition for the copy gate and the blueprint stage (LIVE-F-3 ruling 1).
