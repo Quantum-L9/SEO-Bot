@@ -471,6 +471,7 @@ export async function createSEOContentBlueprintWithEvidence(
               firstParty: !landscape,
               availableSlotsByRoute,
               businessFacts: request.business_facts,
+              requestForbiddenClaims: request.seo_config?.forbidden_claims ?? [],
             });
             acceptedDrops = reconciled.dropped;
             return reconciled.routes;
@@ -729,6 +730,8 @@ function reconcileBatch(
     availableSlotsByRoute?: ReadonlyMap<string, readonly ContentSlot[]>;
     /** The request's verified facts: they decide which build-mechanics terms are grounded. */
     businessFacts: VerifiedBusinessFact[];
+    /** The request's own forbidden claims (`seo_config.forbidden_claims`), checked with each route's. */
+    requestForbiddenClaims?: readonly string[];
   },
 ): { routes: SEOContentBlueprintRoute[]; dropped: RequirementConflict[] } {
   // Slot vocabulary is enforced here: `target_slots` is a zod enum over the
@@ -786,13 +789,18 @@ function reconcileBatch(
     }
   }
   assertTargetSlotsAvailable(routes, options.availableSlotsByRoute ?? new Map());
-  return resolveRequirementConflicts(routes, options.businessFacts);
+  return resolveRequirementConflicts(
+    routes,
+    options.businessFacts,
+    options.requestForbiddenClaims ?? [],
+  );
 }
 
 /**
- * Requirement satisfiability at acceptance (CTO ruling, c8-live-2): a
- * requirement that names build-mechanics vocabulary is dropped and recorded;
- * one that demands a claim the same route forbids is thrown, so the model
+ * Requirement satisfiability at acceptance (CTO rulings, c8-live-2 and
+ * LIVE-F-2): a requirement that names build-mechanics vocabulary, or every
+ * word of a forbidden claim, is dropped and recorded; a literal one that
+ * demands a claim the same route forbids is thrown, so the model
  * repairs it inside the batch's one bounded repair, and a repair that still
  * contradicts fails the batch typed (SEO_CONTENT_BLUEPRINT_BATCH_INVALID) —
  * before any structured-content call is paid for.
@@ -800,8 +808,11 @@ function reconcileBatch(
 function resolveRequirementConflicts(
   routes: SEOContentBlueprintRoute[],
   facts: VerifiedBusinessFact[],
+  requestForbiddenClaims: readonly string[],
 ): { routes: SEOContentBlueprintRoute[]; dropped: RequirementConflict[] } {
-  const resolutions = routes.map((route) => resolveBlueprintRoute(route, facts));
+  const resolutions = routes.map((route) =>
+    resolveBlueprintRoute(route, facts, requestForbiddenClaims),
+  );
   const unresolved = resolutions.flatMap((resolution) => resolution.unresolved);
   if (unresolved.length > 0) {
     throw new Error(

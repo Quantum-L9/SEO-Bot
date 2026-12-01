@@ -549,9 +549,22 @@ function crmCopy(): StructuredContentRoute {
 }
 
 describe("c8-live-3 /crm-transformation: a requirement that prohibits a forbidden claim", () => {
-  it("is not a contradiction at the blueprint stage", () => {
-    expect(blueprintRequirementConflicts(crmBlueprintRoute(), FACTS)).toEqual([]);
-    expect(resolveBlueprintRoute(crmBlueprintRoute(), FACTS).unresolved).toEqual([]);
+  // LIVE-F-2 (CTO ruling A): not a contradiction to repair, but not
+  // satisfiable by natural copy either: each names every word of a claim the
+  // copy gate matches whole and regardless of negation. Dropped and recorded.
+  it("is not sent to repair at the blueprint stage: it is dropped, naming the claim", () => {
+    const resolution = resolveBlueprintRoute(crmBlueprintRoute(), FACTS);
+    expect(resolution.unresolved).toEqual([]);
+    expect(resolution.dropped.map((c) => [c.location, c.rule, c.conflicts_with])).toEqual([
+      [
+        "requirements[crm-service-overview].proof_needed[0]",
+        "forbidden_claim_words",
+        "deployed interactive graph",
+      ],
+      ["requirements[crm-process].proof_needed[0]", "forbidden_claim_words", "live demo"],
+      ["requirements[crm-faq].required_topics[0]", "forbidden_claim_words", "live demo"],
+    ]);
+    expect(resolution.route.forbidden_claims).toEqual(CRM_FORBIDDEN);
   });
 
   it("is not a contradiction at the contract stage", () => {
@@ -585,13 +598,25 @@ describe("c8-live-3 /crm-transformation: a requirement that prohibits a forbidde
       { llm },
     );
     expect(batchCalls()).toBe(1);
-    expect(evidence.requirement_warnings).toBeUndefined();
+    const dropped = (location: string, requirement: string, claim: string): string =>
+      `REQUIREMENT_DROPPED: route "contact" ${location} requires "${requirement}", which names every word of a claim the route's forbidden-claim rule forbids in copy (matched whole, regardless of negation), so copy that covers it risks the claim ("${claim}"); a requirement no copy can satisfy is not a requirement`;
+    expect(evidence.requirement_warnings).toEqual([
+      dropped(
+        "requirements[crm-service-overview].proof_needed[0]",
+        CRM_OVERVIEW_PROOF,
+        "deployed interactive graph",
+      ),
+      dropped("requirements[crm-process].proof_needed[0]", CRM_PROCESS_PROOF, "live demo"),
+      dropped("requirements[crm-faq].required_topics[0]", CRM_FAQ_TOPIC, "live demo"),
+    ]);
     const sealed = artifact.payload.routes[0];
     expect(sealed.requirements.map((r) => [...r.proof_needed, ...r.required_topics])).toEqual([
-      [CRM_OVERVIEW_PROOF],
-      [CRM_PROCESS_PROOF],
-      [CRM_FAQ_TOPIC],
+      [],
+      [],
+      [],
     ]);
+    // The prohibition lives where it belongs: in the route's forbidden claims.
+    expect(sealed.forbidden_claims).toEqual(CRM_FORBIDDEN);
   });
 
   it("a literal requirement that carries the claim is still a contradiction (#193 kept)", () => {
@@ -605,7 +630,9 @@ describe("c8-live-3 /crm-transformation: a requirement that prohibits a forbidde
     });
     route.requirements[0].required_entities = ["deployed interactive graph"];
     expect(
-      blueprintRequirementConflicts(route, FACTS).map((c) => [c.location, c.conflicts_with]),
+      blueprintRequirementConflicts(route, FACTS)
+        .filter((c) => c.rule === "forbidden_claim")
+        .map((c) => [c.location, c.conflicts_with]),
     ).toEqual([
       ["targets.entities[0]", "live demo"],
       ["requirements[crm-service-overview].required_entities[0]", "deployed interactive graph"],
@@ -620,10 +647,17 @@ describe("c8-live-3 /crm-transformation: a requirement that prohibits a forbidde
 
 describe("each rule, judged by how the requirement's field is enforced", () => {
   it("forbidden_claim, topic: a one-word claim whose word the topic requires is forced", () => {
+    // Contract stage: a hard contradiction (#194). Blueprint stage: dropped (LIVE-F-2).
+    const contract = crmContractRoute();
+    contract.forbidden_claims = ["guarantee"];
+    contract.sections[2].content_requirements.topics = ["no guarantee language"];
+    expect(contractRequirementConflicts(contract).map((c) => [c.location, c.rule])).toEqual([
+      ["sections.crm-faq-answers.content_requirements.topics[0]", "forbidden_claim"],
+    ]);
     const route = crmBlueprintRoute({ forbidden_claims: ["guarantee"] });
     route.requirements[2].required_topics = ["no guarantee language"];
-    expect(blueprintRequirementConflicts(route, FACTS).map((c) => [c.location, c.rule])).toEqual([
-      ["requirements[crm-faq].required_topics[0]", "forbidden_claim"],
+    expect(resolveBlueprintRoute(route, FACTS).dropped.map((c) => [c.location, c.rule])).toEqual([
+      ["requirements[crm-faq].required_topics[0]", "forbidden_claim_words"],
     ]);
   });
 
@@ -640,9 +674,11 @@ describe("each rule, judged by how the requirement's field is enforced", () => {
     const route = crmBlueprintRoute();
     route.requirements[2].required_topics = ["do not mention the lead endpoint"];
     const resolution = resolveBlueprintRoute(route, FACTS);
-    expect(resolution.dropped.map((c) => [c.location, c.conflicts_with])).toEqual([
-      ["requirements[crm-faq].required_topics[0]", "endpoint"],
-    ]);
+    expect(
+      resolution.dropped
+        .filter((c) => c.rule === "build_mechanics")
+        .map((c) => [c.location, c.conflicts_with]),
+    ).toEqual([["requirements[crm-faq].required_topics[0]", "endpoint"]]);
     expect(resolution.unresolved).toEqual([]);
   });
 
@@ -653,6 +689,145 @@ describe("each rule, judged by how the requirement's field is enforced", () => {
     expect(
       contractRequirementConflicts(contactRoute(["Contact Availability"])).map((c) => c.rule),
     ).toEqual(["internal_label"]);
+  });
+});
+
+/* ── 2c. LIVE-F-2: audit findings A to D on #194 ─────────────────────────────── */
+
+/** A blueprint route whose crm-faq requirement carries `topics` and whose overview carries `proof`. */
+function crmWith(
+  forbidden: string[],
+  fields: { topics?: string[]; proof?: string[]; entities?: string[] },
+): SEOContentBlueprintRoute {
+  const route = crmBlueprintRoute({ forbidden_claims: forbidden });
+  route.requirements[0].proof_needed = fields.proof ?? [];
+  route.requirements[0].required_entities = fields.entities ?? [];
+  route.requirements[1].proof_needed = [];
+  route.requirements[2].required_topics = fields.topics ?? [];
+  return route;
+}
+
+const droppedClaims = (resolution: ReturnType<typeof resolveBlueprintRoute>): string[][] =>
+  resolution.dropped.map((c) => [c.location, c.rule, c.conflicts_with]);
+
+describe("LIVE-F-2 A: a requirement naming every word of a forbidden claim is dropped, either sense", () => {
+  it("drops a token-field requirement that positively demands a multi-word claim (audit item 3)", () => {
+    const resolution = resolveBlueprintRoute(
+      crmWith(["live demo"], {
+        topics: ["live demo availability"],
+        proof: ["live-demo walkthrough"],
+      }),
+      FACTS,
+    );
+    expect(resolution.unresolved).toEqual([]);
+    expect(droppedClaims(resolution)).toEqual([
+      ["requirements[crm-service-overview].proof_needed[0]", "forbidden_claim_words", "live demo"],
+      ["requirements[crm-faq].required_topics[0]", "forbidden_claim_words", "live demo"],
+    ]);
+  });
+
+  it("the natural sentence the dropped proof would ask for fails the unchanged copy gate", () => {
+    const copy = crmCopy();
+    copy.sections[1].blocks = [
+      {
+        kind: "paragraph",
+        text: "A description of the transformation steps without claiming a live demo.",
+      },
+    ] as StructuredContentRoute["sections"][number]["blocks"];
+    expect(checkRouteGrounding(copy, crmContractRoute()).failures).toContain(
+      '/crm-transformation: contains forbidden claim "live demo"',
+    );
+  });
+
+  it("keeps a requirement that names only some of a claim's words", () => {
+    const resolution = resolveBlueprintRoute(
+      crmWith(["deployed interactive graph"], { topics: ["interactive relationship graph"] }),
+      FACTS,
+    );
+    expect(resolution.dropped).toEqual([]);
+    expect(resolution.unresolved).toEqual([]);
+  });
+
+  it("a literal entity carrying the claim whole still goes to the one bounded repair (#193)", () => {
+    const resolution = resolveBlueprintRoute(
+      crmWith(["live demo"], { entities: ["live demo"] }),
+      FACTS,
+    );
+    expect(resolution.dropped).toEqual([]);
+    expect(resolution.unresolved.map((c) => [c.location, c.rule])).toEqual([
+      ["requirements[crm-service-overview].required_entities[0]", "forbidden_claim"],
+    ]);
+  });
+});
+
+describe("LIVE-F-2 B: a one-word forbidden claim inside a longer descriptive topic", () => {
+  it("drops 'free consultation offer' under the claim 'free': coverage obliges the word, the gate forbids it", () => {
+    const resolution = resolveBlueprintRoute(
+      crmWith(["free"], { topics: ["free consultation offer"] }),
+      FACTS,
+    );
+    expect(resolution.unresolved).toEqual([]);
+    expect(droppedClaims(resolution)).toEqual([
+      ["requirements[crm-faq].required_topics[0]", "forbidden_claim_words", "free"],
+    ]);
+    // The writer is told to use "free" as written; the gate then fails it.
+    const contract = crmContractRoute();
+    contract.forbidden_claims = ["free"];
+    const copy = crmCopy();
+    copy.sections[2].blocks = [
+      { kind: "paragraph", text: "Every engagement starts with a free consultation offer." },
+    ] as StructuredContentRoute["sections"][number]["blocks"];
+    expect(checkRouteGrounding(copy, contract).failures).toContain(
+      '/crm-transformation: contains forbidden claim "free"',
+    );
+  });
+
+  it("accepts a topic whose words do not include the claim's word ('freedom' is not 'free')", () => {
+    const resolution = resolveBlueprintRoute(
+      crmWith(["free"], { topics: ["freedom of choice"] }),
+      FACTS,
+    );
+    expect(resolution.dropped).toEqual([]);
+    expect(resolution.unresolved).toEqual([]);
+  });
+});
+
+describe("LIVE-F-2 C: the blueprint checks the request's forbidden claims with the route's", () => {
+  it("drops a requirement that names a request-only claim and carries the claim onto the route", async () => {
+    const route = crmWith(["guaranteed ROI"], { topics: ["live demo availability"] });
+    const { llm, batchCalls } = blueprintLlm(() => route);
+    const { artifact, evidence } = await createSEOContentBlueprintWithEvidence(
+      { ...firstPartyRequest(), seo_config: { forbidden_claims: ["live demo"] } },
+      { llm },
+    );
+    expect(batchCalls()).toBe(1);
+    expect(evidence.requirement_warnings).toHaveLength(1);
+    expect(evidence.requirement_warnings?.[0]).toContain(
+      'requirements[crm-faq].required_topics[0] requires "live demo availability"',
+    );
+    const sealed = artifact.payload.routes[0];
+    expect(sealed.requirements[2].required_topics).toEqual([]);
+    expect(sealed.forbidden_claims).toEqual(["guaranteed ROI", "live demo"]);
+  });
+
+  it("without the request's claims the same requirement is kept (the requester must send them)", () => {
+    const route = crmWith(["guaranteed ROI"], { topics: ["live demo availability"] });
+    expect(resolveBlueprintRoute(route, FACTS).dropped).toEqual([]);
+    expect(resolveBlueprintRoute(route, FACTS, ["live demo"]).dropped).toHaveLength(1);
+  });
+
+  it("a snake_case guardrail id is matched by the copy gate only with its underscores, so its words never drop a requirement", () => {
+    const route = crmWith([], { topics: ["guaranteed roi language"] });
+    expect(resolveBlueprintRoute(route, FACTS, ["guaranteed_roi"]).dropped).toEqual([]);
+    const contract = crmContractRoute();
+    contract.forbidden_claims = ["guaranteed_roi"];
+    const copy = crmCopy();
+    copy.sections[2].blocks = [
+      { kind: "paragraph", text: "There is no guaranteed ROI from any engagement." },
+    ] as StructuredContentRoute["sections"][number]["blocks"];
+    expect(
+      checkRouteGrounding(copy, contract).failures.filter((f) => f.includes("forbidden claim")),
+    ).toEqual([]);
   });
 });
 
@@ -713,6 +888,34 @@ describe("recorded QAP replay requirements: every route is satisfiable", () => {
       expect(contractRequirementConflicts(route).map(describeRequirementConflict)).toEqual([]);
     },
   );
+});
+
+describe("LIVE-F-2 D: QAP page purposes that name a forbidden claim's words", () => {
+  // A requirement taken from a page purpose the way c8-live-2 took "lead
+  // endpoint": the two recorded purposes that name every word of a QAP claim
+  // are dropped at acceptance, never sent to the writer.
+  const purposeOf = (path: string): string => {
+    const route = QAP.contract_routes.find((entry) => entry.path === path);
+    if (!route) throw new Error(`fixture route ${path} missing`);
+    return route.purpose;
+  };
+
+  it.each([
+    ["/crm-transformation", "No live demo claim", "live demo"],
+    [
+      "/revops",
+      "measuring actually closed deals; no guaranteed outcomes",
+      "guaranteed closed deals or guaranteed ROI",
+    ],
+  ])("%s purpose sentence %j is dropped against %j", (path, sentence, claim) => {
+    expect(purposeOf(path)).toContain(sentence);
+    const resolution = resolveBlueprintRoute(
+      crmWith([claim], { topics: [sentence] }),
+      QAP.business_facts,
+    );
+    expect(resolution.dropped.map((c) => c.conflicts_with)).toEqual([claim]);
+    expect(resolution.unresolved).toEqual([]);
+  });
 });
 
 describe("SEO-Bot's other recorded contract fixture: every route is satisfiable", () => {
