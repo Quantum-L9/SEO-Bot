@@ -2856,6 +2856,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/requirement-satisfiability.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/run-evidence-store.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3864,6 +3873,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/fixtures/qap-replay-requirements.json",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/fixtures/route-prompt-model.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4000,6 +4018,15 @@
     },
     {
       "path": "tests/build-intelligence/remediation.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/build-intelligence/requirement-satisfiability.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -4971,5 +4998,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "9775bbe14099a8a371c4a3c6b735ad449cc3d6060f48a3d5e036c709a9e67f60"
+  "inventory_digest": "8ae02c8163b93e9e4808255dc3c767b11671ad1b8ce35498d5ebf0fa46224e26"
 }

@@ -30,6 +30,7 @@ import {
   type SpecFactIndex,
   type StructuredContentRoute,
   specFactIndex,
+  type VerifiedBusinessFact,
   withoutSpecFactSentences,
 } from "@quantum-l9/bot-interop";
 import {
@@ -252,9 +253,15 @@ function duplicateFinding(unit: ContentUnit, other: ContentUnit, similarity: num
 
 /** Build-mechanics terms no verified fact uses as a word (URLs excluded). */
 export function ungroundedMechanicsTerms(contractRoute: PageContentContractRoute): string[] {
-  const factWords = new Set(
-    contentWords(withoutUrls(buildFactCorpus(contractRoute.business_facts))),
-  );
+  return ungroundedMechanicsTermsForFacts(contractRoute.business_facts);
+}
+
+/**
+ * The same filter over a bare fact list: the blueprint stage has the request's
+ * facts but no contract route yet (requirement-satisfiability.ts).
+ */
+export function ungroundedMechanicsTermsForFacts(facts: VerifiedBusinessFact[]): string[] {
+  const factWords = new Set(contentWords(withoutUrls(buildFactCorpus(facts))));
   return BUILD_MECHANICS_TERMS.filter((term) => !factWords.has(term) && !factWords.has(`${term}s`));
 }
 
@@ -367,7 +374,9 @@ export function isSpecFactUnit(unit: ContentUnit, facts: SpecFactIndex): boolean
 const LABEL_SHORT_COPY_MAX_WORDS = 4;
 
 /** The ids a section's labels must never read as: its component class and section id. */
-function sectionLabelIds(contractRoute: PageContentContractRoute): Map<string, readonly string[]> {
+export function sectionLabelIds(
+  contractRoute: PageContentContractRoute,
+): Map<string, readonly string[]> {
   return new Map(
     contractRoute.sections.map((section) => [
       section.section_id,

@@ -77,6 +77,10 @@ import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
 import { renderedSiteRulesPrompt } from "./rendered-site-rules-prompt.js";
 import {
+  contractRequirementConflicts,
+  describeRequirementConflict,
+} from "./requirement-satisfiability.js";
+import {
   type SchemaFailure,
   STRUCTURED_CONTENT_OUTPUT_CONTRACT,
   schemaFailureDetails,
@@ -1158,6 +1162,17 @@ function assertContractUsable(request: StructuredContentRequest): void {
     throw new ArtifactLineageMismatchError(
       "seo_content_blueprint is not the blueprint this PageContentContract was compiled from " +
         `(contract input ${request.page_content_contract.payload.inputs.seo_content_blueprint.artifact_id}, supplied ${blueprint.artifact_id})`,
+    );
+  }
+
+  // Satisfiability (c8-live-2): a requirement that contradicts a copy rule on
+  // its own route can never pass, so the route would fail after its paid call
+  // and its one bounded repair. Refuse the contract here, before any spend.
+  const conflicts = routes.flatMap(contractRequirementConflicts);
+  if (conflicts.length > 0) {
+    throw new PageContentContractInvalidError(
+      `CONTENT_REQUIREMENT_CONTRADICTION: ${conflicts.length} requirement(s) no copy can satisfy: ` +
+        conflicts.map(describeRequirementConflict).join("; "),
     );
   }
 }
