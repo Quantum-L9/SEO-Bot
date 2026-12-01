@@ -266,17 +266,31 @@ export function ungroundedMechanicsTermsForFacts(facts: VerifiedBusinessFact[]):
 }
 
 /**
+ * A word and the singular forms an English plural ending allows: "endpoints"
+ * reads as "endpoint", "addresses" as "address". A rule over the tokenizer's
+ * words, never a kept list of plurals; a candidate is only ever compared with
+ * a build-mechanics term, so a non-word singular ("addresse") matches nothing.
+ */
+function singularForms(word: string): string[] {
+  const forms = [word];
+  if (word.length > 3 && word.endsWith("es")) forms.push(word.slice(0, -2));
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) forms.push(word.slice(0, -1));
+  return forms;
+}
+
+/**
  * The build-mechanics terms a text says, as BUILD_MECHANICS_IN_COPY reads copy:
- * each term as a whole word (its plural is a different word), verified URLs
- * removed. The requirement-satisfiability check calls this same function, so
- * the two cannot disagree about what copy says a term.
+ * each term as a whole word, singular or plural ("our endpoints", "webhooks";
+ * operator decision D20, LIVE-F-8), verified URLs removed. The
+ * requirement-satisfiability check calls this same function, so the two cannot
+ * disagree about what copy says a term.
  */
 export function mechanicsTermsInText(
   text: string,
   terms: readonly string[],
   hosts: ReadonlySet<string>,
 ): string[] {
-  const words = new Set(contentWords(stripVerifiedUrls(text, hosts)));
+  const words = new Set(contentWords(stripVerifiedUrls(text, hosts)).flatMap(singularForms));
   return terms.filter((term) => words.has(term));
 }
 
