@@ -124,20 +124,30 @@ interface CopyRules {
 const lower = (value: string): string => value.toLowerCase().replace(/\s+/g, " ").trim();
 
 /**
- * The build-mechanics term a phrase names, read by the copy rule's own
- * function (BUILD_MECHANICS_IN_COPY, mechanicsTermsInText): whole words,
- * verified URLs removed, the exact term only. Copy that meets the phrase
- * carries its words as written (an entity verbatim; a topic or proof each
- * significant word, which the writer is told to use as written), so the
- * phrase names a term exactly when that copy would say it.
+ * The build-mechanics term satisfying a phrase would put into the copy, read
+ * by the copy rule's own function (BUILD_MECHANICS_IN_COPY,
+ * mechanicsTermsInText: whole words, verified URLs removed, the exact term):
  *
- * A plural ("webhooks") is a different word to the copy rule, and copy can
- * carry it, so it is not refused (LIVE-F-4; earlier the check counted the
- * plural as the term and refused requirements copy could meet). Whether the
- * copy rule should also reject plurals is a separate question for the rule.
+ *   - literal (entities, and a proof with no significant token): the copy
+ *     carries the phrase verbatim, so the phrase's own words are read. A
+ *     plural ("webhooks") is a different word to the copy rule and passes it.
+ *   - tokens (topics, proof): the writer is given the phrase's STEMMED
+ *     significant tokens and told to use them as written
+ *     (structured-content.ts sectionInstructions), so those tokens are read.
+ *     "lead endpoints" gives the writer "endpoint", which the rule rejects, so
+ *     it is refused exactly as "lead endpoint" is (LIVE-F-4, CTO remediation).
+ *
+ * Open finding, not changed here: the copy rule itself lets plural mechanics
+ * words through ("our endpoints", "webhooks" pass BUILD_MECHANICS_IN_COPY).
  */
-function mechanicsTermIn(phrase: string, rules: CopyRules): string | undefined {
-  return mechanicsTermsInText(phrase, rules.mechanicsTerms, rules.verifiedHosts)[0];
+function mechanicsTermIn(
+  phrase: string,
+  enforcement: RequirementEnforcement,
+  rules: CopyRules,
+): string | undefined {
+  const tokens = significantTokens(phrase);
+  const text = enforcement === "literal" || tokens.length === 0 ? phrase : tokens.join(" ");
+  return mechanicsTermsInText(text, rules.mechanicsTerms, rules.verifiedHosts)[0];
 }
 
 /**
@@ -220,7 +230,7 @@ function phraseConflicts(
   stage: Stage,
 ): RequirementConflict[] {
   const conflicts: RequirementConflict[] = [];
-  const term = mechanicsTermIn(phrase, rules);
+  const term = mechanicsTermIn(phrase, enforcement, rules);
   if (term !== undefined) {
     conflicts.push({
       route_id: routeId,

@@ -126,19 +126,17 @@ const titled = (componentClass: string): string =>
 type Field = "entities" | "topics" | "proof";
 
 /**
- * The copy that meets a phrase in the least the field demands (see the
- * Enforcement note in requirement-satisfiability.ts): an entity verbatim; a
- * topic or proof as the words that carry its significant tokens, as written
- * (the writer is told to use each token as written), set apart so a
+ * The copy that meets a phrase in the least the field demands, written the
+ * way the writer is instructed (structured-content.ts sectionInstructions):
+ * an entity verbatim; a topic or proof as the STEMMED significant tokens the
+ * writer is given ("lead endpoints" gives "endpoint"), set apart so a
  * multi-word claim the phrase names is never written whole. A proof with no
  * significant token is matched as a phrase, so it is written verbatim too.
  */
 function minimalCopyText(phrase: string, field: Field): string {
-  if (field === "entities" || significantTokens(phrase).length === 0) return phrase;
-  return phrase
-    .split(/[^A-Za-z0-9]+/)
-    .filter((word) => significantTokens(word).length > 0)
-    .join("; ");
+  const tokens = significantTokens(phrase);
+  if (field === "entities" || tokens.length === 0) return phrase;
+  return tokens.join("; ");
 }
 
 /** A route whose every section is one heading and one paragraph sentence. */
@@ -384,6 +382,7 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
     "do not mention the lead endpoint",
     "webhooks for every update",
     "endpoints and webhooks",
+    "lead endpoints",
   ];
   const cases = FIELDS.flatMap((field) => phrases.map((phrase) => [field, phrase] as const));
 
@@ -405,23 +404,54 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
   });
 });
 
-describe("build_mechanics: a plural is a different word to the copy rule", () => {
-  // Found by the property above (LIVE-F-4): the check used to count a term's
-  // plural as the term and refused requirements copy can meet. It now reads
-  // phrases with the copy rule's own function (mechanicsTermsInText). Whether
-  // the copy rule itself should also reject plurals is a separate, open
-  // question; the rule is unchanged here.
-  it.each(FIELDS)(
-    "%s: 'webhooks for every update' is accepted, and its copy passes the rule",
-    (field) => {
-      const phrase = "webhooks for every update";
-      const route = withRequirement("/contact", field, phrase);
-      const copy = satisfyingCopy(route, field, phrase);
-      expect(coverageGaps(copy, route)).toEqual([]);
-      expect(conflictsOf(route, "build_mechanics")).toEqual([]);
-      expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).toEqual([]);
+describe("build_mechanics: plurals, judged by what each field puts in the copy", () => {
+  // LIVE-F-4 (CTO remediation). An entity is written verbatim, and the copy
+  // rule matches the exact word only, so a plural entity passes it and is
+  // accepted. A topic or proof gives the writer its stemmed tokens, so
+  // "lead endpoints" gives "endpoint" and is refused exactly as "lead
+  // endpoint" is. Open finding, not changed: the copy rule itself lets plural
+  // mechanics words through ("our endpoints", "webhooks").
+  const plurals = ["webhooks for every update", "lead endpoints"] as const;
+
+  it.each(plurals)("entity %j: accepted, and its verbatim copy passes the rule", (phrase) => {
+    const route = withRequirement("/contact", "entities", phrase);
+    const copy = satisfyingCopy(route, "entities", phrase);
+    expect(coverageGaps(copy, route)).toEqual([]);
+    expect(conflictsOf(route, "build_mechanics")).toEqual([]);
+    expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).toEqual([]);
+  });
+
+  const tokenCases = (["topics", "proof"] as const).flatMap((field) =>
+    plurals.map((phrase) => [field, phrase] as const),
+  );
+  it.each(tokenCases)(
+    "%s %j: refused, as its singular is, because the writer is given the stem",
+    (field, phrase) => {
+      const singular = phrase.replace("webhooks", "webhook").replace("endpoints", "endpoint");
+      const term = singular.includes("webhook") ? "webhook" : "endpoint";
+      for (const candidate of [phrase, singular]) {
+        const route = withRequirement("/contact", field, candidate);
+        expect(conflictsOf(route, "build_mechanics").map((c) => c.conflicts_with)).toEqual([term]);
+        const copy = satisfyingCopy(route, field, candidate);
+        expect(coverageGaps(copy, route)).toEqual([]);
+        expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).not.toEqual([]);
+      }
     },
   );
+
+  it("the copy rule itself still lets plural mechanics words through (recorded finding)", () => {
+    const route = withRequirement("/contact", "entities", "Quantum AI Partners");
+    const copy = copyFor(
+      route,
+      new Map([
+        [
+          route.sections[0].section_id,
+          "Quantum AI Partners keeps our endpoints and webhooks private.",
+        ],
+      ]),
+    );
+    expect(ruleFindings(copy, route, "BUILD_MECHANICS_IN_COPY")).toEqual([]);
+  });
 });
 
 describe("forbidden_claim: rejected exactly when the satisfying copy fails the forbidden-claim rule", () => {
