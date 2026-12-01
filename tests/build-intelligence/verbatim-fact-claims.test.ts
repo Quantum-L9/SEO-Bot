@@ -341,3 +341,83 @@ describe("rulings 3 and 4: the writer is told what the gate enforces", () => {
     expect(forbiddenClaimInstructions([])).toEqual([]);
   });
 });
+
+/* ── LIVE-F-5: audit hardenings on #196 ──────────────────────────────────────── */
+
+/** The contract route with one more verified fact. */
+function withFact(extra: VerifiedBusinessFact): PageContentContractRoute {
+  const route = contractRoute();
+  route.business_facts = [...FACTS, extra];
+  return route;
+}
+
+/** A route whose overview has the given heading and paragraphs. */
+function headed(heading: string, ...paragraphs: string[]): StructuredContentRoute {
+  const route = copy(...paragraphs);
+  (route.sections[0] as { heading: string }).heading = heading;
+  return route;
+}
+
+describe("LIVE-F-5 (1): only a fact text longer than the claim exempts a sentence", () => {
+  const bare = fact("demo_status", "Live demo");
+
+  it("case E: a fact whose whole value is the claim does not exempt a heading 'Live demo'", () => {
+    const failures = checkRouteGrounding(
+      headed("Live demo", "Quantum AI Partners scopes each engagement."),
+      withFact(bare),
+    ).failures.filter((failure) => failure.includes("forbidden claim"));
+    expect(failures).toEqual(['/crm-transformation: contains forbidden claim "live demo"']);
+  });
+
+  it("case F: nor a paragraph 'Live demo!'", () => {
+    const failures = checkRouteGrounding(copy("Live demo!"), withFact(bare)).failures.filter(
+      (failure) => failure.includes("forbidden claim"),
+    );
+    expect(failures).toEqual(['/crm-transformation: contains forbidden claim "live demo"']);
+  });
+
+  it("a fact longer than the claim it contains still exempts its verbatim restatement", () => {
+    const longer = fact(
+      "demo_policy",
+      "A live demo is offered only after scoping, never on the public site.",
+    );
+    const failures = checkRouteGrounding(
+      copy("Quantum AI Partners scopes each engagement.", String(longer.value)),
+      withFact(longer),
+    ).failures.filter((failure) => failure.includes("forbidden claim"));
+    expect(failures).toEqual([]);
+  });
+});
+
+describe("LIVE-F-5 (2): the remediation scrub rewrites model-written sentences only", () => {
+  it("removes the claim from the model's sentence and keeps the fact sentence in the same field", () => {
+    const route = copy(`${SALES_PROMISE} Every engagement delivers a guaranteed result.`);
+    const verdict = {
+      route_id: "/crm-transformation",
+      contract_passed: false,
+      seo_blueprint_passed: true,
+      unsupported_claims: [],
+      failed_requirements: ['/crm-transformation: contains forbidden claim "guaranteed result"'],
+    } as unknown as RouteValidationVerdict;
+    const remediated = applyDeterministicRemediation(route, verdict, contractRoute());
+    const [paragraph] = remediated.sections[0].blocks as Array<{ text: string }>;
+    expect(paragraph.text.startsWith(`${SALES_PROMISE} `)).toBe(true);
+    const modelPart = paragraph.text.slice(SALES_PROMISE.length);
+    expect(modelPart.toLowerCase()).not.toContain("guaranteed result");
+    expect(forbiddenFailures(remediated)).toEqual([]);
+  });
+
+  it("a claim only inside the verbatim fact leaves the field untouched", () => {
+    const route = copy(`${SALES_PROMISE} Every engagement is scoped first.`);
+    const verdict = {
+      route_id: "/crm-transformation",
+      contract_passed: false,
+      seo_blueprint_passed: true,
+      unsupported_claims: [],
+      failed_requirements: [],
+    } as unknown as RouteValidationVerdict;
+    const remediated = applyDeterministicRemediation(route, verdict, contractRoute());
+    const [paragraph] = remediated.sections[0].blocks as Array<{ text: string }>;
+    expect(paragraph.text).toBe(`${SALES_PROMISE} Every engagement is scoped first.`);
+  });
+});
