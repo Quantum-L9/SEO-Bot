@@ -170,7 +170,19 @@ export function verifiedFactIndexFor(
   facts: readonly VerifiedBusinessFact[],
   claim: string,
 ): SpecFactIndex {
-  const index = specFactIndex(facts.map((fact) => fact.value));
+  const values = facts.flatMap((fact) => (Array.isArray(fact.value) ? fact.value : [fact.value]));
+  // A clause of a fact sentence restated as its own sentence is still the
+  // client's words (AUD2-S7e): "Never guarantee a win." restates the last
+  // clause of the stage-4 fact. Each ";"-separated clause is indexed too.
+  const clauses = values.flatMap((value) =>
+    typeof value === "string" && value.includes(";")
+      ? value
+          .split(";")
+          .map((clause) => clause.trim())
+          .filter(Boolean)
+      : [],
+  );
+  const index = specFactIndex([...values, ...clauses]);
   const claimLength = normalizeRenderedText(claim).length;
   return { texts: new Set([...index.texts].filter((text) => text.length > claimLength)) };
 }

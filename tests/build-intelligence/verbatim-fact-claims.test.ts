@@ -210,6 +210,22 @@ describe("ruling 2: a verified fact restated verbatim is not a forbidden-claim v
   });
 });
 
+describe("AUD2-S7e: one clause of a fact restated as its own sentence is the client's words", () => {
+  it("the existing_crm_policy clause that names the forbidden claim passes", () => {
+    expect(
+      forbiddenFailures(
+        copy("Integration is scoped per engagement, not presented as a live website integration."),
+      ),
+    ).toEqual([]);
+  });
+
+  it("a model sentence around the clause's claim still fails", () => {
+    expect(forbiddenFailures(copy("This is not a live website integration."))).toEqual([
+      '/crm-transformation: contains forbidden claim "live website integration"',
+    ]);
+  });
+});
+
 describe("ruling 2: deterministic remediation keeps a verbatim fact intact", () => {
   it("scrubs the claim from model-written copy and leaves the fact sentence word for word", () => {
     const route = copy(SALES_PROMISE, "Every engagement delivers a guaranteed result.");
