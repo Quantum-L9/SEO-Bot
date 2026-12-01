@@ -58,7 +58,6 @@ import {
   verifiedFactIndexFor,
 } from "./claim-grounding.js";
 import {
-  BUILD_MECHANICS_TERMS,
   type ContentUnit,
   contentUnits,
   contentWords,
@@ -68,6 +67,7 @@ import {
   isSpecFactUnit,
   requestSpecFacts,
   stripInternalLabelEyebrows,
+  ungroundedMechanicsTerms,
 } from "./content-duplication.js";
 import {
   type RouteValidation,
@@ -1481,9 +1481,12 @@ const quoteList = (values: readonly string[]): string =>
  * Build-mechanics vocabulary the copy-hygiene gate (content-duplication.ts)
  * rejects unless a verified fact uses the term — the same filter it applies.
  */
-function mechanicsTermsToAvoid(contractRoute: PageContentContractRoute): string[] {
-  const corpus = buildFactCorpus(contractRoute.business_facts);
-  return BUILD_MECHANICS_TERMS.filter((term) => !corpus.includes(term));
+export function mechanicsTermsToAvoid(contractRoute: PageContentContractRoute): string[] {
+  // The gate's own list (AUD2-S7b): a term is grounded only when a fact uses
+  // it as a word outside a URL. A substring test over the corpus dropped
+  // "https" because the site URL contains it, so the writer was never told
+  // the word the gate rejects.
+  return ungroundedMechanicsTerms(contractRoute);
 }
 
 /** Plain-language instructions for one section, rendered from the checklist. */

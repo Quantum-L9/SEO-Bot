@@ -263,6 +263,32 @@ describe("AUD2-S5: a topic and the copy are stemmed alike", () => {
   });
 });
 
+describe("AUD2-S7c: a literal entity matches as the rendered page reads it", () => {
+  const cases: Array<[string, string]> = [
+    ["Enrich and Transform", "The second stage is Enrich & Transform, where records gain context."],
+    ["Enrich & Transform", "The second stage is Enrich and Transform, where records gain context."],
+    ["deal closing", "The goal is deal-closing work that a person approves."],
+  ];
+  for (const [entity, sentence] of cases) {
+    it(`"${entity}" is represented by: ${sentence}`, () => {
+      const contract = contractRoute();
+      contract.sections[0]!.content_requirements.entities = [entity];
+      const verdict = checkRouteGrounding(route(`${GROUNDED} ${sentence}`), contract);
+      expect(verdict.failures.filter((failure) => failure.includes("required entity"))).toEqual([]);
+    });
+  }
+
+  it("other words or another order still do not represent it", () => {
+    const contract = contractRoute();
+    contract.sections[0]!.content_requirements.entities = ["Enrich and Transform"];
+    const verdict = checkRouteGrounding(
+      route(`${GROUNDED} We transform and enrich the records.`),
+      contract,
+    );
+    expect(verdict.failures.join(" ")).toMatch(/required entity "Enrich and Transform"/);
+  });
+});
+
 describe("unsatisfiedProofRequirements", () => {
   it("is empty when the section prose contains the proof tokens", () => {
     const contract = contractRoute();

@@ -440,8 +440,11 @@ const QUANTIFIED_CLAIM_PATTERNS: ReadonlyArray<{
   {
     category: "response time",
     pattern:
-      // "5 days a week" is opening frequency, not a response time.
-      /\b(\d{1,3})[- ]?(?:minute|hour|day)s?\b(?!\s*(?:a|an|per|each|every)\s+(?:week|month|year)\b)(?=[^.]{0,40}\b(?:response|arrival|callback|call back|on[- ]site|service)\b)/g,
+      // "5 days a week" is opening frequency, not a response time. The
+      // response word must be in the same clause: "a 30-minute call; we send a
+      // written response" states a meeting length, not a response time
+      // (AUD2-S7d), so the lookahead stops at ";" and "," as well as ".".
+      /\b(\d{1,3})[- ]?(?:minute|hour|day)s?\b(?!\s*(?:a|an|per|each|every)\s+(?:week|month|year)\b)(?=[^.;,]{0,40}\b(?:response|arrival|callback|call back|on[- ]site|service)\b)/g,
   },
   { category: "warranty term", pattern: /\b(\d{1,3})[- ]?year\b(?=[^.]{0,30}\bwarrant)/g },
   { category: "price", pattern: /\$\s?(\d[\d,]*(?:\.\d{2})?)/g },
@@ -623,6 +626,17 @@ function covers(
   word: string,
 ): boolean {
   return haystack.includes(token) || copyKeys.has(coverageKey(word));
+}
+
+/**
+ * A literal entity and the copy compared as the rendered page reads them
+ * (AUD2-S7c): punctuation and case dropped by the shared rendered-text
+ * normalization, and "&" read as "and", so "Enrich and Transform" matches
+ * "Enrich & Transform" and "deal closing" matches "deal-closing". Words, their
+ * order and their spelling still have to match.
+ */
+function entityKey(text: string): string {
+  return ` ${normalizeRenderedText(text.replaceAll("&", " and "))} `.replace(/\s+/g, " ");
 }
 
 /** The coverage keys of every word in the copy. */
@@ -1292,12 +1306,13 @@ function checkRequiredCoverage(
   const reportedTopics = new Set<string>();
   const reportedEntities = new Set<string>();
   const copyKeys = coverageKeys(haystack);
+  const renderedHaystack = entityKey(haystack);
 
   for (const section of checklist.sections) {
     for (const entity of section.entities) {
       const normalized = normalize(entity);
       if (reportedEntities.has(normalized)) continue;
-      if (!haystack.includes(normalized)) {
+      if (!haystack.includes(normalized) && !renderedHaystack.includes(entityKey(entity))) {
         reportedEntities.add(normalized);
         failures.push(`${routeId}: required entity "${entity}" is not represented`);
       }

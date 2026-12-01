@@ -201,6 +201,23 @@ describe("the protected defects still fail", () => {
     );
   });
 
+  it("a meeting length in one clause is not a response time in the next (AUD2-S7d)", () => {
+    expect(
+      allFindings("We start with a 30-minute call; we send a written response afterwards.").join(
+        " ",
+      ),
+    ).not.toMatch(/response time claim/);
+    expect(
+      allFindings("We start with a 30-minute call, then send a written response.").join(" "),
+    ).not.toMatch(/response time claim/);
+  });
+
+  it("a response time in the same clause still fails", () => {
+    expect(allFindings("We guarantee a 30-minute response to every request.").join(" ")).toMatch(
+      /response time claim/,
+    );
+  });
+
   it("'Lorem ipsum' is placeholder content", () => {
     expect(allFindings("Lorem ipsum dolor sit amet.").join(" ")).toMatch(
       /placeholder content "lorem ipsum"/,
