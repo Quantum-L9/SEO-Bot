@@ -4215,6 +4215,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/verbatim-fact-claims.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/contracts/posthog-events-parity.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -4998,5 +5007,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "8ae02c8163b93e9e4808255dc3c767b11671ad1b8ce35498d5ebf0fa46224e26"
+  "inventory_digest": "b11d5cb9a022cfd5fbd6eb2a34b3bb7997f48388b443fb9fdfa391ca87f550d5"
 }

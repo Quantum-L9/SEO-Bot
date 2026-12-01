@@ -64,6 +64,7 @@ import {
   type VerifiedBusinessFact,
 } from "@quantum-l9/bot-interop";
 import {
+  containsForbiddenClaim,
   containsWholeWord,
   significantTokens,
   stripVerifiedUrls,
@@ -398,6 +399,54 @@ export function resolveBlueprintRoute(
       (conflict) => !DROPPED_RULES.has(conflict.rule) && !dropLocations.has(conflict.location),
     ),
   };
+}
+
+/* ── Forbidden claims inside the client's own facts ────────────────────────── */
+
+/** A route forbidden claim that one of the request's verified facts states whole. */
+export interface ForbiddenClaimInFact {
+  route_id: string;
+  claim: string;
+  fact_id: string;
+}
+
+/**
+ * Every forbidden claim of a blueprint route that a verified fact value
+ * contains whole, as the copy gate matches it (LIVE-F-3 ruling 1). The
+ * client's fact wins: the writer may restate it verbatim (Campaign 8 D14),
+ * and the copy gate exempts that restatement and nothing else. The claim is
+ * NOT removed: it stays in force for every model-written sentence. Nothing
+ * here is a contradiction or a repair; the caller records one warning each.
+ *
+ * A claim found inside the route's PURPOSE is not reported: the purpose is the
+ * builder's instruction the prohibition comes from, and it is never copy.
+ */
+export function forbiddenClaimsInFacts(
+  route: SEOContentBlueprintRoute,
+  facts: readonly VerifiedBusinessFact[],
+  requestForbiddenClaims: readonly string[] = [],
+): ForbiddenClaimInFact[] {
+  const claims = [...new Set([...route.forbidden_claims, ...requestForbiddenClaims])];
+  const found: ForbiddenClaimInFact[] = [];
+  for (const claim of claims) {
+    for (const fact of facts) {
+      const values = Array.isArray(fact.value) ? fact.value : [fact.value];
+      const states = values.some(
+        (value) => typeof value === "string" && containsForbiddenClaim(value, claim),
+      );
+      if (states) found.push({ route_id: route.route_id, claim, fact_id: fact.fact_id });
+    }
+  }
+  return found;
+}
+
+/** One line naming the route, the claim and the fact that states it. */
+export function describeForbiddenClaimInFact(entry: ForbiddenClaimInFact): string {
+  return (
+    `route "${entry.route_id}" forbids "${entry.claim}", which verified fact "${entry.fact_id}" ` +
+    "states whole; the claim stays in force for model-written copy, and the writer may restate " +
+    "that fact verbatim"
+  );
 }
 
 /* ── Contract stage (structured-content intake) ─────────────────────────────── */

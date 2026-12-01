@@ -61,7 +61,9 @@ import {
 } from "./deepseek-llm.js";
 import { PRODUCER } from "./producer.js";
 import {
+  describeForbiddenClaimInFact,
   describeRequirementConflict,
+  forbiddenClaimsInFacts,
   type RequirementConflict,
   resolveBlueprintRoute,
 } from "./requirement-satisfiability.js";
@@ -499,6 +501,21 @@ export async function createSEOContentBlueprintWithEvidence(
     }
     for (const route of batchRoutes) {
       producedById.set(route.route_id, route);
+    }
+    for (const route of batchRoutes) {
+      const inFacts = forbiddenClaimsInFacts(
+        route,
+        request.business_facts,
+        request.seo_config?.forbidden_claims ?? [],
+      );
+      for (const entry of inFacts) {
+        const warning = `FORBIDDEN_CLAIM_IN_FACT: ${describeForbiddenClaimInFact(entry)}`;
+        requirementWarnings.push(warning);
+        logger.warn(
+          { clientId: request.client_id, buildId: request.build_id, routeId: entry.route_id },
+          warning,
+        );
+      }
     }
     for (const conflict of acceptedDrops) {
       const warning = `REQUIREMENT_DROPPED: ${describeRequirementConflict(conflict)}; a requirement no copy can satisfy is not a requirement`;
