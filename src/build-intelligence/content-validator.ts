@@ -165,6 +165,18 @@ export function judgeRequirementView(
   };
 }
 
+/**
+ * The judge's reply is bounded at the source (LIVE-F-6, c9-live-6): a critique
+ * with locations and reasons outgrew a 2,500-token cap on /how-it-works. The
+ * bounds keep a full reply well inside the CONTENT_VALIDATION output cap
+ * (deepseek-llm.ts DEFAULT_OUTPUT_TOKENS): 8 findings × ~180 tokens + 8 passes
+ * × ~40 + 5 not_assessed × ~40 + envelope ≈ 2,100 tokens.
+ */
+export const JUDGE_MAX_FINDINGS = 8;
+export const JUDGE_MAX_PASSES = 8;
+export const JUDGE_MAX_NOT_ASSESSED = 5;
+export const JUDGE_MAX_FIELD_WORDS = 40;
+
 const JUDGE_SYSTEM_PROMPT =
   "You are a strict SEO content QA reviewer. Judge ONLY whether the generated content " +
   "satisfies the contract route's section requirements: required topics covered, entities " +
@@ -186,6 +198,10 @@ const JUDGE_SYSTEM_PROMPT =
   "or with no observed evidence, is recorded as an unsupported opinion and does not count. " +
   "List what you checked and found acceptable in passes ({criterion, detail, section_id}), " +
   "and anything you could not assess in not_assessed ({what, reason}).\n\n" +
+  `Keep the reply short: at most ${JUDGE_MAX_FINDINGS} findings, the most severe first ` +
+  `(critical, then major, minor, info); at most ${JUDGE_MAX_PASSES} passes and ` +
+  `${JUDGE_MAX_NOT_ASSESSED} not_assessed entries; quoted_span, observed and reason at most ` +
+  `${JUDGE_MAX_FIELD_WORDS} words each.\n\n` +
   "Respond with ONLY a JSON object: " +
   '{"seo_blueprint_passed":bool,"contract_passed":bool,"findings":[...],"passes":[...],' +
   '"not_assessed":[...]} — no prose, no markdown fences.';
@@ -244,6 +260,34 @@ const JUDGE_TERMINAL_FAILURE_NAMES = new Set([
   "DeepSeekOutputTruncatedError",
   "LlmOutputTruncatedError",
 ]);
+
+/**
+ * Judge-call failures that, under advisory enforcement, are evidence about the
+ * judge and not about the run (LIVE-F-6, c9-live-6): a truncated reply (never
+ * parsed or repaired, only recorded), a transport failure after its bounded
+ * retries, a blank reply (by error code). In advisory mode the route proceeds on the
+ * deterministic gates' verdict and the judge report records an inconclusive
+ * result with the exact reason. Budget, spend-ledger, configuration and
+ * circuit-breaker faults stop the run in both modes, and blocking mode
+ * surfaces every one of these as today.
+ */
+const ADVISORY_SAFE_JUDGE_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "LLM_OUTPUT_TRUNCATED",
+  "DEEPSEEK_TRANSPORT_ERROR",
+  "DEEPSEEK_BLANK_REPLY",
+]);
+
+/**
+ * Discriminated by the error's code, never its class name: the base
+ * ProviderRequestError (code PROVIDER_NOT_CONFIGURED) is also what a missing
+ * API key throws, and a configuration fault (missing key, unknown model,
+ * invalid provider profile) must fail loudly in both modes.
+ */
+function isAdvisorySafeJudgeFailure(error: unknown): error is Error & { code: string } {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && ADVISORY_SAFE_JUDGE_FAILURE_CODES.has(code);
+}
 
 function isUnusableJudgeReply(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -320,14 +364,31 @@ export async function validateRouteWithJudge(
   try {
     reply = await validateRouteSemantics(route, contractRoute, args);
   } catch (error) {
-    if (!isUnusableJudgeReply(error)) throw error;
-    return {
-      verdict: passing,
-      judge: { status: "unusable", reason: error instanceof Error ? error.message : String(error) },
-      judge_findings: [],
-    };
+    if (isUnusableJudgeReply(error)) {
+      return {
+        verdict: passing,
+        judge: {
+          status: "unusable",
+          reason: error instanceof Error ? error.message : String(error),
+        },
+        judge_findings: [],
+      };
+    }
+    if (args.enforcement === "advisory" && isAdvisorySafeJudgeFailure(error)) {
+      return {
+        verdict: passing,
+        judge: {
+          status: "unusable",
+          reason:
+            `the judge call failed and advisory enforcement does not stop the route; it ` +
+            `proceeds on the deterministic gates' verdict (${error.name}, ${error.code}): ${error.message}`,
+        },
+        judge_findings: [],
+      };
+    }
+    throw error;
   }
-  const findings = verifyJudgeFindings(reply, route, contractRoute);
+  const findings = verifyJudgeFindings(reply, route, contractRoute, args.enforcement);
   const blocking =
     args.enforcement === "blocking"
       ? findings

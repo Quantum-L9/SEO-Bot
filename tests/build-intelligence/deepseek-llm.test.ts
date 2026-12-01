@@ -53,6 +53,10 @@ function validateCall(llm: DeepSeekLlm, id: string, schemaRepairAttempts: 0 | 1 
     userPrompt: "route",
     validate: (parsed) => parsed as { ok: boolean },
     schemaRepairAttempts,
+    // The spend tests' ceilings (0.0031 USD and its multiples) are sized for one
+    // reservation at a 2,500-token output cap. Pinned here so they keep testing
+    // the ledger, independent of the judge's profile cap (LIVE-F-6 raised it).
+    expectedOutputTokens: 2_500,
   });
 }
 
