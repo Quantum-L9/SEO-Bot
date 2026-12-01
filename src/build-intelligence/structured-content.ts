@@ -87,6 +87,7 @@ import {
 import {
   resolveSamePageDuplicates,
   samePageDuplicateRepairInstruction,
+  verbatimFactPlacement,
 } from "./same-page-duplicates.js";
 import {
   type SchemaFailure,
@@ -555,6 +556,7 @@ export function routeRequirementsDigest(
       renderRequirementChecklist(
         routeRequirementChecklist(contractRoute),
         mechanicsTermsToAvoid(contractRoute),
+        verbatimFactPlacement(contractRoute),
       ),
     ),
     STRUCTURED_CONTENT_OUTPUT_CONTRACT,
@@ -1420,6 +1422,7 @@ async function generateRoute(
           repair_evidence: repairEvidence(
             [...(repair.failed_requirements ?? []), ...(repair.unsupported_claims ?? [])],
             checklist,
+            repair.previous_draft,
           ),
         },
       }
@@ -1435,6 +1438,7 @@ async function generateRoute(
       requirement_checklist: renderRequirementChecklist(
         checklist,
         mechanicsTermsToAvoid(contractRoute),
+        verbatimFactPlacement(contractRoute),
       ),
       ...earlierRouteCopy(
         priorUnits,
@@ -1542,6 +1546,7 @@ export function forbiddenClaimInstructions(forbiddenClaims: readonly string[]): 
 export function renderRequirementChecklist(
   checklist: RouteRequirementChecklist,
   mechanicsTerms: readonly string[] = [],
+  factPlacement: readonly string[] = [],
 ): {
   sections: Array<{ section_id: string; instructions: string[] }>;
   route_instructions: string[];
@@ -1581,6 +1586,7 @@ export function renderRequirementChecklist(
       "With no such source, write the words as a paragraph instead of a quote. Never invent an attribution.",
     `Short rendered fields have word limits: every internal_links[].anchor_text at most ${checklist.presentation_limits.anchor_text} words (it is a nav label); every sections[].eyebrow at most ${checklist.presentation_limits.eyebrow} words (it renders uppercase); every sections[].cta.label at most ${checklist.presentation_limits.cta_label} words (it is a button).`,
   ];
+  route_instructions.push(...factPlacement);
   if (checklist.internal_link_targets.length > 0) {
     route_instructions.push(
       `Include an internal link to each of these route ids: ${quoteList(checklist.internal_link_targets)}.`,
@@ -1706,6 +1712,7 @@ function quoteAttributionRepair(location: string): RepairTarget {
 function repairTarget(
   classified: ClassifiedRequirementFailure,
   checklist: RouteRequirementChecklist,
+  draft?: StructuredContentRoute,
 ): RepairTarget {
   const subject = classified.subject ?? "";
   const sectionIds = classified.section_id ? [classified.section_id] : [];
@@ -1743,7 +1750,9 @@ function repairTarget(
       return quoteAttributionRepair(subject);
     case "duplicate_content":
       // A same-page pair gets both locations and which one to rewrite (LIVE-F-7).
-      return only(samePageDuplicateRepairInstruction(classified.message) ?? classified.message);
+      return only(
+        samePageDuplicateRepairInstruction(classified.message, draft) ?? classified.message,
+      );
     case "heading_restated":
     case "internal_label":
       // The finding already names the exact location, the repeated text and
@@ -1755,6 +1764,7 @@ function repairTarget(
 export function repairEvidence(
   failures: readonly string[],
   checklist: RouteRequirementChecklist,
+  draft?: StructuredContentRoute,
 ): RepairEvidenceItem[] {
   const evidence: RepairEvidenceItem[] = [];
   for (const failure of new Set(failures)) {
@@ -1769,7 +1779,7 @@ export function repairEvidence(
       });
       continue;
     }
-    const target = repairTarget(classified, checklist);
+    const target = repairTarget(classified, checklist, draft);
     evidence.push({
       failure,
       kind: classified.kind,
