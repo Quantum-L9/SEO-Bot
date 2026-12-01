@@ -327,10 +327,19 @@ export class DeepSeekOutputTruncatedError extends LlmOutputTruncatedError {
   }
 }
 
-const DEFAULT_OUTPUT_TOKENS: Record<string, number> = {
+/**
+ * Per-operation output caps of this client (its task profile). The judge's cap
+ * (CONTENT_VALIDATION) was 2,500 tokens until c9-live-6, where a critique with
+ * locations and reasons stopped at it on /how-it-works (output_tokens=2500,
+ * response length 10,627 characters, finish_reason=length). The recorded QAP
+ * judge fixtures predate critiques (171 to 189 characters each), so the live
+ * reply is the sizing evidence: 6,000 is 2.4× the truncated reply and about
+ * 2.8× the prompt-bounded reply (content-validator.ts JUDGE_MAX_*, ~2,100).
+ */
+export const DEFAULT_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
   SEO_CONTENT_BLUEPRINT: 5_000,
   STRUCTURED_CONTENT_GENERATION: 12_000,
-  CONTENT_VALIDATION: 2_500,
+  CONTENT_VALIDATION: 6_000,
 };
 
 export interface BuildIntelligenceLlmArgs<T> {
