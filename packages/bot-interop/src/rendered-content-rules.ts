@@ -283,6 +283,7 @@ export const RENDERED_CONTENT_RULE_COUNTERPARTS: Readonly<Record<string, Produce
   },
   "image-missing-alt": {
     kind: "not_reachable",
-    reason: "images and their alt text are the template's, not copy the producer writes; warning only",
+    reason:
+      "images and their alt text are the template's, not copy the producer writes; warning only",
   },
 };
