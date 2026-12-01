@@ -511,11 +511,12 @@ export async function createSEOContentBlueprintWithEvidence(
       for (const entry of inFacts) {
         const warning = `FORBIDDEN_CLAIM_IN_FACT: ${describeForbiddenClaimInFact(entry)}`;
         requirementWarnings.push(warning);
-        // The claim and fact id come from the request: one log line each, never
-        // a forged second line (CodeQL js/log-injection).
+        // The claim and fact id come from the request body, so they stay out of
+        // the log message (CodeQL js/log-injection); the full warning is in the
+        // evidence's requirement_warnings.
         logger.warn(
           { clientId: request.client_id, buildId: request.build_id, routeId: entry.route_id },
-          warning.replace(/[\r\n]+/g, " "),
+          "FORBIDDEN_CLAIM_IN_FACT: a verified fact states one of this route's forbidden claims whole; see requirement_warnings",
         );
       }
     }
