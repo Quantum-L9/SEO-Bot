@@ -335,6 +335,11 @@ export class DeepSeekOutputTruncatedError extends LlmOutputTruncatedError {
  * judge fixtures predate critiques (171 to 189 characters each), so the live
  * reply is the sizing evidence: 6,000 is 2.4× the truncated reply and about
  * 2.8× the prompt-bounded reply (content-validator.ts JUDGE_MAX_*, ~2,100).
+ *
+ * Known mismatch, kept on purpose (CTO decision, LIVE-F): the optional
+ * LLM-Router adapter's profile (src/services/improve-llm-policy.ts) still
+ * gives CONTENT_VALIDATION 2,500 output tokens. That adapter is not on the
+ * live build path, which uses this client; change it only when it is.
  */
 export const DEFAULT_OUTPUT_TOKENS: Readonly<Record<string, number>> = {
   SEO_CONTENT_BLUEPRINT: 5_000,
