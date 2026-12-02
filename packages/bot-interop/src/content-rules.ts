@@ -547,8 +547,11 @@ export function routeActionPath(action: string): string | undefined {
   if (!trimmed.startsWith("/")) return undefined;
   const path = trimmed.split("#", 1)[0]?.split("?", 1)[0] ?? "";
   if (!path || path.includes("\\") || path.includes("\0")) return undefined;
-  if (path.length > 1 && path.endsWith("/")) return path.replace(/\/+$/, "") || "/";
-  return path;
+  // Strip trailing slashes without a regex: CodeQL flags the equivalent
+  // `/\/+$/` as a potential polynomial scan on attacker-shaped input.
+  let end = path.length;
+  while (end > 1 && path.charCodeAt(end - 1) === 47) end -= 1;
+  return path.slice(0, end);
 }
 /* ------------------------------------------------------------------ */
 /* Page-content-contract rule fields                                  */
