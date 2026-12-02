@@ -1114,7 +1114,8 @@ export type RequirementFailureKind =
   | "build_mechanics_in_copy"
   | "internal_label"
   | "presentation_limit"
-  | "unsupported_quote_attribution";
+  | "unsupported_quote_attribution"
+  | "rendered_content_rule";
 
 /** A validator message reduced to its kind and the exact subject it names. */
 export interface ClassifiedRequirementFailure {
@@ -1171,6 +1172,12 @@ export const REQUIREMENT_FAILURE_PATTERNS: ReadonlyArray<{
   {
     kind: "unsupported_quote_attribution",
     pattern: /: quote at (\S+) has an unsupported attribution "(.*)" \(/,
+  },
+  {
+    // The rendered checker's content rules, run upstream (rendered-content-findings.ts).
+    kind: "rendered_content_rule",
+    pattern:
+      /^(RUN_ON_TEXT|CONTROLS_AS_COPY|BUSINESS_NAME_HEADING|WORD_FLOOR|CROSS_CLIENT_LITERAL|EMPTY_FAQ_ANSWER): /,
   },
 ];
 

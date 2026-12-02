@@ -295,6 +295,7 @@ const VALIDATOR_MODULES = [
   "src/build-intelligence/claim-grounding.ts",
   "src/build-intelligence/content-validator.ts",
   "src/build-intelligence/content-duplication.ts",
+  "src/build-intelligence/rendered-content-findings.ts",
 ];
 
 /**
@@ -336,6 +337,7 @@ const CHECKLIST_INSTRUCTION_FOR: Record<RequirementFailureKind, string> = {
   internal_label: "An eyebrow is optional",
   presentation_limit: "Short rendered fields have word limits",
   unsupported_quote_attribution: "A quote block needs an attribution",
+  rendered_content_rule: "never as a run of capitalized labels",
 };
 
 describe("validator ⇄ checklist conformance (property)", () => {

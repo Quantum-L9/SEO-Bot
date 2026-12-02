@@ -19,6 +19,7 @@ import {
   routeClassForPath,
   routeQualityRules,
   sectionQualityRules,
+  UNKNOWN_EYEBROW_PRESENTATION,
 } from "../src/index.js";
 
 test("contract identity is a sha256 hex digest", () => {
@@ -101,5 +102,6 @@ test("only the form, CTA band and map renderers are functional", () => {
     functional: true,
     faq: false,
     producer_substance_min_words: PRODUCER_SECTION_SUBSTANCE_MIN_WORDS,
+    eyebrow_presentation: UNKNOWN_EYEBROW_PRESENTATION,
   });
 });
