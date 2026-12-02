@@ -12,7 +12,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   checkRouteGrounding,
-  unsatisfiedProofRequirements,
+  routeRequirementChecklist,
 } from "../../src/build-intelligence/claim-grounding.js";
 
 function fact(fact_id: string, key: string, value: VerifiedBusinessFact["value"]) {
@@ -254,13 +254,6 @@ describe("AUD2-S5: a topic and the copy are stemmed alike", () => {
       /required topic "opportunity prioritization" is not covered \(missing: prioritization\)/,
     );
   });
-
-  it("a proof is covered by the same two-sided rule", () => {
-    const contract = contractRoute();
-    contract.sections[0]!.proof_requirements = ["documented activities"];
-    const generated = route(`${GROUNDED} Every activity is documented in the CRM.`);
-    expect([...unsatisfiedProofRequirements(generated, contract)]).toEqual([]);
-  });
 });
 
 describe("AUD2-S7c: a literal entity matches as the rendered page reads it", () => {
@@ -289,25 +282,18 @@ describe("AUD2-S7c: a literal entity matches as the rendered page reads it", () 
   });
 });
 
-describe("unsatisfiedProofRequirements", () => {
-  it("is empty when the section prose contains the proof tokens", () => {
+describe("proof requirements", () => {
+  it("are guidance, not tokens the copy must contain", () => {
     const contract = contractRoute();
     const hero = contract.sections[0];
     if (!hero) throw new Error("hero section missing");
-    hero.proof_requirements = ["warranty"];
-    const generated = route(
-      "Every system we install carries a 25 year manufacturer warranty for Dallas, Texas homes.",
-    );
-    expect([...unsatisfiedProofRequirements(generated, contract)]).toEqual([]);
-  });
-
-  it("names a proof whose tokens are absent from the matching section", () => {
-    const contract = contractRoute();
-    const hero = contract.sections[0];
-    if (!hero) throw new Error("hero section missing");
-    hero.proof_requirements = ["bondedlicensure"];
-    expect([...unsatisfiedProofRequirements(route(GROUNDED), contract)]).toEqual([
-      "bondedlicensure",
+    hero.proof_requirements = ["explain the process without claiming a live demo"];
+    const checklist = routeRequirementChecklist(contract);
+    expect(checklist.sections[0]?.proofs).toEqual([
+      "explain the process without claiming a live demo",
     ]);
+    // The copy need not print "live" or "demo" to be grounded: a proof
+    // obligation asks for evidence, not for its own words.
+    expect(checkRouteGrounding(route(GROUNDED), contract).failures).toEqual([]);
   });
 });

@@ -17,7 +17,8 @@
  *   - Does it repeat a claim the contract explicitly forbids?
  *   - Does it still contain placeholder or empty filler content?
  *   - Are the contract's required topics and entities actually represented?
- *   - Are section proof_requirements token-covered in that section's prose?
+ *   - Are the contract's proof_requirements guidance rather than a demand for
+ *     customer-facing words? (They are; evidence is judged semantically.)
  *
  * The canonical regression this exists to stop: prose claiming "decades of
  * experience" when the verified fact says a different, smaller number of years.
@@ -990,15 +991,19 @@ export interface SectionRequirementChecklist {
   topics: Array<{ topic: string; tokens: string[] }>;
   /** Questions the section must answer (judged semantically). */
   questions: string[];
-  /** Every token must appear in THIS section's prose (proof-echo gate). */
-  proofs: Array<{ proof: string; tokens: string[] }>;
+  /**
+   * Proof obligations, as guidance for the writer and the semantic judge. They
+   * are never token-covered: a proof asks for supporting evidence or applicable
+   * proof, not for its own words in customer-facing copy.
+   */
+  proofs: string[];
 }
 
 /**
  * Every deterministic check the validator applies to one route, derived from
- * the contract. `checkRouteGrounding`, `unsatisfiedProofRequirements` and the
- * generation/repair prompts all read THIS object, so the prompt can never ask
- * for less than the validator checks.
+ * the contract. `checkRouteGrounding` and the generation/repair prompts both
+ * read THIS object, so the prompt can never ask for less than the validator
+ * checks. Proof requirements are guidance and are not deterministic checks.
  */
 export interface RouteRequirementChecklist {
   route_id: string;
@@ -1171,9 +1176,7 @@ export function routeRequirementChecklist(
         .map((topic) => ({ topic, tokens: significantTokens(topic) }))
         .filter((entry) => entry.tokens.length > 0),
       questions: [...section.content_requirements.questions],
-      proofs: (section.proof_requirements ?? [])
-        .filter((proof) => normalize(proof))
-        .map((proof) => ({ proof, tokens: significantTokens(proof) })),
+      proofs: (section.proof_requirements ?? []).map((proof) => proof.trim()).filter(Boolean),
     })),
     internal_link_targets: contractRoute.internal_link_requirements.map(
       (link) => link.target_route_id,
@@ -1349,31 +1352,4 @@ function checkRequiredCoverage(
     }
   }
   return failures;
-}
-
-/**
- * Proof requirements that are not token-covered in the matching generated
- * section. Same token rule as required topics: every significant token of
- * the proof phrase must appear in that section's prose.
- */
-export function unsatisfiedProofRequirements(
-  route: StructuredContentRoute,
-  contractRoute: PageContentContractRoute,
-): Set<string> {
-  const missing = new Set<string>();
-  for (const sectionRules of routeRequirementChecklist(contractRoute).sections) {
-    const generated = route.sections.find(
-      (section) => section.section_id === sectionRules.section_id,
-    );
-    const haystack = normalize(generated ? collectSectionProse(generated) : "");
-    for (const { proof, tokens } of sectionRules.proofs) {
-      const normalized = normalize(proof);
-      const uncovered =
-        tokens.length === 0
-          ? !haystack.includes(normalized)
-          : uncoveredTokens(proof, tokens, haystack, coverageKeys(haystack)).length > 0;
-      if (uncovered) missing.add(normalized);
-    }
-  }
-  return missing;
 }

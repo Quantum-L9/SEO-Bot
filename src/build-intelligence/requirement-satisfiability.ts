@@ -40,18 +40,22 @@
  * copy is unchanged.
  *
  * Enforcement — what each requirement field obliges the copy to contain
- * (claim-grounding.ts checkRequiredCoverage / unsatisfiedProofRequirements,
- * structured-content.ts sectionInstructions):
+ * (claim-grounding.ts checkRequiredCoverage, structured-content.ts
+ * sectionInstructions):
  *
  *   - LITERAL: required_entities → contract content_requirements.entities, the
  *     whole phrase, verbatim. targets.entities → contract search_context.entities
  *     is checked on no copy today; it is held to the literal standard because
  *     the output contract describes entities as phrases (#193 behaviour kept).
- *     A proof requirement with no significant token is matched as a phrase too.
  *   - TOKENS: required_topics → contract content_requirements.topics (each
- *     significant token anywhere in the route) and proof_needed → contract
- *     proof_requirements (each significant token in that section). The phrase,
- *     its word order and any negation never reach the copy.
+ *     significant token anywhere in the route). The phrase, its word order and
+ *     any negation never reach the copy.
+ *   - GUIDANCE: proof_needed → contract proof_requirements. A proof obligation
+ *     asks for supporting evidence or applicable proof; it is not a demand for
+ *     customer-facing words. "explain the process without claiming a live demo"
+ *     must not oblige the writer to print "live demo", so it creates no lexical
+ *     contradiction here. The semantic judge assesses the evidence; a bare
+ *     proof phrase is never a deterministic copy requirement.
  *
  * Live run c8-live-3 (2026-12-01) failed because the forbidden-claim branch
  * matched the claim inside TOKENS phrases that prohibit it ("description of the
@@ -129,10 +133,10 @@ const lower = (value: string): string => value.toLowerCase().replace(/\s+/g, " "
  * by the copy rule's own function (BUILD_MECHANICS_IN_COPY,
  * mechanicsTermsInText: whole words, verified URLs removed, the exact term):
  *
- *   - literal (entities, and a proof with no significant token): the copy
- *     carries the phrase verbatim, so the phrase's own words are read. A
- *     plural ("webhooks") fails the copy rule as its singular does (D20).
- *   - tokens (topics, proof): the writer is given the phrase's STEMMED
+ *   - literal (entities): the copy carries the phrase verbatim, so the
+ *     phrase's own words are read. A plural ("webhooks") fails the copy rule
+ *     as its singular does (D20).
+ *   - tokens (topics): the writer is given the phrase's STEMMED
  *     significant tokens and told to use them as written
  *     (structured-content.ts sectionInstructions), so those tokens are read.
  *     "lead endpoints" gives the writer "endpoint", which the rule rejects, so
@@ -152,9 +156,10 @@ function mechanicsTermIn(
 /**
  * How the copy is held to a requirement field (see Enforcement above):
  * `literal` fields must appear verbatim; `tokens` fields only oblige each
- * significant token of the phrase to appear.
+ * significant token of the phrase to appear; `guidance` fields are proof
+ * instructions that the copy is never required to echo.
  */
-export type RequirementEnforcement = "literal" | "tokens";
+export type RequirementEnforcement = "literal" | "tokens" | "guidance";
 
 /** The words of a phrase, as the copy gate splits it for a whole-word match. */
 const words = (value: string): string[] =>
@@ -171,8 +176,7 @@ const words = (value: string): string[] =>
  *   - tokens: the copy carries each significant token, in any order and apart,
  *     so only a one-word claim whose token the phrase requires is forced. A
  *     multi-word claim, or a claim the phrase only names among stopwords, can
- *     always be avoided. A proof phrase with no significant token is matched as
- *     a phrase (unsatisfiedProofRequirements), so it is literal.
+ *     always be avoided.
  */
 function forbiddenClaimIn(
   phrase: string,
@@ -234,6 +238,9 @@ function phraseConflicts(
   rules: CopyRules,
   stage: Stage,
 ): RequirementConflict[] {
+  // A proof obligation is guidance, not a lexical demand: the writer may meet
+  // it with evidence or honest methodology, and need not print its words.
+  if (enforcement === "guidance") return [];
   const conflicts: RequirementConflict[] = [];
   const term = mechanicsTermIn(phrase, enforcement, rules);
   if (term !== undefined) {
@@ -333,7 +340,7 @@ export function blueprintRequirementConflicts(
     const fields = [
       ["required_entities", requirement.required_entities, "literal"],
       ["required_topics", requirement.required_topics, "tokens"],
-      ["proof_needed", requirement.proof_needed, "tokens"],
+      ["proof_needed", requirement.proof_needed, "guidance"],
     ] as const;
     for (const [field, phrases, enforcement] of fields) {
       phrases.forEach((phrase, index) => {
@@ -599,9 +606,10 @@ export function reclassifyComposedEntities(
 
 /**
  * Every requirement of one page-content contract route that contradicts a copy
- * rule SEO-Bot enforces on that route: section entities, topics and proof
- * requirements against build mechanics and forbidden claims. A section's own
- * component name is not checked: prose can always carry it (see the header).
+ * rule SEO-Bot enforces on that route: section entities and topics against
+ * build mechanics and forbidden claims. Proof requirements are guidance, not
+ * lexical demands, so they are not checked here. A section's own component
+ * name is not checked: prose can always carry it (see the header).
  */
 export function contractRequirementConflicts(
   contractRoute: PageContentContractRoute,
@@ -618,7 +626,7 @@ export function contractRequirementConflicts(
     const fields = [
       ["content_requirements.entities", entities, "literal"],
       ["content_requirements.topics", topics, "tokens"],
-      ["proof_requirements", section.proof_requirements ?? [], "tokens"],
+      ["proof_requirements", section.proof_requirements ?? [], "guidance"],
     ] as const;
     for (const [field, phrases, enforcement] of fields) {
       phrases.forEach((phrase, index) => {
