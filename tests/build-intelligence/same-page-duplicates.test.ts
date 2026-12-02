@@ -33,6 +33,7 @@ import {
   parseSamePageDuplicate,
   resolveSamePageDuplicates,
   samePageDuplicateRepairInstruction,
+  verbatimFactPlacement,
 } from "../../src/build-intelligence/same-page-duplicates.js";
 
 vi.mock("../../src/core/logger.js", () => ({
@@ -56,8 +57,12 @@ const QAP: QapReplayRequirements = JSON.parse(
 );
 
 function crmContract(): PageContentContractRoute {
-  const recorded = QAP.contract_routes.find((route) => route.path === "/crm-transformation");
-  if (!recorded) throw new Error("fixture route /crm-transformation missing");
+  return contractFor("/crm-transformation");
+}
+
+function contractFor(path: string): PageContentContractRoute {
+  const recorded = QAP.contract_routes.find((route) => route.path === path);
+  if (!recorded) throw new Error(`fixture route ${path} missing`);
   const { business_fact_ids, sections, ...rest } = recorded;
   const factsById = new Map(QAP.business_facts.map((fact) => [fact.fact_id, fact]));
   return structuredClone({
@@ -218,7 +223,9 @@ describe("c9-live-6 on a route whose FAQ section requires questions: no FAQ item
     expect(route.sections.find((s) => s.section_id === "spec-component-3")?.blocks).toHaveLength(2);
   });
 
-  it("fails as today when the body paragraph is its section's only block (the live shape)", () => {
+  it("still fails when the pair is a paraphrase (no verbatim fact sentence) and the body is its section's only block", () => {
+    // No sentence of either unit restates a fact verbatim, so nothing can be
+    // removed sentence by sentence; the one repair is told what to rewrite.
     const contract = crmContract();
     const route = crmCopy(contract, [DUPLICATE_FAQ, DEMO_FAQ, RECORDS_FAQ]);
     expect(resolveSamePageDuplicates(route, contract, findingsOf(route, contract))).toEqual({
@@ -358,11 +365,146 @@ describe("the one repair is told both locations and which one to rewrite", () =>
     );
   });
 
+  it("with the draft, quotes the exact sentences of the FAQ answer to drop or reword (AUD2-S1)", () => {
+    const contract = crmContract();
+    const draft = crmCopy(contract, [DUPLICATE_FAQ, DEMO_FAQ, RECORDS_FAQ]);
+    const [finding] = findingsOf(draft, contract);
+    const instruction = samePageDuplicateRepairInstruction(finding as string, draft) ?? "";
+    const [, first, second] = FAQ_ANSWER.split(/(?<=[.!?])\s+/);
+    expect(instruction).toContain(
+      `The sentences of faqs[0].answer that repeat sections.spec-component-3.blocks[0] are: ${JSON.stringify(first)}, ${JSON.stringify(second)}. Drop or reword exactly these; keep the rest of it.`,
+    );
+    // "No." repeats nothing and is not named.
+    expect(instruction).not.toContain('"No."');
+  });
+
   it("gives no same-page guidance for a copy of another route", () => {
     expect(
       samePageDuplicateRepairInstruction(
         'DUPLICATE_CONTENT: faqs[0].answer (faq_answer) repeats route "/" sections.spec-component-2.blocks[0] (88% 3-word-shingle similarity, limit 60%): "x".',
       ),
     ).toBeUndefined();
+  });
+});
+
+/* ── 4. A verified fact quoted verbatim twice on one page (AUD2-S1, AUD2-S2) ── */
+
+const factValue = (id: string): string => {
+  const value = QAP.business_facts.find((fact) => fact.fact_id === id)?.value;
+  if (typeof value !== "string") throw new Error(`fixture fact ${id} missing`);
+  return value;
+};
+
+describe("AUD2-S1: the FAQ answer restates the existing_crm_policy fact the body already quotes", () => {
+  const POLICY = factValue("fact-existing_crm_policy");
+  const RESTATING: Faq = { question: DUPLICATE_FAQ.question, answer: `No. ${POLICY}` };
+
+  it("removes only the fact sentence from the FAQ answer; the body keeps the fact verbatim", () => {
+    // The FAQ section requires questions and the body paragraph is its
+    // section's only block: before AUD2-S1 this was terminal.
+    const contract = crmContract();
+    const route = crmCopy(contract, [RESTATING, DEMO_FAQ, RECORDS_FAQ], {
+      "spec-component-3": [POLICY],
+    });
+    const findings = findingsOf(route, contract);
+    expect(findings).toEqual([
+      expect.stringMatching(
+        /^DUPLICATE_CONTENT: faqs\[0\]\.answer \(faq_answer\) repeats sections\.spec-component-3\.blocks\[0\]/,
+      ),
+    ]);
+    const resolution = resolveSamePageDuplicates(route, contract, findings);
+    if (!resolution.resolved) throw new Error(resolution.reason);
+    expect(resolution.route.faqs).toEqual([
+      { question: RESTATING.question, answer: "No." },
+      DEMO_FAQ,
+      RECORDS_FAQ,
+    ]);
+    expect(resolution.route.sections).toEqual(route.sections);
+    expect(findingsOf(resolution.route, contract)).toEqual([]);
+    const similarity = parseSamePageDuplicate(findings[0] as string)?.similarity;
+    expect(resolution.removals).toEqual([
+      `SAME_PAGE_DUPLICATE_REMOVED: the verified fact sentence ${JSON.stringify(POLICY)} removed from faqs[0].answer (faq_answer) after the one bounded repair: faqs[0].answer repeated sections.spec-component-3.blocks[0] on the same page (${similarity}% 3-word-shingle similarity, limit 60%); the fact stays verbatim at sections.spec-component-3.blocks[0], the rest of faqs[0].answer is kept, and the route was re-validated against its contract`,
+    ]);
+    expect(route.faqs[0]).toEqual(RESTATING);
+  });
+
+  it("an FAQ answer that is nothing but the fact is never removed where questions are required", () => {
+    const contract = crmContract();
+    const bare: Faq = { question: DUPLICATE_FAQ.question, answer: POLICY };
+    const route = crmCopy(contract, [bare, DEMO_FAQ, RECORDS_FAQ], {
+      "spec-component-3": [POLICY],
+    });
+    const resolution = resolveSamePageDuplicates(route, contract, findingsOf(route, contract));
+    expect(resolution.resolved).toBe(false);
+  });
+});
+
+describe("AUD2-S2: the stage-4 fact as a process step and as close_deals' only paragraph on /", () => {
+  const STAGES = [
+    "fact-stage_1_connect",
+    "fact-stage_2_enrich_and_transform",
+    "fact-stage_3_activate_revops",
+    "fact-stage_4_close_deals",
+  ].map(factValue);
+  const STAGE_4 = STAGES[3] as string;
+
+  function homeContract(): PageContentContractRoute {
+    const contract = contractFor("/");
+    for (const section of contract.sections) section.content_requirements.questions = [];
+    return contract;
+  }
+
+  function homeCopy(contract: PageContentContractRoute): StructuredContentRoute {
+    const route = crmCopy(contract, [DEMO_FAQ, RECORDS_FAQ], {
+      "spec-component-6": [STAGE_4],
+      "spec-component-8": [
+        "Start with one conversation about the opportunities already sitting in your pipeline.",
+      ],
+    });
+    const process = route.sections.find((section) => section.section_id === "spec-component-4");
+    if (!process) throw new Error("process section missing");
+    process.blocks = [{ kind: "steps", items: [...STAGES] }];
+    return route;
+  }
+
+  it("the finder reports the pair, close_deals' paragraph first", () => {
+    const contract = homeContract();
+    expect(findingsOf(homeCopy(contract), contract)).toEqual([
+      expect.stringMatching(
+        /^DUPLICATE_CONTENT: sections\.spec-component-6\.blocks\[0\] \(paragraph\) repeats sections\.spec-component-4\.blocks\[0\]\.items\[3\] \(100% /,
+      ),
+    ]);
+  });
+
+  it("keeps close_deals' only paragraph and removes the step that is only the fact", () => {
+    const contract = homeContract();
+    const route = homeCopy(contract);
+    const resolution = resolveSamePageDuplicates(route, contract, findingsOf(route, contract));
+    if (!resolution.resolved) throw new Error(resolution.reason);
+    const section = (id: string) => resolution.route.sections.find((s) => s.section_id === id);
+    expect(section("spec-component-6")?.blocks).toEqual([{ kind: "paragraph", text: STAGE_4 }]);
+    expect(section("spec-component-4")?.blocks).toEqual([
+      { kind: "steps", items: STAGES.slice(0, 3) },
+    ]);
+    expect(findingsOf(resolution.route, contract)).toEqual([]);
+    expect(resolution.removals).toEqual([
+      expect.stringMatching(
+        /^SAME_PAGE_DUPLICATE_REMOVED: sections\.spec-component-4\.blocks\[0\]\.items\[3\] \(item\) removed after the one bounded repair: sections\.spec-component-6\.blocks\[0\] repeated sections\.spec-component-4\.blocks\[0\]\.items\[3\] /,
+      ),
+    ]);
+  });
+});
+
+describe("AUD2-S2: the writer is told where a verified fact is quoted verbatim on the page", () => {
+  it("names the process section on /, and close_deals among the sections that paraphrase", () => {
+    const [instruction] = verbatimFactPlacement(contractFor("/"));
+    expect(instruction).toContain('verbatim once, in section "spec-component-4".');
+    expect(instruction).toContain('"spec-component-6"');
+    expect(instruction).toContain("and every FAQ answer), say it in other words");
+    expect(instruction).not.toContain('"spec-component-1"'); // the hero
+  });
+
+  it("says nothing on a route with no process section", () => {
+    expect(verbatimFactPlacement(contractFor("/contact"))).toEqual([]);
   });
 });
