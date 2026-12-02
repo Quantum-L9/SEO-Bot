@@ -14,12 +14,16 @@
 
 import {
   type ArtifactRef,
+  CONTENT_RULES_VERSION,
   type PageContentContractArtifact,
   type PageContentContractRoute,
   type PageContentContractV1,
+  type PageContentQualityRules,
   RENDERED_CROSS_CLIENT_LITERALS,
+  routeQualityRules,
   type StructuredContentRoute,
   sealIntelligenceArtifact,
+  sectionQualityRules,
   WEBSITE_INTELLIGENCE_SCHEMAS,
 } from "@quantum-l9/bot-interop";
 import { describe, expect, it, vi } from "vitest";
@@ -28,7 +32,10 @@ import {
   findContentReport,
   shingleSimilarity,
 } from "../../src/build-intelligence/content-duplication.js";
-import { renderedContentReport } from "../../src/build-intelligence/rendered-content-findings.js";
+import {
+  renderedContentReport,
+  renderedRuleInputsFor,
+} from "../../src/build-intelligence/rendered-content-findings.js";
 import { createStructuredContentPackageWithEvidence } from "../../src/build-intelligence/structured-content.js";
 import { routePromptModel } from "./fixtures/route-prompt-model.js";
 
@@ -89,7 +96,7 @@ function contractRoute(): PageContentContractRoute {
   };
 }
 
-function contract(): PageContentContractArtifact {
+function contract(qualityRules?: PageContentQualityRules): PageContentContractArtifact {
   const payload: PageContentContractV1 = {
     schema: WEBSITE_INTELLIGENCE_SCHEMAS.pageContentContract,
     compiler: { name: "website-content-contract-compiler", version: "1.0.0", warnings: [] },
@@ -99,6 +106,7 @@ function contract(): PageContentContractArtifact {
       business_facts_digest: "abc",
     },
     routes: [contractRoute()],
+    ...(qualityRules ? { quality_rules: qualityRules } : {}),
   };
   return sealIntelligenceArtifact({
     artifact_type: "page_content_contract",
@@ -154,6 +162,27 @@ function route(defects: readonly Defect[] = []): StructuredContentRoute {
 }
 
 const codes = (findings: readonly string[]) => findings.map((finding) => finding.split(":")[0]);
+const nonFloorCodes = (findings: readonly string[]) =>
+  codes(findings).filter((code) => code !== "WORD_FLOOR");
+
+function qualityRules(input: {
+  nav?: string[];
+  primaryCta?: { label: string; action_keys: string[] };
+  sections?: ReturnType<typeof sectionQualityRules>[];
+}): PageContentQualityRules {
+  return {
+    rules_version: CONTENT_RULES_VERSION,
+    primary_navigation_labels: input.nav ?? [],
+    ...(input.primaryCta ? { primary_cta: input.primaryCta } : {}),
+    routes: [
+      routeQualityRules({
+        route_id: "home",
+        path: "/",
+        sections: input.sections ?? [],
+      }),
+    ],
+  };
+}
 
 describe("rendered content rules, judged before the route is accepted", () => {
   it("passes clean copy, the hero heading that is the business name included", () => {
@@ -178,16 +207,93 @@ describe("rendered content rules, judged before the route is accepted", () => {
     expect(findings[0]).toContain("made of 2 of the page's link and button labels");
   });
 
-  it("matches navigation labels too when the caller supplies them", () => {
+  it("feeds the contract's resolved navigation labels into production findings", () => {
     const withNav = route();
     withNav.sections[1]?.blocks.push({
       kind: "paragraph",
       text: "Revenue Systems Pricing Contact",
     });
-    const report = renderedContentReport(withNav, contractRoute(), {
-      navLabels: ["Revenue Systems", "Pricing", "Contact"],
-    });
-    expect(codes(report.findings)).toEqual(["CONTROLS_AS_COPY"]);
+    const report = renderedContentReport(
+      withNav,
+      contractRoute(),
+      renderedRuleInputsFor(
+        contract(qualityRules({ nav: ["Revenue Systems", "Pricing", "Contact"] })).payload,
+        "home",
+      ),
+    );
+    expect(nonFloorCodes(report.findings)).toEqual(["CONTROLS_AS_COPY"]);
+  });
+
+  it("does not judge an eyebrow as paragraph prose when its renderer presents it as a label", () => {
+    const withEyebrow = route();
+    withEyebrow.sections[0]!.eyebrow = "Audit Map Enrich Prioritize Act Measure";
+    const report = renderedContentReport(
+      withEyebrow,
+      contractRoute(),
+      renderedRuleInputsFor(
+        contract(
+          qualityRules({
+            sections: [
+              sectionQualityRules({
+                section_id: "hero",
+                renderer: "hero",
+                eyebrow_presentation: { with_heading: "label", without_heading: "hidden" },
+              }),
+            ],
+          }),
+        ).payload,
+        "home",
+      ),
+    );
+    expect(nonFloorCodes(report.findings)).toEqual([]);
+  });
+
+  it("judges an eyebrow used as the heading fallback as a heading, not a paragraph", () => {
+    const withEyebrowHeading = route();
+    withEyebrowHeading.sections[1]!.heading = undefined;
+    withEyebrowHeading.sections[1]!.eyebrow = NAME;
+    const report = renderedContentReport(
+      withEyebrowHeading,
+      contractRoute(),
+      renderedRuleInputsFor(
+        contract(
+          qualityRules({
+            sections: [
+              sectionQualityRules({
+                section_id: "process",
+                renderer: "prose",
+                eyebrow_presentation: {
+                  with_heading: "label",
+                  without_heading: "heading",
+                },
+              }),
+            ],
+          }),
+        ).payload,
+        "home",
+      ),
+    );
+    expect(nonFloorCodes(report.findings)).toEqual(["BUSINESS_NAME_HEADING"]);
+    expect(report.findings[0]).toContain("sections.process.heading");
+  });
+
+  it("does not judge a generated CTA label the assembler replaces with the operator's primary CTA", () => {
+    const report = renderedContentReport(
+      route(["run-on-cta"]),
+      contractRoute(),
+      renderedRuleInputsFor(
+        contract(
+          qualityRules({
+            primaryCta: {
+              label: "Get AI Here",
+              action_keys: ["contact"],
+            },
+          }),
+        ).payload,
+        "home",
+      ),
+    );
+    expect(nonFloorCodes(report.findings)).toEqual([]);
   });
 
   it("flags a non-hero section heading that is only the business name (D1)", () => {

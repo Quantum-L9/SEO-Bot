@@ -1,0 +1,772 @@
+{
+  "source": "Website-Bot real compilePageContentContract + Astro build + Chromium extractSite",
+  "contract": {
+    "schema": "l9://website-intelligence/page-content-contract/v1",
+    "compiler": {
+      "name": "website-content-contract-compiler",
+      "version": "fixture-parity",
+      "warnings": []
+    },
+    "inputs": {
+      "website_build_blueprint": {
+        "artifact_type": "website_build_blueprint",
+        "artifact_id": "website_build_blueprint:69f68c3126314dd5b06d1a98c5762ad2bedaaffbed66df8c8caf4b460866b986",
+        "payload_digest": "69f68c3126314dd5b06d1a98c5762ad2bedaaffbed66df8c8caf4b460866b986"
+      },
+      "seo_content_blueprint": {
+        "artifact_type": "seo_content_blueprint",
+        "artifact_id": "seo_content_blueprint:e970d68f0d6ce9ec7322cad12bf67158e8d626c0653c3c2d009b0edf5c97862a",
+        "payload_digest": "e970d68f0d6ce9ec7322cad12bf67158e8d626c0653c3c2d009b0edf5c97862a"
+      },
+      "business_facts_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "routes": [
+      {
+        "route_id": "/",
+        "path": "/",
+        "purpose": "fixture /",
+        "search_context": {
+          "primary_intent": "fixture /",
+          "secondary_intents": [],
+          "primary_query": "fixture /",
+          "supporting_queries": [],
+          "topics": [],
+          "entities": []
+        },
+        "metadata_requirements": {
+          "title": [],
+          "description": []
+        },
+        "business_facts": [],
+        "sections": [
+          {
+            "section_id": "hero",
+            "component_class": "hero",
+            "objective": "fixture hero",
+            "slots": ["primary_offer"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "how",
+            "component_class": "process-steps",
+            "objective": "fixture process-steps",
+            "slots": ["process"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "repairs",
+            "component_class": "services-overview",
+            "objective": "fixture services-overview",
+            "slots": ["service_overview"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "installs",
+            "component_class": "services-overview",
+            "objective": "fixture services-overview",
+            "slots": ["service_overview"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "story",
+            "component_class": "about-story",
+            "objective": "fixture about-story",
+            "slots": ["differentiation"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "proof",
+            "component_class": "trust-signals",
+            "objective": "fixture trust-signals",
+            "slots": ["trust"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "questions",
+            "component_class": "faq-accordion",
+            "objective": "fixture faq-accordion",
+            "slots": ["faq"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          },
+          {
+            "section_id": "closing",
+            "component_class": "cta-banner",
+            "objective": "fixture cta-banner",
+            "slots": ["conversion"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          }
+        ],
+        "internal_link_requirements": [],
+        "forbidden_claims": [],
+        "acceptance_tests": []
+      },
+      {
+        "route_id": "/contact",
+        "path": "/contact",
+        "purpose": "fixture /contact",
+        "search_context": {
+          "primary_intent": "fixture /contact",
+          "secondary_intents": [],
+          "primary_query": "fixture /contact",
+          "supporting_queries": [],
+          "topics": [],
+          "entities": []
+        },
+        "metadata_requirements": {
+          "title": [],
+          "description": []
+        },
+        "business_facts": [],
+        "sections": [
+          {
+            "section_id": "form",
+            "component_class": "contact-form",
+            "objective": "fixture contact-form",
+            "slots": ["conversion"],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          }
+        ],
+        "internal_link_requirements": [],
+        "forbidden_claims": [],
+        "acceptance_tests": []
+      },
+      {
+        "route_id": "/services/drains",
+        "path": "/services/drains",
+        "purpose": "fixture /services/drains",
+        "search_context": {
+          "primary_intent": "fixture /services/drains",
+          "secondary_intents": [],
+          "primary_query": "fixture /services/drains",
+          "supporting_queries": [],
+          "topics": [],
+          "entities": []
+        },
+        "metadata_requirements": {
+          "title": [],
+          "description": []
+        },
+        "business_facts": [],
+        "sections": [
+          {
+            "section_id": "drains",
+            "component_class": "prose",
+            "objective": "fixture prose",
+            "slots": [],
+            "content_requirements": {
+              "requirement_ids": [],
+              "topics": [],
+              "entities": [],
+              "questions": []
+            },
+            "allowed_fact_ids": [],
+            "proof_requirements": [],
+            "acceptance_tests": []
+          }
+        ],
+        "internal_link_requirements": [],
+        "forbidden_claims": [],
+        "acceptance_tests": []
+      }
+    ],
+    "quality_rules": {
+      "rules_version": "1.1.0",
+      "primary_navigation_labels": ["Contact"],
+      "primary_cta": {
+        "label": "Request a quote",
+        "action_keys": ["request_a_quote", "request_quote"]
+      },
+      "routes": [
+        {
+          "route_id": "/",
+          "path": "/",
+          "route_class": "home",
+          "main_text_word_floor": 300,
+          "no_repeat": {
+            "min_words": 8,
+            "near_duplicate_similarity": 0.6,
+            "shingle_words": 3,
+            "rendered": {
+              "within_page": "near_duplicate",
+              "across_pages": "exact",
+              "compares": "rendered paragraphs"
+            },
+            "producer": {
+              "within_route": "near_duplicate",
+              "across_routes": "near_duplicate",
+              "compares": "body units against earlier body units and headings"
+            }
+          },
+          "converged_no_repeat": {
+            "exact_across_pages": {
+              "min_words": 8,
+              "severity": "fail"
+            },
+            "near_within_page": {
+              "min_words": 8,
+              "shingle_words": 3,
+              "jaccard_at_least": 0.6,
+              "severity": "fail"
+            },
+            "near_across_pages": {
+              "min_words": 8,
+              "shingle_words": 3,
+              "jaccard_at_least": 0.6,
+              "severity": "warn"
+            },
+            "exempt": ["verified_contact_fact_restatement", "template_owned_static_copy"]
+          },
+          "presentation_limits": {
+            "rendered": {
+              "nav_label_max_words": 5,
+              "button_label_max_words": 8,
+              "prose_run_on_min_words": 6,
+              "control_run_on_min_words": 7,
+              "run_on_capitalized_ratio": 0.85
+            },
+            "producer": {
+              "anchor_text": 5,
+              "eyebrow": 5,
+              "cta_label": 8
+            },
+            "word_count_methods": {
+              "rendered": "normalized_letter_number_tokens",
+              "producer": "whitespace_tokens"
+            }
+          },
+          "internal_labels": [
+            "trust signals",
+            "trust signal",
+            "service detail",
+            "service details section",
+            "services overview",
+            "services grid",
+            "trust bar",
+            "cta banner",
+            "prose section",
+            "service area",
+            "audience paths",
+            "compliance note",
+            "editorial section",
+            "diagram section",
+            "structured blocks",
+            "section registry",
+            "lead form",
+            "contact form",
+            "hero section",
+            "faq section",
+            "proof points",
+            "social proof",
+            "value proposition",
+            "primary cta",
+            "secondary cta"
+          ],
+          "sections": [
+            {
+              "section_id": "hero",
+              "renderer": "hero",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "label",
+                "without_heading": "hidden"
+              }
+            },
+            {
+              "section_id": "how",
+              "renderer": "process",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            },
+            {
+              "section_id": "repairs",
+              "renderer": "services_overview",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            },
+            {
+              "section_id": "installs",
+              "renderer": "services_overview",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            },
+            {
+              "section_id": "story",
+              "renderer": "prose",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "label",
+                "without_heading": "heading"
+              }
+            },
+            {
+              "section_id": "proof",
+              "renderer": "trust_bar",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            },
+            {
+              "section_id": "questions",
+              "renderer": "faq",
+              "functional": false,
+              "faq": true,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            },
+            {
+              "section_id": "closing",
+              "renderer": "cta",
+              "functional": true,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            }
+          ]
+        },
+        {
+          "route_id": "/contact",
+          "path": "/contact",
+          "route_class": "utility",
+          "main_text_word_floor": 60,
+          "no_repeat": {
+            "min_words": 8,
+            "near_duplicate_similarity": 0.6,
+            "shingle_words": 3,
+            "rendered": {
+              "within_page": "near_duplicate",
+              "across_pages": "exact",
+              "compares": "rendered paragraphs"
+            },
+            "producer": {
+              "within_route": "near_duplicate",
+              "across_routes": "near_duplicate",
+              "compares": "body units against earlier body units and headings"
+            }
+          },
+          "converged_no_repeat": {
+            "exact_across_pages": {
+              "min_words": 8,
+              "severity": "fail"
+            },
+            "near_within_page": {
+              "min_words": 8,
+              "shingle_words": 3,
+              "jaccard_at_least": 0.6,
+              "severity": "fail"
+            },
+            "near_across_pages": {
+              "min_words": 8,
+              "shingle_words": 3,
+              "jaccard_at_least": 0.6,
+              "severity": "warn"
+            },
+            "exempt": ["verified_contact_fact_restatement", "template_owned_static_copy"]
+          },
+          "presentation_limits": {
+            "rendered": {
+              "nav_label_max_words": 5,
+              "button_label_max_words": 8,
+              "prose_run_on_min_words": 6,
+              "control_run_on_min_words": 7,
+              "run_on_capitalized_ratio": 0.85
+            },
+            "producer": {
+              "anchor_text": 5,
+              "eyebrow": 5,
+              "cta_label": 8
+            },
+            "word_count_methods": {
+              "rendered": "normalized_letter_number_tokens",
+              "producer": "whitespace_tokens"
+            }
+          },
+          "internal_labels": [
+            "trust signals",
+            "trust signal",
+            "service detail",
+            "service details section",
+            "services overview",
+            "services grid",
+            "trust bar",
+            "cta banner",
+            "prose section",
+            "service area",
+            "audience paths",
+            "compliance note",
+            "editorial section",
+            "diagram section",
+            "structured blocks",
+            "section registry",
+            "lead form",
+            "contact form",
+            "hero section",
+            "faq section",
+            "proof points",
+            "social proof",
+            "value proposition",
+            "primary cta",
+            "secondary cta"
+          ],
+          "sections": [
+            {
+              "section_id": "form",
+              "renderer": "contact_form",
+              "functional": true,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "hidden",
+                "without_heading": "heading"
+              }
+            }
+          ]
+        },
+        {
+          "route_id": "/services/drains",
+          "path": "/services/drains",
+          "route_class": "content",
+          "main_text_word_floor": 200,
+          "no_repeat": {
+            "min_words": 8,
+            "near_duplicate_similarity": 0.6,
+            "shingle_words": 3,
+            "rendered": {
+              "within_page": "near_duplicate",
+              "across_pages": "exact",
+              "compares": "rendered paragraphs"
+            },
+            "producer": {
+              "within_route": "near_duplicate",
+              "across_routes": "near_duplicate",
+              "compares": "body units against earlier body units and headings"
+            }
+          },
+          "converged_no_repeat": {
+            "exact_across_pages": {
+              "min_words": 8,
+              "severity": "fail"
+            },
+            "near_within_page": {
+              "min_words": 8,
+              "shingle_words": 3,
+              "jaccard_at_least": 0.6,
+              "severity": "fail"
+            },
+            "near_across_pages": {
+              "min_words": 8,
+              "shingle_words": 3,
+              "jaccard_at_least": 0.6,
+              "severity": "warn"
+            },
+            "exempt": ["verified_contact_fact_restatement", "template_owned_static_copy"]
+          },
+          "presentation_limits": {
+            "rendered": {
+              "nav_label_max_words": 5,
+              "button_label_max_words": 8,
+              "prose_run_on_min_words": 6,
+              "control_run_on_min_words": 7,
+              "run_on_capitalized_ratio": 0.85
+            },
+            "producer": {
+              "anchor_text": 5,
+              "eyebrow": 5,
+              "cta_label": 8
+            },
+            "word_count_methods": {
+              "rendered": "normalized_letter_number_tokens",
+              "producer": "whitespace_tokens"
+            }
+          },
+          "internal_labels": [
+            "trust signals",
+            "trust signal",
+            "service detail",
+            "service details section",
+            "services overview",
+            "services grid",
+            "trust bar",
+            "cta banner",
+            "prose section",
+            "service area",
+            "audience paths",
+            "compliance note",
+            "editorial section",
+            "diagram section",
+            "structured blocks",
+            "section registry",
+            "lead form",
+            "contact form",
+            "hero section",
+            "faq section",
+            "proof points",
+            "social proof",
+            "value proposition",
+            "primary cta",
+            "secondary cta"
+          ],
+          "sections": [
+            {
+              "section_id": "drains",
+              "renderer": "prose",
+              "functional": false,
+              "faq": false,
+              "producer_substance_min_words": 10,
+              "eyebrow_presentation": {
+                "with_heading": "label",
+                "without_heading": "heading"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "home": {
+    "route_id": "/",
+    "path": "/",
+    "metadata": {
+      "title": "Fixture Home",
+      "description": "Synthetic home description."
+    },
+    "sections": [
+      {
+        "section_id": "closing",
+        "heading": "Ready when you are",
+        "blocks": [
+          {
+            "kind": "paragraph",
+            "text": "Closing copy."
+          }
+        ],
+        "cta": {
+          "label": "Request a quote",
+          "action": "request_quote"
+        }
+      },
+      {
+        "section_id": "story",
+        "eyebrow": "Since 2001",
+        "heading": "Our story",
+        "blocks": [
+          {
+            "kind": "paragraph",
+            "text": "We started with one van."
+          },
+          {
+            "kind": "quote",
+            "text": "They fixed it the same day.",
+            "attribution": "A. Customer"
+          }
+        ],
+        "cta": {
+          "label": "Call now",
+          "action": "call_now"
+        }
+      },
+      {
+        "section_id": "hero",
+        "heading": "Fixture Plumbing That Shows Up",
+        "subheading": "Same-week repairs",
+        "blocks": [
+          {
+            "kind": "paragraph",
+            "text": "Licensed crews across the county."
+          }
+        ],
+        "cta": {
+          "label": "See our services",
+          "action": "/contact"
+        }
+      },
+      {
+        "section_id": "proof",
+        "heading": "Why neighbors trust us",
+        "blocks": [
+          {
+            "kind": "bullets",
+            "items": ["Licensed", "Insured"]
+          }
+        ]
+      },
+      {
+        "section_id": "installs",
+        "heading": "Installations",
+        "blocks": [
+          {
+            "kind": "bullets",
+            "items": ["Water heaters", "Fixtures"]
+          }
+        ]
+      },
+      {
+        "section_id": "how",
+        "heading": "How it works",
+        "blocks": [
+          {
+            "kind": "steps",
+            "items": ["Call us", "We inspect", "We fix it"]
+          }
+        ]
+      },
+      {
+        "section_id": "questions",
+        "heading": "Questions",
+        "blocks": [
+          {
+            "kind": "paragraph",
+            "text": "Answers to common questions."
+          }
+        ]
+      },
+      {
+        "section_id": "repairs",
+        "heading": "Repairs",
+        "blocks": [
+          {
+            "kind": "bullets",
+            "items": ["Leaks", "Clogs"]
+          }
+        ],
+        "cta": {
+          "label": "Book a repair",
+          "action": "https://external.example.com/book"
+        }
+      }
+    ],
+    "faqs": [
+      {
+        "question": "Do you work weekends?",
+        "answer": "Yes, by appointment."
+      }
+    ],
+    "internal_links": [
+      {
+        "target_route_id": "/contact",
+        "anchor_text": "Contact our team"
+      },
+      {
+        "target_route_id": "/nowhere",
+        "anchor_text": "Unpublished page"
+      }
+    ],
+    "schema_content_inputs": {}
+  },
+  "websiteFindings": [
+    {
+      "check": "word-count-floor",
+      "severity": "fail",
+      "page": "/",
+      "detail": "main content has 86 words; floor is 300",
+      "rule": "word-count-floor",
+      "location": {
+        "route": "/",
+        "selector": "main"
+      },
+      "observed": "main content has 86 words; floor is 300",
+      "reason": "the page has less content than its route kind requires",
+      "direction": "content"
+    }
+  ]
+}

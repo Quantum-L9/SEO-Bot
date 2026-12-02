@@ -29,8 +29,10 @@ import {
   type ContentBlock,
   controlLabelsForMatching,
   controlsAsBodyCopyMatches,
+  conversionActionKey,
   countRenderedWords,
   crossClientLiteralsIn,
+  type EyebrowPresentation,
   isBusinessNameHeading,
   isTitleCaseRunOn,
   type PageContentContractRoute,
@@ -38,6 +40,7 @@ import {
   RENDERED_CONTROL_LIMITS,
   RENDERED_CROSS_CLIENT_LITERALS,
   type StructuredContentRoute,
+  UNKNOWN_EYEBROW_PRESENTATION,
   wordFloorVerdict,
 } from "@quantum-l9/bot-interop";
 
@@ -49,6 +52,13 @@ export interface RenderedContentRuleInputs {
   routeClass?: string;
   /** The site's primary navigation labels, when the contract carries them. */
   navLabels?: readonly string[];
+  /** How each contract section renders its authored eyebrow. */
+  sections?: Readonly<Record<string, EyebrowPresentation>>;
+  /** The operator-approved primary CTA the assembler substitutes. */
+  primaryCta?: {
+    label: string;
+    action_keys: readonly string[];
+  };
 }
 
 /**
@@ -60,9 +70,24 @@ export function renderedRuleInputsFor(
   contract: Pick<PageContentContractV1, "quality_rules">,
   routeId: string,
 ): RenderedContentRuleInputs {
-  const rules = contract.quality_rules?.routes.find((route) => route.route_id === routeId);
-  if (!rules) return {};
-  return { mainTextWordFloor: rules.main_text_word_floor, routeClass: rules.route_class };
+  const quality = contract.quality_rules;
+  const rules = quality?.routes.find((route) => route.route_id === routeId);
+  const common: RenderedContentRuleInputs = {
+    navLabels: quality?.primary_navigation_labels ?? [],
+    ...(quality?.primary_cta ? { primaryCta: quality.primary_cta } : {}),
+  };
+  if (!rules) return common;
+  return {
+    ...common,
+    mainTextWordFloor: rules.main_text_word_floor,
+    routeClass: rules.route_class,
+    sections: Object.fromEntries(
+      rules.sections.map((section) => [
+        section.section_id,
+        section.eyebrow_presentation ?? UNKNOWN_EYEBROW_PRESENTATION,
+      ]),
+    ),
+  };
 }
 
 /** Findings fail the route; warnings are reported and fail nothing. */
@@ -93,20 +118,43 @@ function blockTexts(location: string, block: ContentBlock): CopyUnit[] {
   }));
 }
 
+function eyebrowPresentation(
+  sectionId: string,
+  inputs: RenderedContentRuleInputs,
+): EyebrowPresentation {
+  return inputs.sections?.[sectionId] ?? UNKNOWN_EYEBROW_PRESENTATION;
+}
+
+/**
+ * The heading the rendered page shows for a section: its authored heading, or
+ * the eyebrow when the section renderer falls back to it because no heading
+ * was authored. An eyebrow the renderer shows as a label is never a heading.
+ */
+function renderedHeading(
+  section: StructuredContentRoute["sections"][number],
+  inputs: RenderedContentRuleInputs,
+): string | undefined {
+  if (typeof section.heading === "string" && section.heading.trim()) return section.heading;
+  const eyebrow = section.eyebrow;
+  if (typeof eyebrow !== "string" || !eyebrow.trim()) return undefined;
+  return eyebrowPresentation(section.section_id, inputs).without_heading === "heading"
+    ? eyebrow
+    : undefined;
+}
+
 /**
  * Units the rendered page shows as body copy: every block, list item and FAQ
- * answer, and each section's subheading and eyebrow (both render as a `<p>`
- * the checker reads with the paragraphs).
+ * answer, and each section's subheading. An eyebrow is a label or a heading
+ * fallback, never paragraph prose; the contract records which from the
+ * renderer that will present it.
  */
 function paragraphUnits(route: StructuredContentRoute): CopyUnit[] {
   const units: CopyUnit[] = [];
   for (const section of route.sections) {
     const at = `sections.${section.section_id}`;
-    for (const kind of ["eyebrow", "subheading"] as const) {
-      const text = section[kind];
-      if (typeof text === "string" && text.trim())
-        units.push({ location: `${at}.${kind}`, kind, text });
-    }
+    const subheading = section.subheading;
+    if (typeof subheading === "string" && subheading.trim())
+      units.push({ location: `${at}.subheading`, kind: "subheading", text: subheading });
     section.blocks.forEach((block, index) => {
       units.push(...blockTexts(`${at}.blocks[${index}]`, block));
     });
@@ -117,11 +165,24 @@ function paragraphUnits(route: StructuredContentRoute): CopyUnit[] {
   return units;
 }
 
-/** Units the rendered page shows as links or buttons outside the navigation. */
-function controlUnits(route: StructuredContentRoute): CopyUnit[] {
+/**
+ * Authored control labels outside the navigation. A producer CTA whose action
+ * resolves to the operator's primary CTA is omitted: its label is replaced at
+ * assembly, so it is not copy the rendered page will show.
+ */
+function authoredControlUnits(
+  route: StructuredContentRoute,
+  inputs: RenderedContentRuleInputs,
+): CopyUnit[] {
   const units: CopyUnit[] = [];
   for (const section of route.sections) {
-    if (section.cta?.label.trim())
+    if (
+      section.cta?.label.trim() &&
+      !(
+        inputs.primaryCta &&
+        inputs.primaryCta.action_keys.includes(conversionActionKey(section.cta.action))
+      )
+    )
       units.push({
         location: `sections.${section.section_id}.cta.label`,
         kind: "cta_label",
@@ -139,16 +200,61 @@ function controlUnits(route: StructuredContentRoute): CopyUnit[] {
   return units;
 }
 
+/**
+ * Every control label the assembled page will actually show. A producer CTA
+ * whose action resolves to the operator's primary CTA is replaced at assembly;
+ * the final label is the operator's, so it is not judged as authored copy.
+ */
+function finalControlUnits(
+  route: StructuredContentRoute,
+  inputs: RenderedContentRuleInputs,
+): CopyUnit[] {
+  const units: CopyUnit[] = [];
+  for (const section of route.sections) {
+    if (!section.cta?.label.trim()) continue;
+    if (
+      inputs.primaryCta &&
+      inputs.primaryCta.action_keys.includes(conversionActionKey(section.cta.action))
+    ) {
+      units.push({
+        location: `sections.${section.section_id}.cta.label`,
+        kind: "primary_cta_label",
+        text: inputs.primaryCta.label,
+      });
+      continue;
+    }
+    units.push({
+      location: `sections.${section.section_id}.cta.label`,
+      kind: "cta_label",
+      text: section.cta.label,
+    });
+  }
+  for (const [index, link] of route.internal_links.entries()) {
+    if (link.anchor_text.trim())
+      units.push({
+        location: `internal_links[${index}].anchor_text`,
+        kind: "anchor_text",
+        text: link.anchor_text,
+      });
+  }
+  return units;
+}
+
 /** Every piece of copy the route renders, the title included. */
-function allUnits(route: StructuredContentRoute): CopyUnit[] {
+function allUnits(route: StructuredContentRoute, inputs: RenderedContentRuleInputs): CopyUnit[] {
   const headings: CopyUnit[] = [];
-  for (const section of route.sections)
-    if (typeof section.heading === "string" && section.heading.trim())
+  for (const section of route.sections) {
+    const heading = renderedHeading(section, inputs);
+    if (heading)
       headings.push({
         location: `sections.${section.section_id}.heading`,
-        kind: "heading",
-        text: section.heading,
+        kind:
+          typeof section.heading === "string" && section.heading.trim()
+            ? "heading"
+            : "eyebrow_heading",
+        text: heading,
       });
+  }
   const questions = route.faqs.map((faq, index) => ({
     location: `faqs[${index}].question`,
     kind: "faq_question",
@@ -159,7 +265,7 @@ function allUnits(route: StructuredContentRoute): CopyUnit[] {
     ...headings,
     ...paragraphUnits(route),
     ...questions,
-    ...controlUnits(route),
+    ...finalControlUnits(route, inputs),
   ];
 }
 
@@ -169,14 +275,14 @@ export function businessNameFact(contractRoute: PageContentContractRoute): strin
   return typeof fact?.value === "string" && fact.value.trim() ? fact.value : undefined;
 }
 
-function runOnFindings(route: StructuredContentRoute): string[] {
+function runOnFindings(route: StructuredContentRoute, inputs: RenderedContentRuleInputs): string[] {
   const findings: string[] = [];
   for (const unit of paragraphUnits(route))
     if (isTitleCaseRunOn(unit.text))
       findings.push(
         `RUN_ON_TEXT: ${unit.location} (${unit.kind}) is a run of title-case labels with no sentence punctuation: "${snippet(unit.text)}". Write it as a sentence in sentence case.`,
       );
-  for (const unit of controlUnits(route))
+  for (const unit of authoredControlUnits(route, inputs))
     if (isTitleCaseRunOn(unit.text, RENDERED_CONTROL_LIMITS.control_run_on_min_words))
       findings.push(
         `RUN_ON_TEXT: ${unit.location} (${unit.kind}) is a run of title-case words: "${snippet(unit.text)}". Write a shorter label in sentence case.`,
@@ -187,10 +293,11 @@ function runOnFindings(route: StructuredContentRoute): string[] {
 function controlsAsCopyFindings(
   route: StructuredContentRoute,
   navLabels: readonly string[],
+  inputs: RenderedContentRuleInputs,
 ): string[] {
   const labels = controlLabelsForMatching([
     ...navLabels,
-    ...controlUnits(route).map((unit) => unit.text),
+    ...finalControlUnits(route, inputs).map((unit) => unit.text),
   ]);
   const findings: string[] = [];
   for (const unit of paragraphUnits(route)) {
@@ -206,6 +313,7 @@ function controlsAsCopyFindings(
 function businessNameFindings(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
+  inputs: RenderedContentRuleInputs,
 ): string[] {
   const name = businessNameFact(contractRoute);
   if (!name) return [];
@@ -214,14 +322,15 @@ function businessNameFindings(
   );
   const findings: string[] = [];
   for (const section of route.sections) {
-    if (typeof section.heading !== "string") continue;
+    const headingText = renderedHeading(section, inputs);
+    if (!headingText) continue;
     // The hero's heading renders as the page's H1 inside the hero; every other
     // section heading renders as an H2 outside it.
     const inHero = components.get(section.section_id) === "hero";
-    const heading = { level: inHero ? 1 : 2, text: section.heading, inHero };
+    const heading = { level: inHero ? 1 : 2, text: headingText, inHero };
     if (isBusinessNameHeading(heading, name))
       findings.push(
-        `BUSINESS_NAME_HEADING: sections.${section.section_id}.heading is only the business name "${snippet(section.heading)}". Write a heading that says what this section is about.`,
+        `BUSINESS_NAME_HEADING: sections.${section.section_id}.heading is only the business name "${snippet(headingText)}". Write a heading that says what this section is about.`,
       );
   }
   return findings;
@@ -233,7 +342,7 @@ function wordFloorReport(
 ): RenderedContentReport {
   const floor = inputs.mainTextWordFloor;
   if (floor === undefined || floor <= 0) return { findings: [], warnings: [] };
-  const count = allUnits(route)
+  const count = allUnits(route, inputs)
     .filter((unit) => unit.kind !== "title")
     .reduce((total, unit) => total + countRenderedWords(unit.text), 0);
   const verdict = wordFloorVerdict(count, floor);
@@ -247,10 +356,11 @@ function wordFloorReport(
 function crossClientFindings(
   route: StructuredContentRoute,
   contractRoute: PageContentContractRoute,
+  inputs: RenderedContentRuleInputs,
 ): string[] {
   const name = businessNameFact(contractRoute) ?? "";
   const findings: string[] = [];
-  for (const unit of allUnits(route))
+  for (const unit of allUnits(route, inputs))
     for (const literal of crossClientLiteralsIn(unit.text, RENDERED_CROSS_CLIENT_LITERALS, name))
       findings.push(
         `CROSS_CLIENT_LITERAL: ${unit.location} contains "${literal}", which belongs to another client's site. Remove it.`,
@@ -277,11 +387,11 @@ export function renderedContentReport(
   const floor = wordFloorReport(route, inputs);
   return {
     findings: [
-      ...runOnFindings(route),
-      ...controlsAsCopyFindings(route, inputs.navLabels ?? []),
-      ...businessNameFindings(route, contractRoute),
+      ...runOnFindings(route, inputs),
+      ...controlsAsCopyFindings(route, inputs.navLabels ?? [], inputs),
+      ...businessNameFindings(route, contractRoute, inputs),
       ...floor.findings,
-      ...crossClientFindings(route, contractRoute),
+      ...crossClientFindings(route, contractRoute, inputs),
       ...emptyFaqFindings(route),
     ],
     warnings: floor.warnings,

@@ -28,7 +28,7 @@ import type { ContentSlot } from "./website-intelligence.js";
  */
 
 /** Version of this rule set. Bump on any change to a value or vocabulary below. */
-export const CONTENT_RULES_VERSION = "1.0.0" as const;
+export const CONTENT_RULES_VERSION = "1.1.0" as const;
 
 /* ------------------------------------------------------------------ */
 /* Content slots                                                      */
@@ -501,11 +501,42 @@ export function isFunctionalSectionRenderer(renderer: string | null): boolean {
     renderer !== null && (FUNCTIONAL_SECTION_RENDERERS as readonly string[]).includes(renderer)
   );
 }
-
+/**
+ * Where a section's authored eyebrow is presented by the section renderer.
+ * A heading is an H2/H1 the checker judges as structure; a label is a
+ * non-heading element (the checker's eyebrow/label rule); hidden means the
+ * renderer does not print the authored field at all.
+ */
+export type EyebrowFieldPresentation = "label" | "heading" | "hidden";
+/**
+ * How one section renderer presents `eyebrow` with and without an authored
+ * heading. The two cases differ because several components use the eyebrow as
+ * the heading fallback only when no heading was authored.
+ */
+export interface EyebrowPresentation {
+  with_heading: EyebrowFieldPresentation;
+  without_heading: EyebrowFieldPresentation;
+}
+/**
+ * A contract compiled before eyebrow presentation was recorded: nothing is
+ * known, so the producer does not treat the eyebrow as body prose. The
+ * rendered checker still judges whatever the template actually prints.
+ */
+export const UNKNOWN_EYEBROW_PRESENTATION: EyebrowPresentation = {
+  with_heading: "hidden",
+  without_heading: "hidden",
+};
+/** Comparable form of a conversion action name ("Request a Quote" ≡ "request_quote"). */
+export function conversionActionKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
+}
 /* ------------------------------------------------------------------ */
 /* Page-content-contract rule fields                                  */
 /* ------------------------------------------------------------------ */
-
 /** Rules that apply to one contract section. */
 export interface PageContentSectionQualityRules {
   section_id: string;
@@ -524,6 +555,12 @@ export interface PageContentSectionQualityRules {
   faq: boolean;
   /** SEO-Bot's per-section substance floor, in producer words. */
   producer_substance_min_words: number;
+  /**
+   * How this renderer presents the section's authored eyebrow. Optional so a
+   * contract compiled before this field existed still parses; consumers treat
+   * an absent value as `UNKNOWN_EYEBROW_PRESENTATION`.
+   */
+  eyebrow_presentation?: EyebrowPresentation;
 }
 
 /** Rules that apply to one contract route and its sections. */
@@ -554,6 +591,21 @@ export interface PageContentRouteQualityRules {
  */
 export interface PageContentQualityRules {
   rules_version: typeof CONTENT_RULES_VERSION;
+  /**
+   * The labels the assembled site's primary navigation will render, in order.
+   * Compiled from the same resolver SiteAssemblerStage uses; empty when the
+   * build has no primary navigation. Optional for older contracts.
+   */
+  primary_navigation_labels?: string[];
+  /**
+   * The operator-approved primary CTA label and the normalized action keys
+   * that resolve to it. A producer CTA whose action matches one of these keys
+   * is replaced at assembly and must not be judged as final presentation.
+   */
+  primary_cta?: {
+    label: string;
+    action_keys: string[];
+  };
   routes: PageContentRouteQualityRules[];
 }
 
@@ -585,6 +637,7 @@ export function routeQualityRules(input: {
 export function sectionQualityRules(input: {
   section_id: string;
   renderer: string | null;
+  eyebrow_presentation?: EyebrowPresentation;
 }): PageContentSectionQualityRules {
   return {
     section_id: input.section_id,
@@ -592,5 +645,6 @@ export function sectionQualityRules(input: {
     functional: isFunctionalSectionRenderer(input.renderer),
     faq: isFaqRenderer(input.renderer),
     producer_substance_min_words: PRODUCER_SECTION_SUBSTANCE_MIN_WORDS,
+    eyebrow_presentation: input.eyebrow_presentation ?? UNKNOWN_EYEBROW_PRESENTATION,
   };
 }
