@@ -534,6 +534,22 @@ export function conversionActionKey(value: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_|_$/g, "");
 }
+
+/**
+ * The route a CTA action points at, without a fragment or trailing slash.
+ * A route-form action ("/contact#quote") resolves against the same route as
+ * "/contact"; a named action, tel: or https: URL has no route and returns
+ * undefined. Producer and renderer resolve route-form CTAs with this one
+ * function.
+ */
+export function routeActionPath(action: string): string | undefined {
+  const trimmed = action.trim();
+  if (!trimmed.startsWith("/")) return undefined;
+  const path = trimmed.split("#", 1)[0]?.split("?", 1)[0] ?? "";
+  if (!path || path.includes("\\") || path.includes("\0")) return undefined;
+  if (path.length > 1 && path.endsWith("/")) return path.replace(/\/+$/, "") || "/";
+  return path;
+}
 /* ------------------------------------------------------------------ */
 /* Page-content-contract rule fields                                  */
 /* ------------------------------------------------------------------ */
@@ -605,6 +621,14 @@ export interface PageContentQualityRules {
   primary_cta?: {
     label: string;
     action_keys: string[];
+    /**
+     * The normalized route the operator's primary action resolves to
+     * ("/contact"), when the site has one. A route-form producer CTA whose
+     * path is this route is replaced at assembly even when its action carries
+     * a fragment ("/contact#quote"); the producer projection omits that
+     * authored label under the same rule.
+     */
+    destination_route?: string;
   };
   routes: PageContentRouteQualityRules[];
 }

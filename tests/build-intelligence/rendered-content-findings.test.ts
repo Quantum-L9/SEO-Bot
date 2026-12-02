@@ -167,7 +167,7 @@ const nonFloorCodes = (findings: readonly string[]) =>
 
 function qualityRules(input: {
   nav?: string[];
-  primaryCta?: { label: string; action_keys: string[] };
+  primaryCta?: { label: string; action_keys: string[]; destination_route?: string };
   sections?: ReturnType<typeof sectionQualityRules>[];
 }): PageContentQualityRules {
   return {
@@ -287,6 +287,33 @@ describe("rendered content rules, judged before the route is accepted", () => {
             primaryCta: {
               label: "Get AI Here",
               action_keys: ["contact"],
+            },
+          }),
+        ).payload,
+        "home",
+      ),
+    );
+    expect(nonFloorCodes(report.findings)).toEqual([]);
+  });
+
+  it("does not judge a route-form CTA the assembler resolves to the primary destination", () => {
+    const withFragment = route(["run-on-cta"]);
+    const hero = withFragment.sections[0];
+    if (!hero) throw new Error("fixture hero section missing");
+    hero.cta = {
+      label: "Book Your Free CRM Revenue Strategy Call",
+      action: "/contact#quote",
+    };
+    const report = renderedContentReport(
+      withFragment,
+      contractRoute(),
+      renderedRuleInputsFor(
+        contract(
+          qualityRules({
+            primaryCta: {
+              label: "Get AI Here",
+              action_keys: ["get_ai_here"],
+              destination_route: "/contact",
             },
           }),
         ).payload,
