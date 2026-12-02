@@ -5,10 +5,10 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "c091d9f9f01ba01416e5ebc504ab9d757483e49047905652a1d555d373b78555",
+  "set_digest": "203fd657e27c7795efd8561175b9a125d4fabca7d28fa139d794860c25cfd14f",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
-    "content-rules.ts": "3d667d28158613f747f887cc8af59c561fcae27f70e3957ffe05b7dc5e082c8f",
+    "content-rules.ts": "2a6bcee78e720ced0a7a714aec7d7953c1ffcbf56b94519cdd6359a72aebaefd",
     "converged-rules.ts": "5a2efb096ac1a60cda3553b2fe8cac53cf2b335ad1b6d849b5a25ba1ea9cef56",
     "handoff.ts": "cc7bb1986dd7423985a7a3f48c75bb466fee53a341788852d1e8b950e03f309c",
     "index.ts": "4318479ca5b16edbc20f89f71df9458adb95f30deda2a225fb008c56c5216935",

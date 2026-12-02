@@ -39,6 +39,7 @@ import {
   type PageContentContractV1,
   RENDERED_CONTROL_LIMITS,
   RENDERED_CROSS_CLIENT_LITERALS,
+  routeActionPath,
   type StructuredContentRoute,
   UNKNOWN_EYEBROW_PRESENTATION,
   wordFloorVerdict,
@@ -58,6 +59,8 @@ export interface RenderedContentRuleInputs {
   primaryCta?: {
     label: string;
     action_keys: readonly string[];
+    /** The route the primary action resolves to ("/contact"), when known. */
+    destination_route?: string;
   };
 }
 
@@ -88,6 +91,19 @@ export function renderedRuleInputsFor(
       ]),
     ),
   };
+}
+
+/**
+ * True when the assembler replaces this CTA with the operator's primary CTA:
+ * its action is one of the primary action keys, or it is a route-form action
+ * targeting the contract's primary destination ("/contact#quote" -> "/contact").
+ */
+function resolvesToPrimaryCta(action: string, inputs: RenderedContentRuleInputs): boolean {
+  const primary = inputs.primaryCta;
+  if (!primary) return false;
+  if (primary.action_keys.includes(conversionActionKey(action))) return true;
+  const destination = primary.destination_route;
+  return destination !== undefined && routeActionPath(action) === destination;
 }
 
 /** Findings fail the route; warnings are reported and fail nothing. */
@@ -176,13 +192,7 @@ function authoredControlUnits(
 ): CopyUnit[] {
   const units: CopyUnit[] = [];
   for (const section of route.sections) {
-    if (
-      section.cta?.label.trim() &&
-      !(
-        inputs.primaryCta &&
-        inputs.primaryCta.action_keys.includes(conversionActionKey(section.cta.action))
-      )
-    )
+    if (section.cta?.label.trim() && !resolvesToPrimaryCta(section.cta.action, inputs))
       units.push({
         location: `sections.${section.section_id}.cta.label`,
         kind: "cta_label",
@@ -212,14 +222,11 @@ function finalControlUnits(
   const units: CopyUnit[] = [];
   for (const section of route.sections) {
     if (!section.cta?.label.trim()) continue;
-    if (
-      inputs.primaryCta &&
-      inputs.primaryCta.action_keys.includes(conversionActionKey(section.cta.action))
-    ) {
+    if (resolvesToPrimaryCta(section.cta.action, inputs)) {
       units.push({
         location: `sections.${section.section_id}.cta.label`,
         kind: "primary_cta_label",
-        text: inputs.primaryCta.label,
+        text: inputs.primaryCta?.label ?? section.cta.label,
       });
       continue;
     }
