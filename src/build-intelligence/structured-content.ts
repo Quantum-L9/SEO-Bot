@@ -54,11 +54,9 @@ import {
   type RouteRequirementChecklist,
   routeRequirementChecklist,
   SUBSTANCE_MIN_WORDS,
-  unsatisfiedProofRequirements,
   verifiedFactIndexFor,
 } from "./claim-grounding.js";
 import {
-  BUILD_MECHANICS_TERMS,
   type ContentUnit,
   contentUnits,
   contentWords,
@@ -68,6 +66,7 @@ import {
   isSpecFactUnit,
   requestSpecFacts,
   stripInternalLabelEyebrows,
+  ungroundedMechanicsTerms,
 } from "./content-duplication.js";
 import {
   type RouteValidation,
@@ -1504,9 +1503,12 @@ const quoteList = (values: readonly string[]): string =>
  * Build-mechanics vocabulary the copy-hygiene gate (content-duplication.ts)
  * rejects unless a verified fact uses the term — the same filter it applies.
  */
-function mechanicsTermsToAvoid(contractRoute: PageContentContractRoute): string[] {
-  const corpus = buildFactCorpus(contractRoute.business_facts);
-  return BUILD_MECHANICS_TERMS.filter((term) => !corpus.includes(term));
+export function mechanicsTermsToAvoid(contractRoute: PageContentContractRoute): string[] {
+  // The gate's own list (AUD2-S7b): a term is grounded only when a fact uses
+  // it as a word outside a URL. A substring test over the corpus dropped
+  // "https" because the site URL contains it, so the writer was never told
+  // the word the gate rejects.
+  return ungroundedMechanicsTerms(contractRoute);
 }
 
 /** Plain-language instructions for one section, rendered from the checklist. */
@@ -1529,11 +1531,11 @@ function sectionInstructions(section: RouteRequirementChecklist["sections"][numb
   for (const question of section.questions) {
     lines.push(`Answer this question in this section: ${JSON.stringify(question)}.`);
   }
-  for (const { proof, tokens } of section.proofs) {
+  for (const proof of section.proofs) {
     lines.push(
-      tokens.length > 0
-        ? `Address proof requirement ${JSON.stringify(proof)} in this section's prose, using these exact words: ${quoteList(tokens)}.`
-        : `Address proof requirement ${JSON.stringify(proof)} in this section's prose, using that exact phrase.`,
+      `Proof guidance for this section: ${JSON.stringify(proof)}. ` +
+        "Address it with supporting evidence or honest methodology the verified facts allow; " +
+        "never invent evidence, and never treat the instruction itself as required copy.",
     );
   }
   return lines;
@@ -2640,24 +2642,11 @@ function groundedVerdict(
   ]
     .map((proof) => proof.trim().toLowerCase())
     .filter(Boolean);
-  const isProofEcho = (failure: string): boolean => {
+  const isBareProofRequirement = (failure: string): boolean => {
     const lower = failure.trim().toLowerCase();
     if (lower.startsWith("missing proof requirements")) return true;
     return proofPhrases.includes(lower);
   };
-  const proofLabels = (failure: string): string[] => {
-    const lower = failure.trim().toLowerCase();
-    if (lower.startsWith("missing proof requirements")) {
-      const colon = failure.indexOf(":");
-      const list = colon >= 0 ? failure.slice(colon + 1) : "";
-      return list
-        .split(",")
-        .map((item) => item.trim().toLowerCase())
-        .filter(Boolean);
-    }
-    return [lower];
-  };
-  const unsatisfiedProofs = unsatisfiedProofRequirements(route, contractRoute);
   const requirementIdPhrases = [
     ...(contractRoute.sections ?? []).flatMap(
       (section) => section.content_requirements?.requirement_ids ?? [],
@@ -2672,18 +2661,17 @@ function groundedVerdict(
     failure.trimStart().startsWith("Regarding ") && routeTextLower.includes(failure.toLowerCase());
   // Acceptance tests are repair-only: they are prompt instructions ("mentions
   // warranty"), not customer-facing phrases, so they cannot be token-checked
-  // against prose. Proof echoes intersect a deterministic checker. Requirement
-  // ids are not assertable against prose and still veto — dropping them must
-  // not flip contract_passed via allFailuresFiltered.
+  // against prose. Proof requirements are guidance too: a bare proof phrase is
+  // advisory, while a judge finding with observed evidence still vetoes.
+  // Requirement ids are not assertable against prose and still veto — dropping
+  // them must not flip contract_passed via allFailuresFiltered.
   const failedRequirements = verdict.failed_requirements.filter((failure) => {
     if (isCoverageShaped(failure)) {
       return coverageLabels(failure).some((label) => groundingFailurePhrases.has(label));
     }
     if (isRemediationSentenceQuote(failure)) return false;
     if (opts.enforceAcceptanceTests) return true;
-    if (isProofEcho(failure)) {
-      return proofLabels(failure).some((label) => unsatisfiedProofs.has(label));
-    }
+    if (isBareProofRequirement(failure)) return false;
     if (isAcceptanceTestFailure(failure)) return false;
     return !isRequirementEcho(failure);
   });

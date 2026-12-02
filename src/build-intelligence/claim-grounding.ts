@@ -17,7 +17,8 @@
  *   - Does it repeat a claim the contract explicitly forbids?
  *   - Does it still contain placeholder or empty filler content?
  *   - Are the contract's required topics and entities actually represented?
- *   - Are section proof_requirements token-covered in that section's prose?
+ *   - Are the contract's proof_requirements guidance rather than a demand for
+ *     customer-facing words? (They are; evidence is judged semantically.)
  *
  * The canonical regression this exists to stop: prose claiming "decades of
  * experience" when the verified fact says a different, smaller number of years.
@@ -170,7 +171,19 @@ export function verifiedFactIndexFor(
   facts: readonly VerifiedBusinessFact[],
   claim: string,
 ): SpecFactIndex {
-  const index = specFactIndex(facts.map((fact) => fact.value));
+  const values = facts.flatMap((fact) => (Array.isArray(fact.value) ? fact.value : [fact.value]));
+  // A clause of a fact sentence restated as its own sentence is still the
+  // client's words (AUD2-S7e): "Never guarantee a win." restates the last
+  // clause of the stage-4 fact. Each ";"-separated clause is indexed too.
+  const clauses = values.flatMap((value) =>
+    typeof value === "string" && value.includes(";")
+      ? value
+          .split(";")
+          .map((clause) => clause.trim())
+          .filter(Boolean)
+      : [],
+  );
+  const index = specFactIndex([...values, ...clauses]);
   const claimLength = normalizeRenderedText(claim).length;
   return { texts: new Set([...index.texts].filter((text) => text.length > claimLength)) };
 }
@@ -387,10 +400,17 @@ export function buildFactCorpus(facts: VerifiedBusinessFact[]): string {
   return normalize(parts.join(" | "));
 }
 
-/** Every distinct number appearing anywhere in the verified facts. */
+/**
+ * Every distinct number a verified fact VALUE states. A fact key is an
+ * identifier, not an assertion: "stage_4_close_deals" grounds no "4 clients"
+ * (AUD2-S8), so keys are left out.
+ */
 export function factNumbers(facts: VerifiedBusinessFact[]): Set<string> {
   const numbers = new Set<string>();
-  for (const match of buildFactCorpus(facts).matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
+  const values = facts.flatMap((fact) =>
+    (Array.isArray(fact.value) ? fact.value : [fact.value]).map(String),
+  );
+  for (const match of normalize(values.join(" | ")).matchAll(/\d[\d,]*(?:\.\d+)?/g)) {
     numbers.add(match[0].replaceAll(",", ""));
   }
   return numbers;
@@ -440,8 +460,11 @@ const QUANTIFIED_CLAIM_PATTERNS: ReadonlyArray<{
   {
     category: "response time",
     pattern:
-      // "5 days a week" is opening frequency, not a response time.
-      /\b(\d{1,3})[- ]?(?:minute|hour|day)s?\b(?!\s*(?:a|an|per|each|every)\s+(?:week|month|year)\b)(?=[^.]{0,40}\b(?:response|arrival|callback|call back|on[- ]site|service)\b)/g,
+      // "5 days a week" is opening frequency, not a response time. The
+      // response word must be in the same clause: "a 30-minute call; we send a
+      // written response" states a meeting length, not a response time
+      // (AUD2-S7d), so the lookahead stops at ";" and "," as well as ".".
+      /\b(\d{1,3})[- ]?(?:minute|hour|day)s?\b(?!\s*(?:a|an|per|each|every)\s+(?:week|month|year)\b)(?=[^.;,]{0,40}\b(?:response|arrival|callback|call back|on[- ]site|service)\b)/g,
   },
   { category: "warranty term", pattern: /\b(\d{1,3})[- ]?year\b(?=[^.]{0,30}\bwarrant)/g },
   { category: "price", pattern: /\$\s?(\d[\d,]*(?:\.\d{2})?)/g },
@@ -570,10 +593,91 @@ function stem(token: string): string {
  * reads the same tokens to decide what a requirement can force into copy.
  */
 export function significantTokens(phrase: string): string[] {
+  return significantWords(phrase).map(stem);
+}
+
+/** The significant words of a phrase, unstemmed, in the order significantTokens stems them. */
+function significantWords(phrase: string): string[] {
   return normalize(phrase)
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 3 && !STOPWORDS.has(token))
-    .map(stem);
+    .filter((token) => token.length > 3 && !STOPWORDS.has(token));
+}
+
+const IZE_SUFFIXES = [
+  "izations",
+  "isations",
+  "ization",
+  "isation",
+  "izing",
+  "ising",
+  "ized",
+  "ised",
+  "izes",
+  "ises",
+  "ize",
+  "ise",
+];
+
+/**
+ * The comparison key both sides of a coverage check are reduced to (AUD2-S5):
+ * "activities" and "activity", "prioritization" and "prioritize", "LLMs" and
+ * "LLM" each share one key. A token covers the copy when some copy word has
+ * the same key; substring matching still applies alongside, so this only
+ * accepts inflections the one-sided stem missed.
+ */
+export function coverageKey(word: string): string {
+  const token = word.toLowerCase();
+  // An acronym plural: consonants only, then "s" ("llms", "crms").
+  if (/^[b-df-hj-np-tv-z]{2,5}s$/.test(token)) return token.slice(0, -1);
+  if (token.endsWith("ies") && token.length - 3 >= 3) return `${token.slice(0, -3)}y`;
+  for (const suffix of IZE_SUFFIXES) {
+    if (token.endsWith(suffix) && token.length - suffix.length >= 4) {
+      return token.slice(0, token.length - suffix.length);
+    }
+  }
+  return stem(token);
+}
+
+/** Whether the copy covers the phrase word whose stemmed token is `token`. */
+function covers(
+  haystack: string,
+  copyKeys: ReadonlySet<string>,
+  token: string,
+  word: string,
+): boolean {
+  return haystack.includes(token) || copyKeys.has(coverageKey(word));
+}
+
+/**
+ * A literal entity and the copy compared as the rendered page reads them
+ * (AUD2-S7c): punctuation and case dropped by the shared rendered-text
+ * normalization, and "&" read as "and", so "Enrich and Transform" matches
+ * "Enrich & Transform" and "deal closing" matches "deal-closing". Words, their
+ * order and their spelling still have to match.
+ */
+function entityKey(text: string): string {
+  return ` ${normalizeRenderedText(text.replaceAll("&", " and "))} `.replace(/\s+/g, " ");
+}
+
+/** The coverage keys of every word in the copy. */
+function coverageKeys(haystack: string): Set<string> {
+  return new Set(
+    haystack
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+      .map(coverageKey),
+  );
+}
+
+/** The tokens of a phrase the copy does not cover, by substring or by coverage key. */
+function uncoveredTokens(
+  phrase: string,
+  tokens: readonly string[],
+  haystack: string,
+  copyKeys: ReadonlySet<string>,
+): string[] {
+  const words = significantWords(phrase);
+  return tokens.filter((token, index) => !covers(haystack, copyKeys, token, words[index] ?? token));
 }
 
 /**
@@ -887,15 +991,19 @@ export interface SectionRequirementChecklist {
   topics: Array<{ topic: string; tokens: string[] }>;
   /** Questions the section must answer (judged semantically). */
   questions: string[];
-  /** Every token must appear in THIS section's prose (proof-echo gate). */
-  proofs: Array<{ proof: string; tokens: string[] }>;
+  /**
+   * Proof obligations, as guidance for the writer and the semantic judge. They
+   * are never token-covered: a proof asks for supporting evidence or applicable
+   * proof, not for its own words in customer-facing copy.
+   */
+  proofs: string[];
 }
 
 /**
  * Every deterministic check the validator applies to one route, derived from
- * the contract. `checkRouteGrounding`, `unsatisfiedProofRequirements` and the
- * generation/repair prompts all read THIS object, so the prompt can never ask
- * for less than the validator checks.
+ * the contract. `checkRouteGrounding` and the generation/repair prompts both
+ * read THIS object, so the prompt can never ask for less than the validator
+ * checks. Proof requirements are guidance and are not deterministic checks.
  */
 export interface RouteRequirementChecklist {
   route_id: string;
@@ -1068,9 +1176,7 @@ export function routeRequirementChecklist(
         .map((topic) => ({ topic, tokens: significantTokens(topic) }))
         .filter((entry) => entry.tokens.length > 0),
       questions: [...section.content_requirements.questions],
-      proofs: (section.proof_requirements ?? [])
-        .filter((proof) => normalize(proof))
-        .map((proof) => ({ proof, tokens: significantTokens(proof) })),
+      proofs: (section.proof_requirements ?? []).map((proof) => proof.trim()).filter(Boolean),
     })),
     internal_link_targets: contractRoute.internal_link_requirements.map(
       (link) => link.target_route_id,
@@ -1228,12 +1334,14 @@ function checkRequiredCoverage(
   const failures: string[] = [];
   const reportedTopics = new Set<string>();
   const reportedEntities = new Set<string>();
+  const copyKeys = coverageKeys(haystack);
+  const renderedHaystack = entityKey(haystack);
 
   for (const section of checklist.sections) {
     for (const entity of section.entities) {
       const normalized = normalize(entity);
       if (reportedEntities.has(normalized)) continue;
-      if (!haystack.includes(normalized)) {
+      if (!haystack.includes(normalized) && !renderedHaystack.includes(entityKey(entity))) {
         reportedEntities.add(normalized);
         failures.push(`${routeId}: required entity "${entity}" is not represented`);
       }
@@ -1241,7 +1349,7 @@ function checkRequiredCoverage(
     for (const { topic, tokens } of section.topics) {
       const normalized = normalize(topic);
       if (reportedTopics.has(normalized)) continue;
-      const missing = tokens.filter((token) => !haystack.includes(token));
+      const missing = uncoveredTokens(topic, tokens, haystack, copyKeys);
       if (missing.length > 0) {
         reportedTopics.add(normalized);
         failures.push(
@@ -1251,31 +1359,4 @@ function checkRequiredCoverage(
     }
   }
   return failures;
-}
-
-/**
- * Proof requirements that are not token-covered in the matching generated
- * section. Same token rule as required topics: every significant token of
- * the proof phrase must appear in that section's prose.
- */
-export function unsatisfiedProofRequirements(
-  route: StructuredContentRoute,
-  contractRoute: PageContentContractRoute,
-): Set<string> {
-  const missing = new Set<string>();
-  for (const sectionRules of routeRequirementChecklist(contractRoute).sections) {
-    const generated = route.sections.find(
-      (section) => section.section_id === sectionRules.section_id,
-    );
-    const haystack = normalize(generated ? collectSectionProse(generated) : "");
-    for (const { proof, tokens } of sectionRules.proofs) {
-      const normalized = normalize(proof);
-      const uncovered =
-        tokens.length === 0
-          ? !haystack.includes(normalized)
-          : tokens.some((token) => !haystack.includes(token));
-      if (uncovered) missing.add(normalized);
-    }
-  }
-  return missing;
 }

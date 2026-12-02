@@ -39,7 +39,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   checkRouteGrounding,
   significantTokens,
-  unsatisfiedProofRequirements,
 } from "../../src/build-intelligence/claim-grounding.js";
 import {
   BUILD_MECHANICS_TERMS,
@@ -170,14 +169,11 @@ function copyFor(
   } as unknown as StructuredContentRoute;
 }
 
-/** Coverage failures (entities, topics) and unsatisfied proof for one copy. */
+/** Coverage failures (entities, topics) for one copy; proof is guidance. */
 function coverageGaps(copy: StructuredContentRoute, route: PageContentContractRoute): string[] {
-  return [
-    ...checkRouteGrounding(copy, route).failures.filter((failure) =>
-      /: required (entity|topic) /.test(failure),
-    ),
-    ...unsatisfiedProofRequirements(copy, route),
-  ];
+  return checkRouteGrounding(copy, route).failures.filter((failure) =>
+    /: required (entity|topic) /.test(failure),
+  );
 }
 
 const forbiddenClaimFailures = (copy: StructuredContentRoute, route: PageContentContractRoute) =>
@@ -283,7 +279,6 @@ function blueprintPhrases(path: string): string[] {
       ...route.requirements.flatMap((requirement) => [
         ...requirement.required_entities,
         ...requirement.required_topics,
-        ...requirement.proof_needed,
       ]),
     ]),
   ];
@@ -366,7 +361,9 @@ function satisfyingCopy(route: PageContentContractRoute, field: Field, phrase: s
   return copyFor(route, new Map([[route.sections[0].section_id, text]]));
 }
 
-const FIELDS: readonly Field[] = ["entities", "topics", "proof"];
+/** Fields the copy must cover lexically. Proof is guidance, tested separately. */
+const COPY_FIELDS: readonly Field[] = ["entities", "topics"];
+const FIELDS: readonly Field[] = [...COPY_FIELDS, "proof"];
 
 /** Recorded phrases (accepted) and phrases built to name each rule's vocabulary. */
 const RECORDED_PHRASES = [...new Set(QAP_PATHS.flatMap(blueprintPhrases))];
@@ -384,7 +381,7 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
     "endpoints and webhooks",
     "lead endpoints",
   ];
-  const cases = FIELDS.flatMap((field) => phrases.map((phrase) => [field, phrase] as const));
+  const cases = COPY_FIELDS.flatMap((field) => phrases.map((phrase) => [field, phrase] as const));
 
   it.each(cases)("%s %j", (field, phrase) => {
     const route = withRequirement("/contact", field, phrase);
@@ -402,6 +399,11 @@ describe("build_mechanics: rejected exactly when the satisfying copy fails BUILD
     expect(verdicts).toContain(true);
     expect(verdicts).toContain(false);
   });
+
+  it("proof guidance never contradicts the copy rule: the writer need not print it", () => {
+    const route = withRequirement("/contact", "proof", "a verified lead endpoint");
+    expect(contractRequirementConflicts(route)).toEqual([]);
+  });
 });
 
 describe("build_mechanics: plurals, judged by what each field puts in the copy", () => {
@@ -412,7 +414,7 @@ describe("build_mechanics: plurals, judged by what each field puts in the copy",
   // requirement is refused in every field, exactly as its singular is.
   const plurals = ["webhooks for every update", "lead endpoints"] as const;
 
-  const cases = FIELDS.flatMap((field) => plurals.map((phrase) => [field, phrase] as const));
+  const cases = COPY_FIELDS.flatMap((field) => plurals.map((phrase) => [field, phrase] as const));
   it.each(cases)("%s %j: refused, as its singular is", (field, phrase) => {
     const singular = phrase.replace("webhooks", "webhook").replace("endpoints", "endpoint");
     const term = singular.includes("webhook") ? "webhook" : "endpoint";
@@ -464,7 +466,7 @@ describe("forbidden_claim: rejected exactly when the satisfying copy fails the f
     "guaranteed closed deals or guaranteed ROI",
     "description of the steps without claiming guaranteed_roi",
   ];
-  const cases = FIELDS.flatMap((field) => phrases.map((phrase) => [field, phrase] as const));
+  const cases = COPY_FIELDS.flatMap((field) => phrases.map((phrase) => [field, phrase] as const));
 
   it.each(cases)("%s %j", (field, phrase) => {
     const route = withRequirement("/", field, phrase, claims);
@@ -481,6 +483,11 @@ describe("forbidden_claim: rejected exactly when the satisfying copy fails the f
     );
     expect(verdicts).toContain(true);
     expect(verdicts).toContain(false);
+  });
+
+  it("proof guidance never contradicts the forbidden-claim rule", () => {
+    const route = withRequirement("/", "proof", "no live demo claim", claims);
+    expect(contractRequirementConflicts(route)).toEqual([]);
   });
 });
 

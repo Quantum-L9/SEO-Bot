@@ -12,7 +12,7 @@ import type {
 import { describe, expect, it } from "vitest";
 import {
   checkRouteGrounding,
-  unsatisfiedProofRequirements,
+  routeRequirementChecklist,
 } from "../../src/build-intelligence/claim-grounding.js";
 
 function fact(fact_id: string, key: string, value: VerifiedBusinessFact["value"]) {
@@ -224,25 +224,76 @@ describe("claim grounding — contract failures", () => {
   });
 });
 
-describe("unsatisfiedProofRequirements", () => {
-  it("is empty when the section prose contains the proof tokens", () => {
-    const contract = contractRoute();
-    const hero = contract.sections[0];
-    if (!hero) throw new Error("hero section missing");
-    hero.proof_requirements = ["warranty"];
-    const generated = route(
-      "Every system we install carries a 25 year manufacturer warranty for Dallas, Texas homes.",
-    );
-    expect([...unsatisfiedProofRequirements(generated, contract)]).toEqual([]);
-  });
+describe("AUD2-S5: a topic and the copy are stemmed alike", () => {
+  // Each copy sentence covers its topic in another inflection; before AUD2-S5
+  // only the topic was stemmed and the copy matched by substring.
+  const covered: Array<[string, string]> = [
+    ["sales activities", "Our team reviews every sales activity with the account owner."],
+    ["activity", "We log the activities behind each opportunity for review."],
+    ["opportunity prioritization", "We prioritize each opportunity by the evidence behind it."],
+    ["LLMs", "The analysis is LLM-assisted and every output is reviewed by a person."],
+    ["open opportunities", "Each open opportunity gets a next action a person approves."],
+  ];
+  for (const [topic, sentence] of covered) {
+    it(`"${topic}" is covered by: ${sentence}`, () => {
+      const contract = contractRoute();
+      contract.sections[0]!.content_requirements.topics = [topic];
+      const verdict = checkRouteGrounding(route(`${GROUNDED} ${sentence}`), contract);
+      expect(verdict.failures.filter((failure) => failure.includes("required topic"))).toEqual([]);
+    });
+  }
 
-  it("names a proof whose tokens are absent from the matching section", () => {
+  it("a different word that only shares a prefix still does not cover the topic", () => {
+    const contract = contractRoute();
+    contract.sections[0]!.content_requirements.topics = ["opportunity prioritization"];
+    const verdict = checkRouteGrounding(
+      route(`${GROUNDED} Each opportunity is a priority for the team.`),
+      contract,
+    );
+    expect(verdict.failures.join(" ")).toMatch(
+      /required topic "opportunity prioritization" is not covered \(missing: prioritization\)/,
+    );
+  });
+});
+
+describe("AUD2-S7c: a literal entity matches as the rendered page reads it", () => {
+  const cases: Array<[string, string]> = [
+    ["Enrich and Transform", "The second stage is Enrich & Transform, where records gain context."],
+    ["Enrich & Transform", "The second stage is Enrich and Transform, where records gain context."],
+    ["deal closing", "The goal is deal-closing work that a person approves."],
+  ];
+  for (const [entity, sentence] of cases) {
+    it(`"${entity}" is represented by: ${sentence}`, () => {
+      const contract = contractRoute();
+      contract.sections[0]!.content_requirements.entities = [entity];
+      const verdict = checkRouteGrounding(route(`${GROUNDED} ${sentence}`), contract);
+      expect(verdict.failures.filter((failure) => failure.includes("required entity"))).toEqual([]);
+    });
+  }
+
+  it("other words or another order still do not represent it", () => {
+    const contract = contractRoute();
+    contract.sections[0]!.content_requirements.entities = ["Enrich and Transform"];
+    const verdict = checkRouteGrounding(
+      route(`${GROUNDED} We transform and enrich the records.`),
+      contract,
+    );
+    expect(verdict.failures.join(" ")).toMatch(/required entity "Enrich and Transform"/);
+  });
+});
+
+describe("proof requirements", () => {
+  it("are guidance, not tokens the copy must contain", () => {
     const contract = contractRoute();
     const hero = contract.sections[0];
     if (!hero) throw new Error("hero section missing");
-    hero.proof_requirements = ["bondedlicensure"];
-    expect([...unsatisfiedProofRequirements(route(GROUNDED), contract)]).toEqual([
-      "bondedlicensure",
+    hero.proof_requirements = ["explain the process without claiming a live demo"];
+    const checklist = routeRequirementChecklist(contract);
+    expect(checklist.sections[0]?.proofs).toEqual([
+      "explain the process without claiming a live demo",
     ]);
+    // The copy need not print "live" or "demo" to be grounded: a proof
+    // obligation asks for evidence, not for its own words.
+    expect(checkRouteGrounding(route(GROUNDED), contract).failures).toEqual([]);
   });
 });
