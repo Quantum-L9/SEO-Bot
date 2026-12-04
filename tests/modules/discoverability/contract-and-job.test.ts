@@ -238,12 +238,12 @@ describe("QAP fixture — canonical origin serving a different site", () => {
     });
     if (outcome.status !== "verified") throw new Error(`expected verified, got ${outcome.status}`);
     const findings = outcome.report.findings;
-    expect(
-      findings.some(
-        (f) =>
-          f.checkId === "robots.names_sitemap" && f.detail.includes("www.quantumaipartners.com"),
-      ),
-    ).toBe(true);
+    expect(findings).toContainEqual({
+      checkId: "robots.names_sitemap",
+      url: `${qap.servedOrigin}/robots.txt`,
+      status: "fail",
+      detail: `Sitemap ${qap.canonicalOrigin}/sitemap.xml is not an absolute URL on ${qap.servedOrigin}`,
+    });
     const mismatches = findings.filter((f) =>
       f.detail.startsWith("canonical origin serves different content"),
     );
