@@ -210,9 +210,9 @@ class TransportRun {
         body,
       };
     } catch (error) {
-      return error instanceof OutboundBlockedError
-        ? error.message
-        : `no response (${error instanceof Error ? error.message : String(error)})`;
+      if (error instanceof OutboundBlockedError) return error.message;
+      const message = error instanceof Error ? error.message : String(error);
+      return `no response (${message})`;
     }
   }
 }
@@ -239,12 +239,11 @@ function guardedLookup(run: TransportRun): LookupFunction {
         );
     pending.then(
       (addresses) => {
-        const allowed = addresses.filter(({ address }) => {
+        const first = addresses.find(({ address }) => {
           const loopback = address === "::1" || address.startsWith("127.");
           if (loopback) return run.deps.allowLoopback === true;
           return !isForbiddenAddress(address);
         });
-        const first = allowed[0];
         if (!first) {
           callback(new Error(`no permitted address for ${hostname}`));
           return;
@@ -467,7 +466,28 @@ async function checkCanonicalHostRedirect(run: TransportRun): Promise<void> {
 // ─── (f) mixed content, (g) HSTS ────────────────────────────────────────────
 
 const isInsecure = (value: string | undefined) => /^\s*http:/i.test(value ?? "");
-const CSS_URL = /url\(\s*(['"]?)\s*(http:[^'")\s]+)\1\s*\)/gi;
+
+function unquote(value: string): string {
+  const quote = value[0];
+  const quoted = (quote === "'" || quote === '"') && value.length > 1 && value.endsWith(quote);
+  return (quoted ? value.slice(1, -1) : value).trim();
+}
+
+/** Every url(...) argument in a CSS string, unquoted. A linear scan, no backtracking regex. */
+export function cssUrls(css: string): string[] {
+  const urls: string[] = [];
+  const lower = css.toLowerCase();
+  let from = 0;
+  for (;;) {
+    const open = lower.indexOf("url(", from);
+    if (open < 0) return urls;
+    const close = css.indexOf(")", open + 4);
+    if (close < 0) return urls;
+    const value = unquote(css.slice(open + 4, close).trim());
+    if (value) urls.push(value);
+    from = close + 1;
+  }
+}
 
 function srcsetUrls(value: string | undefined): string[] {
   return (value ?? "")
@@ -485,9 +505,9 @@ export function insecureSubresources(html: string): string[] {
     if (isInsecure(src)) found.push(String(src).trim());
   });
   $("link[href]").each((_, el) => {
-    const rel = ($(el).attr("rel") ?? "").toLowerCase().split(/\s+/);
+    const rel = new Set(($(el).attr("rel") ?? "").toLowerCase().split(/\s+/));
     const href = $(el).attr("href");
-    if ((rel.includes("stylesheet") || rel.includes("icon")) && isInsecure(href)) {
+    if ((rel.has("stylesheet") || rel.has("icon")) && isInsecure(href)) {
       found.push(String(href).trim());
     }
   });
@@ -504,9 +524,7 @@ export function insecureSubresources(html: string): string[] {
       .map((_, el) => $(el).text())
       .get(),
   ];
-  for (const css of styles) {
-    for (const match of css.matchAll(CSS_URL)) if (match[2]) found.push(match[2]);
-  }
+  for (const css of styles) found.push(...cssUrls(css).filter((u) => isInsecure(u)));
   return [...new Set(found)];
 }
 

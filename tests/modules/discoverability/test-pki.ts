@@ -12,7 +12,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,8 +30,14 @@ export interface TestCa extends Pem {
 
 const KEY_ARGS = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
 
+/** openssl from a fixed system location, never resolved through PATH. */
+const OPENSSL = ["/usr/bin/openssl", "/usr/local/bin/openssl", "/opt/homebrew/bin/openssl"].find(
+  (candidate) => existsSync(candidate),
+);
+
 function openssl(args: string[], cwd: string): void {
-  execFileSync("openssl", args, { cwd, stdio: "pipe" });
+  if (!OPENSSL) throw new Error("the transport tests need the openssl CLI in /usr/bin");
+  execFileSync(OPENSSL, args, { cwd, stdio: "pipe" });
 }
 
 /** YYYYMMDDHHMMSSZ, the form `openssl ca -startdate/-enddate` takes. */
@@ -197,10 +203,11 @@ export async function sniServer(
   const contexts = new Map(
     Object.entries(byHost).map(([host, pem]) => [host, createSecureContext(pem)]),
   );
-  const fallback = Object.values(byHost)[0];
+  const [fallback] = Object.values(byHost);
+  if (!fallback) throw new Error("sniServer needs at least one certificate");
   const server = createServer(
     {
-      ...(fallback ?? {}),
+      ...fallback,
       SNICallback: (servername, callback) => callback(null, contexts.get(servername)),
     },
     (socket) => socket.end(),
@@ -209,4 +216,4 @@ export async function sniServer(
   return { port: (server.address() as AddressInfo).port, server };
 }
 
-export const loopbackLookup = async (_hostname: string) => [{ address: "127.0.0.1" }];
+export const loopbackLookup = (_hostname: string) => Promise.resolve([{ address: "127.0.0.1" }]);
