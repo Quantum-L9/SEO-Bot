@@ -465,7 +465,7 @@ describe("F-008 FAQ provenance (F-005 evidence on the blueprint)", () => {
     }
   });
 
-  it("provider_unavailable with questions read before the outage: accepted, withheld, nothing observed", () => {
+  it("provider_unavailable with questions the succeeding queries returned: kept as observed, route marked partial", () => {
     const observedItem = (
       OBSERVED_FIELDS as {
         routes: Array<{ requirements: Array<{ observed_questions: unknown[] }> }>;
@@ -477,14 +477,39 @@ describe("F-008 FAQ provenance (F-005 evidence on the blueprint)", () => {
         routes: [
           {
             route_id: "home",
-            requirements: [{ questions: [], observed_questions: [observedItem] }],
+            requirements: [
+              {
+                questions: ["Can you review our current payroll setup?"],
+                observed_questions: [observedItem],
+              },
+            ],
           },
         ],
       }),
     );
+    // Partial, never upgraded.
     expect(evidence.status).toBe("provider_unavailable");
-    expect(evidence.observed.get("home")).toEqual([]);
-    expect(faqProvenance(faqRoute, evidence).items[0]?.provenance.kind).toBe("inferred");
+    const provenance = faqProvenance(faqRoute, evidence);
+    expect(provenance.evidence_partial).toBe(true);
+    expect(provenance.items.map((item) => item.provenance)).toEqual([
+      // Read from a succeeding query: keeps its observed provenance.
+      {
+        kind: "observed",
+        question_id: "q-paa-1",
+        observation_kind: "people_also_ask",
+        query: "multi-state payroll tax registration",
+        source: "dataforseo",
+        captured_at: "2026-11-20T14:05:00Z",
+      },
+      // An inferred blueprint question is never relabelled observed.
+      { kind: "inferred", basis: "blueprint_question", evidence_status: "provider_unavailable" },
+      // Nothing is synthesized for what no query returned.
+      { kind: "inferred", basis: "writer_opportunity", evidence_status: "provider_unavailable" },
+    ]);
+  });
+
+  it("complete evidence is not marked partial", () => {
+    expect(faqProvenance(faqRoute, OBSERVED).evidence_partial).toBe(false);
   });
 });
 
@@ -605,6 +630,42 @@ describe("F-008 end to end on a fake DeepSeek transport", () => {
     // The observed questions reach the writer for this route.
     expect(prompts[0]).toContain("observed_buyer_questions");
     expect(prompts[0]).toContain("What happens when an employee moves to another state mid-year?");
+  });
+
+  it("a partial provider outage does not stop the site: generation continues, read questions stay observed, route partial", async () => {
+    // Recorded shape: the query that succeeded returned one question; another
+    // query failed, so the blueprint status is provider_unavailable.
+    const partialFields = {
+      question_evidence_status: "provider_unavailable",
+      routes: [
+        {
+          route_id: "home",
+          requirements: [
+            {
+              questions: ["Can you review our current payroll setup?"],
+              observed_questions: [
+                (
+                  OBSERVED_FIELDS as {
+                    routes: Array<{ requirements: Array<{ observed_questions: unknown[] }> }>;
+                  }
+                ).routes[0]?.requirements[0]?.observed_questions[0],
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const { prompts, result } = run(GOOD_FAQS, partialFields);
+    const { artifact, evidence } = await result;
+    expect(artifact.payload.routes).toHaveLength(1);
+    expect(evidence.question_evidence_status).toBe("provider_unavailable");
+    expect(evidence.faq_provenance?.[0]?.evidence_partial).toBe(true);
+    expect(evidence.faq_provenance?.[0]?.items.map((item) => item.provenance.kind)).toEqual([
+      "observed",
+      "inferred",
+    ]);
+    // The genuinely observed question reaches the writer.
+    expect(prompts[0]).toContain("How do you handle payroll tax registration in a new state?");
   });
 
   it("under provider_unavailable every FAQ is inferred and no observed questions are prompted", async () => {
