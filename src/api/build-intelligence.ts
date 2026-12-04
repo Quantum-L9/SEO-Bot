@@ -37,6 +37,7 @@ import {
   FIRST_PARTY_AUTHORITY_SCHEMA,
   type IntelligenceArtifactType,
   type PageContentContractArtifact,
+  RESEARCH_CONTEXT_SCHEMA,
   type SEOContentBlueprintArtifact,
   type VerifiedBusinessFact,
   type WebsiteIntelligenceArtifact,
@@ -53,6 +54,7 @@ import {
   CompetitiveDonorQualificationError,
   CompetitiveEvidenceIncompleteError,
   CompetitiveLandscapeInvalidError,
+  type CompetitiveLandscapeRequest,
   createCompetitiveLandscape,
 } from "../build-intelligence/competitive-landscape.js";
 import {
@@ -187,17 +189,65 @@ const seedQuerySchema = z
   })
   .strict();
 
+const boundedText = z.string().trim().min(1).max(200);
+
+/** bot-interop 1.8.0 CompetitiveLandscapeResearchContext (l9.research-context/v1). */
+const researchContextSchema = z
+  .object({
+    schema: z.literal(RESEARCH_CONTEXT_SCHEMA),
+    offers: z.array(boundedText).min(1).max(20),
+    audience: z.array(boundedText).max(10),
+    business_facts: z
+      .array(z.object({ key: boundedText, value: z.string().trim().min(1).max(500) }).strict())
+      .max(50),
+    routes: z
+      .array(
+        z
+          .object({
+            route_id: z.string().min(1),
+            purpose: z.string().trim().min(1).max(500),
+            label: boundedText.optional(),
+          })
+          .strict(),
+      )
+      .max(100),
+    service_area_model: z.enum(["local", "regional", "national", "remote_first"]).optional(),
+  })
+  .strict();
+
 const competitiveLandscapeBody = z
   .object({
     client_id: z.string().min(1),
     build_id: z.string().min(1),
     run_ref: runRefSchema,
     market: marketSchema,
-    seed_queries: z.array(seedQuerySchema).min(1),
+    // Required without a research context; optional with one (F-003).
+    seed_queries: z.array(seedQuerySchema).min(1).optional(),
+    research_context: researchContextSchema.optional(),
     desired_donor_count: z.number().int().positive().optional(),
     operator_exclusions: z.array(z.string()).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!value.research_context && !value.seed_queries) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["seed_queries"],
+        message: "seed_queries is required when research_context is absent",
+      });
+    }
+  });
+
+type CompetitiveLandscapeBody = z.infer<typeof competitiveLandscapeBody>;
+
+/** Narrow the validated body to the producer's request union. */
+function toLandscapeRequest(body: CompetitiveLandscapeBody): CompetitiveLandscapeRequest {
+  const { research_context, seed_queries, run_ref: _runRef, ...rest } = body;
+  if (research_context) {
+    return { ...rest, research_context, ...(seed_queries ? { seed_queries } : {}) };
+  }
+  return { ...rest, seed_queries: seed_queries ?? [] };
+}
 
 const seoConfigSchema = z
   .object({
@@ -410,9 +460,10 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
     const recorder = openRunRecorder(parsed.data.client_id, parsed.data.build_id);
     if (!recorder) return badRequest(reply, "invalid run identity");
     try {
-      const { artifact, evidence } = await createCompetitiveLandscape(parsed.data, {
-        dataForSeo: spendGatedDataForSeo(parsed.data.client_id, parsed.data.build_id),
-      });
+      const { artifact, evidence } = await createCompetitiveLandscape(
+        toLandscapeRequest(parsed.data),
+        { dataForSeo: spendGatedDataForSeo(parsed.data.client_id, parsed.data.build_id) },
+      );
       assertIntelligenceArtifactIntegrity(artifact);
       await persistBestEffort(artifact);
       // Ranking evidence is the producer's own measured count, recorded for the

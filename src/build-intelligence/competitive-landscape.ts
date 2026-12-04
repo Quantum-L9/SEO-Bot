@@ -34,7 +34,10 @@
 
 import {
   type CompetitiveLandscapeArtifact,
+  type CompetitiveLandscapeQuestionEvidence,
+  type CompetitiveLandscapeResearchContext,
   type CompetitiveLandscapeV1,
+  type ObservedQuestionEvidenceItem,
   sealIntelligenceArtifact,
   WEBSITE_INTELLIGENCE_SCHEMAS,
 } from "@quantum-l9/bot-interop";
@@ -53,8 +56,12 @@ import {
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
 import {
+  buildResearchSeedPortfolio,
   buildSeedPortfolio,
+  type DroppedSeedRecord,
+  type ExpansionPolicy,
   expandPortfolio,
+  expansionPolicyFor,
   MAX_EXPANSION_ROUNDS,
   MAX_PORTFOLIO_QUERIES,
   type PortfolioQuery,
@@ -84,7 +91,17 @@ export interface DataForSeoOrganicPort {
   providerAttempts?: number;
 }
 
-export interface CompetitiveLandscapeRequest {
+/**
+ * A request carries caller seeds, a research context, or both. Without a
+ * research context the seeds are required and behaviour is exactly as before.
+ */
+export type CompetitiveLandscapeRequest = CompetitiveLandscapeRequestBase &
+  (
+    | { seed_queries: SeedQueryInput[]; research_context?: undefined }
+    | { research_context: CompetitiveLandscapeResearchContext; seed_queries?: SeedQueryInput[] }
+  );
+
+interface CompetitiveLandscapeRequestBase {
   client_id: string;
   build_id: string;
   market: {
@@ -94,7 +111,6 @@ export interface CompetitiveLandscapeRequest {
     device?: "desktop" | "mobile";
     location_name?: string;
   };
-  seed_queries: SeedQueryInput[];
   /** Target donor cohort size. Default 10. This is a floor, not a hint. */
   desired_donor_count?: number;
   /** Operator-supplied domains to exclude (recorded with reason). */
@@ -250,6 +266,10 @@ export interface CompetitiveEvidenceSummary {
    * with an empty items array is not listed here.
    */
   unavailable_queries: UnavailableQueryRecord[];
+  /** Expansion rules allowed for this request, and why (F-004). */
+  expansion_policy: ExpansionPolicy;
+  /** Seeds a research context refused to search (F-003). */
+  dropped_seeds: DroppedSeedRecord[];
 }
 
 export interface CompetitiveLandscapeResult {
@@ -292,7 +312,16 @@ export async function createCompetitiveLandscape(
     (request.operator_exclusions ?? []).map(canonicalizeDomain).filter(Boolean),
   );
 
-  let portfolio = buildSeedPortfolio(request.seed_queries);
+  const expansionPolicy = expansionPolicyFor(request.research_context);
+  let droppedSeeds: DroppedSeedRecord[] = [];
+  let portfolio: QueryPortfolio;
+  if (request.research_context) {
+    const research = buildResearchSeedPortfolio(request.research_context, request.seed_queries);
+    portfolio = research.portfolio;
+    droppedSeeds = research.dropped_seeds;
+  } else {
+    portfolio = buildSeedPortfolio(request.seed_queries ?? []);
+  }
   if (portfolio.queries.length === 0) {
     throw new CompetitiveEvidenceIncompleteError(
       "No usable seed queries: every supplied query was blank or duplicate.",
@@ -314,11 +343,12 @@ export async function createCompetitiveLandscape(
   const observations: Observation[] = [];
   const fetched = new Set<string>();
   const unavailableQueries: UnavailableQueryRecord[] = [];
+  const questions: QuestionLedger = { items: [], unavailable: false };
   let selection: DonorSelection | null = null;
   let expansionCeilingReached = false;
 
   for (;;) {
-    await fetchPendingQueries(portfolio, fetched, observations, unavailableQueries, {
+    await fetchPendingQueries(portfolio, fetched, observations, unavailableQueries, questions, {
       dataForSeo,
       clientId: request.client_id,
       buildId: request.build_id,
@@ -335,7 +365,7 @@ export async function createCompetitiveLandscape(
     );
     if (selection.selected.length >= desiredDonorCount) break;
 
-    const expanded = expandPortfolio(portfolio, request.market);
+    const expanded = expandPortfolio(portfolio, request.market, expansionPolicy);
     if (!expanded) {
       expansionCeilingReached = true;
       break;
@@ -389,6 +419,8 @@ export async function createCompetitiveLandscape(
     ranking_llm_calls: 0,
     provider_attempts: dataForSeo.providerAttempts ?? 0,
     unavailable_queries: unavailableQueries,
+    expansion_policy: expansionPolicy,
+    dropped_seeds: droppedSeeds,
   };
 
   assertDonorCohort(selection, desiredDonorCount, evidence);
@@ -412,6 +444,7 @@ export async function createCompetitiveLandscape(
     // Measured, not asserted: this module imports no LLM service (structural
     // proof), and the evidence summary records the literal zero.
     ranking_llm_calls: evidence.ranking_llm_calls,
+    question_evidence: questionEvidence(questions),
   };
 
   assertPayloadInvariants(payload, desiredDonorCount);
@@ -446,6 +479,28 @@ export async function createCompetitiveLandscape(
 }
 
 /**
+ * Observed SERP questions across every fetched query (F-005). `unavailable`
+ * turns true when any query's question evidence could not be read: the query
+ * failed, was skipped as an already-failed purchase, or the provider reported
+ * no question evidence at all.
+ */
+interface QuestionLedger {
+  items: ObservedQuestionEvidenceItem[];
+  unavailable: boolean;
+}
+
+function questionEvidence(ledger: QuestionLedger): CompetitiveLandscapeQuestionEvidence {
+  if (ledger.unavailable) {
+    // Whatever was read is kept, but the status never claims full coverage.
+    return { status: "provider_unavailable", items: ledger.items };
+  }
+  return {
+    status: ledger.items.length > 0 ? "observed" : "none_observed",
+    items: ledger.items,
+  };
+}
+
+/**
  * Fetch every portfolio query that has not been fetched yet.
  *
  * DataForSeoTaskError records that query as unavailable, marks it fetched so a
@@ -459,6 +514,7 @@ async function fetchPendingQueries(
   fetched: Set<string>,
   observations: Observation[],
   unavailableQueries: UnavailableQueryRecord[],
+  questions: QuestionLedger,
   ctx: {
     dataForSeo: DataForSeoOrganicPort;
     clientId: string;
@@ -478,6 +534,7 @@ async function fetchPendingQueries(
     );
     if (failedSerpAlreadyPurchased(ctx.clientId, ctx.buildId, fingerprint)) {
       fetched.add(query.query_id);
+      questions.unavailable = true;
       continue;
     }
     let serp: OrganicSerpResult;
@@ -501,6 +558,7 @@ async function fetchPendingQueries(
         rememberFailedSerp(ctx.clientId, ctx.buildId, fingerprint);
         unavailableQueries.push({ query_id: query.query_id, query: query.query });
         fetched.add(query.query_id);
+        questions.unavailable = true;
         continue;
       }
       logger.error(
@@ -514,6 +572,22 @@ async function fetchPendingQueries(
       throw error;
     }
     fetched.add(query.query_id);
+
+    if (serp.questions === undefined) {
+      questions.unavailable = true;
+    } else {
+      serp.questions.forEach((question, index) => {
+        questions.items.push({
+          question_id: `${query.query_id}-pq${index + 1}`,
+          text: question.text,
+          kind: question.kind,
+          query_id: query.query_id,
+          query: query.query,
+          source: "dataforseo",
+          captured_at: serp.observedAt,
+        });
+      });
+    }
 
     // Deduplicate identical ranking URLs within one query: the same semantic
     // observation must never contribute visibility twice.
@@ -551,6 +625,19 @@ interface DonorSelection {
   qualified: number;
   unknown: number;
   excluded: number;
+}
+
+/**
+ * An operator exclusion covers the excluded domain and every subdomain of it
+ * (`blog.<own>`, `shop.<own>`): a client's own subdomains are never donors.
+ * Matching is on label boundaries, so `notclient.example` is not covered by
+ * an exclusion of `client.example`.
+ */
+export function isOperatorExcluded(domain: string, exclusions: ReadonlySet<string>): boolean {
+  for (const excluded of exclusions) {
+    if (domain === excluded || domain.endsWith(`.${excluded}`)) return true;
+  }
+  return false;
 }
 
 /**
@@ -613,7 +700,7 @@ function selectDonors(
       best_rank: aggregate.bestRank,
     };
 
-    if (operatorExclusions.has(aggregate.domain)) {
+    if (isOperatorExcluded(aggregate.domain, operatorExclusions)) {
       exclusions.push({ domain: aggregate.domain, reason: "operator_exclusion" });
       ledger.push({
         ...base,

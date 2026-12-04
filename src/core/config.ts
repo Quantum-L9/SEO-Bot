@@ -280,6 +280,10 @@ const envSchema = z.object({
   DISCOVERABILITY_CONTRACT_SOURCE: z.preprocess(blankToUndefined, z.string().min(1).optional()),
   // Cap on keywords/queries per client run for rank and AI-citation monitoring.
   DISCOVERABILITY_MAX_KEYWORDS: z.coerce.number().int().min(1).max(20).default(5),
+  // Transport surveillance (F-012): certificate expiry alerts as a warning
+  // under WARN days and as critical at CRITICAL days or less.
+  DISCOVERABILITY_CERT_WARN_DAYS: z.coerce.number().int().min(1).max(365).default(21),
+  DISCOVERABILITY_CERT_CRITICAL_DAYS: z.coerce.number().int().min(0).max(365).default(7),
   // Search submission is dry-run unless this is exactly "false" (fail safe:
   // a typo keeps it dry). NODE_ENV=test always forces dry-run.
   SEARCH_SUBMISSION_DRY_RUN: z

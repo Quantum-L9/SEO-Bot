@@ -50,6 +50,18 @@ describe("discoverability config", () => {
     expect(config.SEARCH_SUBMISSION_MAX_URLS).toBe(100);
   });
 
+  it("alerts on certificate expiry at 21 days and escalates at 7 by default (F-012)", async () => {
+    const defaults = await loadWith({});
+    expect(defaults.DISCOVERABILITY_CERT_WARN_DAYS).toBe(21);
+    expect(defaults.DISCOVERABILITY_CERT_CRITICAL_DAYS).toBe(7);
+    const tuned = await loadWith({
+      DISCOVERABILITY_CERT_WARN_DAYS: "30",
+      DISCOVERABILITY_CERT_CRITICAL_DAYS: "10",
+    });
+    expect(tuned.DISCOVERABILITY_CERT_WARN_DAYS).toBe(30);
+    expect(tuned.DISCOVERABILITY_CERT_CRITICAL_DAYS).toBe(10);
+  });
+
   it.each([
     ["true", true],
     ["FALSE", true],

@@ -35,6 +35,8 @@ import {
   type VerifierDeps,
   verifyDiscoverability,
 } from "./discoverability-verifier.js";
+import { type TransportDeps, type TransportReport, verifyTransport } from "./transport-checks.js";
+import { JobExecutionTransportStateStore } from "./transport-state-store.js";
 
 const logger = createModuleLogger("discoverability");
 
@@ -143,6 +145,49 @@ export async function notifyVerificationOutcome(
   });
 }
 
+/**
+ * Transport surveillance (F-012) for a client whose site spec parses. A client
+ * without a valid spec gets no transport run: the spec-unavailable alert above
+ * already failed closed for it.
+ */
+export async function runTransportVerification(
+  clientConfig: unknown,
+  deps: TransportDeps = {},
+): Promise<TransportReport | null> {
+  let spec: SiteSpec;
+  try {
+    spec = siteSpecFromClient(clientConfig);
+  } catch (error) {
+    if (error instanceof SiteSpecUnavailableError) return null;
+    throw error;
+  }
+  return verifyTransport(spec, deps);
+}
+
+const ALERT_SEVERITY = { critical: "critical", warning: "warning", info: "info" } as const;
+
+/** Routes transport findings to the existing notification path. Silent when there are none. */
+export async function notifyTransportReport(
+  clientDomain: string,
+  report: TransportReport,
+): Promise<void> {
+  if (report.findings.length === 0 || !report.severity) return;
+  const lines = report.findings
+    .slice(0, 20)
+    .map((f) => `[${f.checkId} ${f.status.toUpperCase()}] ${f.url}: ${f.detail}`);
+  const more = report.findings.length > 20 ? [`…and ${report.findings.length - 20} more`] : [];
+  await getNotificationService().sendAlert({
+    title: `Transport security findings: ${clientDomain}`,
+    message: [`${report.findings.length} finding(s) on ${report.origin}`, ...lines, ...more].join(
+      "\n",
+    ),
+    severity: ALERT_SEVERITY[report.severity],
+    clientDomain,
+    module: "web-vitals",
+    data: { report },
+  });
+}
+
 async function verifyClientDiscoverability(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId || !capabilityGate(job.data, "verify")) return;
@@ -153,6 +198,20 @@ async function verifyClientDiscoverability(job: Job): Promise<void> {
   const findings = outcome.status === "verified" ? outcome.report.findings.length : 1;
   logger.info({ clientId, status: outcome.status, findings }, "Discoverability verified");
   await notifyVerificationOutcome(clientDomain, outcome);
+
+  const config = getConfig();
+  const transport = await runTransportVerification(clientConfig, {
+    clientId,
+    stateStore: new JobExecutionTransportStateStore(),
+    warnDays: config.DISCOVERABILITY_CERT_WARN_DAYS,
+    criticalDays: config.DISCOVERABILITY_CERT_CRITICAL_DAYS,
+  });
+  if (!transport) return;
+  logger.info(
+    { clientId, status: transport.status, findings: transport.findings.length },
+    "Transport security verified",
+  );
+  await notifyTransportReport(clientDomain, transport);
 }
 
 export function registerDiscoverabilityHandlers(scheduler: {

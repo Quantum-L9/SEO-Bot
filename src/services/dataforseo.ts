@@ -55,6 +55,22 @@ export interface OrganicSerpResult {
   observedAt: string;
   serpFeatures: string[];
   items: OrganicSerpItem[];
+  /**
+   * Buyer-question and related-query evidence observed on the same SERP
+   * (people_also_ask element titles; related_searches / people_also_search
+   * keywords), in SERP order, de-duplicated per kind. Observed text only:
+   * nothing is generated. An empty array means the SERP was read and carried
+   * none; `undefined` means the source did not report question evidence at all,
+   * which consumers must treat as unavailable, never as observed.
+   */
+  questions?: SerpQuestionObservation[];
+}
+
+export type SerpQuestionKind = "people_also_ask" | "related_search";
+
+export interface SerpQuestionObservation {
+  kind: SerpQuestionKind;
+  text: string;
 }
 
 /**
@@ -246,6 +262,8 @@ interface DataForSeoSerpItem {
   rank_absolute?: number;
   title?: string;
   description?: string;
+  /** people_also_ask: element objects; related_searches / people_also_search: keyword strings. */
+  items?: unknown[] | null;
   meta?: {
     content?: { plain_text_word_count?: number };
     htags?: { h1?: unknown[]; h2?: unknown[]; h3?: unknown[] };
@@ -553,6 +571,7 @@ export class DataForSeoClient {
       observedAt,
       serpFeatures,
       items,
+      questions: extractSerpQuestions(rawItems),
     };
   }
 
@@ -678,4 +697,54 @@ export function normalizeSerpDatetime(datetime: unknown): string | undefined {
   if (typeof datetime !== "string" || !datetime.trim()) return undefined;
   const parsed = new Date(datetime.replace(" ", "T").replace(" ", ""));
   return Number.isNaN(parsed.getTime()) ? datetime : parsed.toISOString();
+}
+
+const MAX_QUESTIONS_PER_KIND = 20;
+
+function cleanText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length > 0 && text.length <= 300 ? text : null;
+}
+
+/** Texts a non-organic element carries, by its documented shape (DataForSEO v3 organic/live/advanced). */
+function elementTexts(
+  item: DataForSeoSerpItem,
+): { kind: SerpQuestionKind; texts: string[] } | null {
+  const children = Array.isArray(item.items) ? item.items : [];
+  if (item.type === "people_also_ask") {
+    const texts = children.map((child) =>
+      child && typeof child === "object" ? cleanText((child as { title?: unknown }).title) : null,
+    );
+    return { kind: "people_also_ask", texts: texts.filter((t): t is string => t !== null) };
+  }
+  if (item.type === "related_searches" || item.type === "people_also_search") {
+    const texts = children.map(cleanText).filter((t): t is string => t !== null);
+    return { kind: "related_search", texts };
+  }
+  return null;
+}
+
+/**
+ * Observed question and related-query texts from one SERP, in SERP order,
+ * de-duplicated (case-insensitively) per kind and capped per kind. Malformed
+ * entries are skipped, never repaired: these items carry no ranking authority.
+ */
+export function extractSerpQuestions(rawItems: unknown[]): SerpQuestionObservation[] {
+  const out: SerpQuestionObservation[] = [];
+  const seen = new Set<string>();
+  const counts: Record<SerpQuestionKind, number> = { people_also_ask: 0, related_search: 0 };
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== "object") continue;
+    const element = elementTexts(raw as DataForSeoSerpItem);
+    if (!element) continue;
+    for (const text of element.texts) {
+      const key = `${element.kind}:${text.toLowerCase()}`;
+      if (seen.has(key) || counts[element.kind] >= MAX_QUESTIONS_PER_KIND) continue;
+      seen.add(key);
+      counts[element.kind] += 1;
+      out.push({ kind: element.kind, text });
+    }
+  }
+  return out;
 }

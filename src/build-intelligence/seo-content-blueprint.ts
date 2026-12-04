@@ -33,6 +33,7 @@ import {
   type CompetitiveLandscapeArtifact,
   type ContentSlot,
   type FirstPartyAuthorityRecord,
+  type ObservedQuestion,
   readMarketAuthority,
   refForArtifact,
   type SEOContentBlueprintArtifact,
@@ -561,6 +562,10 @@ export async function createSEOContentBlueprintWithEvidence(
   // reconcileBatch, inside the batch's one bounded repair; a merged route can
   // only come from a batch that passed it.
   assertWholeSiteBlueprint(routes, request.routes, allRouteIds);
+  const questionEvidence = landscape?.question_evidence;
+  const routesWithEvidence = questionEvidence
+    ? routes.map((route) => withObservedQuestions(route, questionEvidence.items))
+    : routes;
 
   const landscapeRef = request.competitive_landscape
     ? refForArtifact(request.competitive_landscape)
@@ -573,7 +578,8 @@ export async function createSEOContentBlueprintWithEvidence(
       : {}),
     batch_size: SEO_BLUEPRINT_BATCH_SIZE,
     batch_count: chunkRoutes(request.routes, SEO_BLUEPRINT_BATCH_SIZE).length,
-    routes,
+    routes: routesWithEvidence,
+    ...(questionEvidence ? { question_evidence_status: questionEvidence.status } : {}),
   };
 
   // Exact lineage, proven rather than assumed.
@@ -990,4 +996,49 @@ function assertWholeSiteBlueprint(
     seenQueries.add(normalized);
   }
   assertBatchSemantics(routes, allRouteIds);
+}
+
+/**
+ * Question-evidence hand-off (F-005, bot-interop 1.8.0). The questions the
+ * landscape observed on the SERP of one of this route's target queries are
+ * carried, unchanged, on exactly one of its requirements: the first that
+ * carries inferred questions, else the first. They are never merged into the
+ * model's inferred `questions`. A landscape without question evidence (sealed
+ * before 1.8.0) changes nothing, so its blueprint keeps its digest.
+ */
+function withObservedQuestions(
+  route: SEOContentBlueprintRoute,
+  items: ReadonlyArray<ObservedQuestion & { query_id: string }>,
+): SEOContentBlueprintRoute {
+  if (route.requirements.length === 0) return route;
+  const targetQueries = new Set(
+    [route.targets.primary_query, ...route.targets.supporting_queries].map(normalizeQuery),
+  );
+  const seen = new Set<string>();
+  const observed: ObservedQuestion[] = [];
+  for (const item of items) {
+    if (!targetQueries.has(normalizeQuery(item.query))) continue;
+    const key = normalizeQuery(item.text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    observed.push({
+      question_id: item.question_id,
+      text: item.text,
+      kind: item.kind,
+      query: item.query,
+      source: item.source,
+      captured_at: item.captured_at,
+    });
+  }
+  if (observed.length === 0) return route;
+  const index = Math.max(
+    0,
+    route.requirements.findIndex((requirement) => requirement.questions.length > 0),
+  );
+  return {
+    ...route,
+    requirements: route.requirements.map((requirement, at) =>
+      at === index ? { ...requirement, observed_questions: observed } : requirement,
+    ),
+  };
 }
