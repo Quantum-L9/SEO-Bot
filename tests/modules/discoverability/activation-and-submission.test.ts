@@ -65,6 +65,25 @@ vi.mock("../../../src/modules/aeo-geo/answer-engine-port.js", () => ({
   }),
 }));
 vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "93.184.216.34" }] }));
+// Transport surveillance (F-012) runs in the same job; its own suite drives it
+// against local TLS servers. Here it is a double, so no socket is ever opened.
+const transport = vi.hoisted(() => ({
+  verifyTransport: vi.fn(async (_spec: unknown, _deps: unknown) => ({
+    origin: "https://www.site.example",
+    checkedAt: "2026-12-04T00:00:00.000Z",
+    certificates: [],
+    hsts: null,
+    findings: [],
+    status: "pass" as const,
+    severity: null,
+  })),
+}));
+vi.mock("../../../src/modules/web-vitals/transport-checks.js", () => ({
+  verifyTransport: transport.verifyTransport,
+}));
+vi.mock("../../../src/modules/web-vitals/transport-state-store.js", () => ({
+  JobExecutionTransportStateStore: class {},
+}));
 
 import { registerDiscoverabilityAeoHandlers } from "../../../src/modules/aeo-geo/discoverability-citations.js";
 import {
@@ -192,6 +211,18 @@ describe("per-client activation (clientConfig.discoverability.capabilities)", ()
     expect(afterEnabled).toBeGreaterThan(0);
     await handler(job("disabled", clientConfigWith({ rank_monitor: true })));
     expect(hoisted.requests.length).toBe(afterEnabled);
+  });
+
+  it("transport surveillance runs in the verifier job only for an enabled client", async () => {
+    const handler = handlers.get("vitals:verify-discoverability");
+    if (!handler) throw new Error("verifier not registered");
+    transport.verifyTransport.mockClear();
+    await handler(job("off", clientConfigWith({ verify: false })));
+    await handler(job("unset", clientConfigWith(undefined)));
+    expect(transport.verifyTransport).not.toHaveBeenCalled();
+    await handler(job("on", clientConfigWith({ verify: true })));
+    expect(transport.verifyTransport).toHaveBeenCalledTimes(1);
+    expect(transport.verifyTransport.mock.calls[0]?.[1]).toMatchObject({ clientId: "on" });
   });
 });
 

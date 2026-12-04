@@ -85,3 +85,23 @@ SEO-Bot treats discoverability as a mandatory acceptance obligation for every cl
 
 ## Open questions
 - The contract has no dedicated check id for "the canonical origin serves the page's own content". SEO-Bot reports that evidence under `page.canonical` until Website-Bot decides whether to add one.
+- The transport check ids are proposed for Website-Bot contract 1.2.0 (see the amendment below). Until the contract carries them, SEO-Bot names them in one local table.
+
+## Amendment 1 (2026-12-04): transport surveillance (campaign 10, F-012)
+
+The post-deploy verifier job `vitals:verify-discoverability` also checks the transport security of the live production origin. It uses the same per-client `capabilities.verify` switch and the same notification path; it is not a new framework. Spec: `docs/campaign-10/TRANSPORT_SURVEILLANCE_SPEC.md`.
+
+| Check id (proposed for contract 1.2.0) | What fails or is recorded | Severity |
+|---|---|---|
+| `transport.certificate_valid` | the certificate does not chain to the system trust store, does not match the canonical host or a declared alias, or has expired | critical |
+| `transport.certificate_expiry` | the certificate expires within `DISCOVERABILITY_CERT_WARN_DAYS` (21) | warning; critical within `DISCOVERABILITY_CERT_CRITICAL_DAYS` (7) |
+| `transport.certificate_changed` | the issuer or SHA-256 fingerprint differs from the last recorded run | info, with old and new values |
+| `transport.https_enforced` | `http://` on the canonical host or an alias does not reach `https://` canonical by 301 or 308, in at most 2 hops, without a loop | critical |
+| `transport.canonical_host_redirect` | the apex or www counterpart does not redirect 301 or 308 to the canonical host | critical |
+| `transport.no_mixed_content` | a public page loads an `http:` subresource (src, stylesheet or icon href, srcset, inline-style url()) | critical |
+| `transport.hsts` | Strict-Transport-Security is absent (presence is recorded either way) | info until the contract sets one |
+
+- **Verdict and evidence are separate.** The certificate verdict is a Node TLS socket with SNI and verification on (the system trust store in production). Only when the verdict fails does a second socket, with verification off, read the presented certificate as evidence; it never changes the result.
+- **Every request is guarded.** HTTP probes use `outbound-guard.ts` with manual redirects; each hop is re-validated. A plain `http://` probe is validated as its `https://` twin on the same host, so the allow-list, DNS and address checks are unchanged. The TLS socket resolves through the same allow-list and refuses forbidden addresses. The www or apex counterpart of the canonical host is the only host added to the transport allow-list.
+- **State without a migration.** The last verified certificate per host is appended to the existing `job_executions` table (job name `vitals:verify-discoverability:transport`, `metadata.kind = "transport_certificates"`), as the outcome-report snapshots already are. Rows are only inserted.
+- **Transport does not gate submission.** The discoverability report's `status`, which gates search submission, is still computed from the contract checks. A transport failure alerts as critical but does not block submission.
