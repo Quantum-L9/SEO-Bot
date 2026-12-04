@@ -20,7 +20,11 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type { CompetitiveLandscapeV1 } from "@quantum-l9/bot-interop";
+import type {
+  CompetitiveLandscapeResearchContext,
+  CompetitiveLandscapeV1,
+  ServiceAreaModel,
+} from "@quantum-l9/bot-interop";
 
 export type QueryIntent = CompetitiveLandscapeV1["query_portfolio"][number]["intent"];
 export type PortfolioQuery = CompetitiveLandscapeV1["query_portfolio"][number];
@@ -49,6 +53,49 @@ export interface QueryProvenance {
   rule: string;
   /** Normalized parent query text for expansion queries. */
   derived_from?: string;
+  /**
+   * Research-context seeds only: the routes whose declared purpose covers the
+   * offer the seed came from (empty when no route purpose names it).
+   */
+  related_route_ids?: string[];
+  /**
+   * Expansion queries under a research context only: the service-area model
+   * that gated the expansion (`unknown` when the context did not declare one).
+   */
+  service_area_model?: ServiceAreaModel | "unknown";
+}
+
+/** A seed the research context refused to search, and why. */
+export interface DroppedSeedRecord {
+  query: string;
+  reason: "navigation_label";
+  route_id: string;
+}
+
+/**
+ * Which expansion rules may run. `legacy` is a request without a research
+ * context: every rule runs, exactly as before. Otherwise market-intent rules
+ * (contractor, location, near-me) run only for a declared local or regional
+ * service area; `unknown`, `national` and `remote_first` keep only the
+ * intent-neutral rules. The model is declared by the caller, never inferred
+ * from the niche string.
+ */
+export type ExpansionPolicy =
+  | { mode: "legacy" }
+  | { mode: "research_context"; service_area_model: ServiceAreaModel | "unknown" };
+
+export const LEGACY_EXPANSION_POLICY: ExpansionPolicy = { mode: "legacy" };
+
+export function expansionPolicyFor(
+  context: CompetitiveLandscapeResearchContext | undefined,
+): ExpansionPolicy {
+  if (!context) return LEGACY_EXPANSION_POLICY;
+  return { mode: "research_context", service_area_model: context.service_area_model ?? "unknown" };
+}
+
+function marketIntentRulesAllowed(policy: ExpansionPolicy): boolean {
+  if (policy.mode === "legacy") return true;
+  return policy.service_area_model === "local" || policy.service_area_model === "regional";
 }
 
 export interface QueryPortfolio {
@@ -86,11 +133,21 @@ function roundWeight(value: number): number {
  * collapse to their first occurrence, and a missing/invalid weight defaults to 1.
  */
 export function buildSeedPortfolio(seeds: SeedQueryInput[]): QueryPortfolio {
+  return buildPortfolioFromSeeds(seeds.map((seed) => ({ seed, rule: "seed" })));
+}
+
+interface RuledSeed {
+  seed: SeedQueryInput;
+  rule: string;
+  related_route_ids?: string[];
+}
+
+function buildPortfolioFromSeeds(seeds: RuledSeed[]): QueryPortfolio {
   const queries: PortfolioQuery[] = [];
   const provenance: QueryProvenance[] = [];
   const seen = new Set<string>();
 
-  for (const seed of seeds) {
+  for (const { seed, rule, related_route_ids } of seeds) {
     const query = normalizeQueryText(seed.query);
     if (!query || seen.has(query)) continue;
     seen.add(query);
@@ -100,15 +157,142 @@ export function buildSeedPortfolio(seeds: SeedQueryInput[]): QueryPortfolio {
         ? roundWeight(seed.weight)
         : 1;
     queries.push({ query_id: id, query, intent: seed.intent, weight });
-    provenance.push({ query_id: id, query, origin: "seed", expansion_round: 0, rule: "seed" });
+    provenance.push({
+      query_id: id,
+      query,
+      origin: "seed",
+      expansion_round: 0,
+      rule,
+      ...(related_route_ids ? { related_route_ids } : {}),
+    });
   }
 
   return { queries, provenance, round: 0 };
 }
 
+/** Seeds a research context may contribute before expansion. */
+export const MAX_RESEARCH_SEEDS = 12;
+/** An offer × audience seed carries this fraction of an offer seed's weight. */
+export const OFFER_AUDIENCE_WEIGHT = 0.5;
+
+function contentTokens(value: string): string[] {
+  return normalizeQueryText(value)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((token) => token.length >= 3);
+}
+
+/** Routes whose declared purpose names every content word of the offer. */
+function routesForOffer(
+  offer: string,
+  routes: CompetitiveLandscapeResearchContext["routes"],
+): string[] {
+  const offerTokens = contentTokens(offer);
+  if (offerTokens.length === 0) return [];
+  const ids: string[] = [];
+  for (const route of routes) {
+    const purpose = new Set(contentTokens(route.purpose));
+    if (offerTokens.every((token) => purpose.has(token))) ids.push(route.route_id);
+  }
+  return ids;
+}
+
+export interface ResearchSeedPortfolio {
+  portfolio: QueryPortfolio;
+  dropped_seeds: DroppedSeedRecord[];
+}
+
+/**
+ * Build the seed portfolio from a research context (F-003). Seeds derive only
+ * from the client's own offers, then offer × audience pairs, in declaration
+ * order, capped at MAX_RESEARCH_SEEDS; caller seeds follow. There is no
+ * keyword list. A caller seed equal to a route's navigation label is dropped
+ * and recorded, because a navigation label ("About", "Contact", "Services")
+ * is site furniture, not a market query.
+ */
+export function buildResearchSeedPortfolio(
+  context: CompetitiveLandscapeResearchContext,
+  callerSeeds: SeedQueryInput[] = [],
+): ResearchSeedPortfolio {
+  // Derived seeds are the client's declared offers: kept even when a page is
+  // labelled with the same words. Caller seeds are checked against the labels.
+  const seen = new Set<string>();
+  const accepted: RuledSeed[] = [];
+  for (const entry of deriveContextSeeds(context)) {
+    if (accepted.length >= MAX_RESEARCH_SEEDS) break;
+    const query = normalizeQueryText(entry.seed.query);
+    if (seen.has(query)) continue;
+    seen.add(query);
+    accepted.push(entry);
+  }
+  const callers = acceptCallerSeeds(callerSeeds, seen, navigationLabels(context.routes));
+  return {
+    portfolio: buildPortfolioFromSeeds([...accepted, ...callers.accepted]),
+    dropped_seeds: callers.dropped,
+  };
+}
+
+/** Normalised navigation label → the first route carrying it. */
+function navigationLabels(
+  routes: CompetitiveLandscapeResearchContext["routes"],
+): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const route of routes) {
+    const label = normalizeQueryText(route.label ?? "");
+    if (label && !labels.has(label)) labels.set(label, route.route_id);
+  }
+  return labels;
+}
+
+/** Offers in declaration order, then every offer × audience pair. */
+function deriveContextSeeds(context: CompetitiveLandscapeResearchContext): RuledSeed[] {
+  const offers = context.offers.map(normalizeQueryText).filter(Boolean);
+  const audience = context.audience.map(normalizeQueryText).filter(Boolean);
+  const offerSeeds: RuledSeed[] = offers.map((offer) => ({
+    seed: { query: offer, intent: "commercial", weight: 1 },
+    rule: "offer",
+    related_route_ids: routesForOffer(offer, context.routes),
+  }));
+  const pairSeeds: RuledSeed[] = offers.flatMap((offer) =>
+    audience.map((who) => ({
+      seed: {
+        query: `${offer} for ${who}`,
+        intent: "commercial" as const,
+        weight: OFFER_AUDIENCE_WEIGHT,
+      },
+      rule: "offer_audience",
+      related_route_ids: routesForOffer(offer, context.routes),
+    })),
+  );
+  return [...offerSeeds, ...pairSeeds];
+}
+
+/** Caller seeds not already searched; a navigation label is dropped and recorded. */
+function acceptCallerSeeds(
+  callerSeeds: SeedQueryInput[],
+  seen: Set<string>,
+  labels: Map<string, string>,
+): { accepted: RuledSeed[]; dropped: DroppedSeedRecord[] } {
+  const accepted: RuledSeed[] = [];
+  const dropped: DroppedSeedRecord[] = [];
+  for (const seed of callerSeeds) {
+    const query = normalizeQueryText(seed.query);
+    if (!query || seen.has(query)) continue;
+    seen.add(query);
+    const routeId = labels.get(query);
+    if (routeId === undefined) accepted.push({ seed, rule: "seed" });
+    else dropped.push({ query, reason: "navigation_label", route_id: routeId });
+  }
+  return { accepted, dropped };
+}
+
 interface ExpansionRule {
   rule: string;
   intent: QueryIntent;
+  /**
+   * Market-intent rules assume a client who serves a place (a contractor, a
+   * location, "near me"). They run only where the expansion policy allows.
+   */
+  marketIntent?: true;
   /** Returns the expanded query text, or null when the rule does not apply. */
   derive(parent: PortfolioQuery, market: MarketContext): string | null;
 }
@@ -123,7 +307,12 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
   // informational pages for the same service.
   [
     { rule: "company_variant", intent: "commercial", derive: (p) => `${p.query} company` },
-    { rule: "contractor_variant", intent: "commercial", derive: (p) => `${p.query} contractor` },
+    {
+      rule: "contractor_variant",
+      intent: "commercial",
+      marketIntent: true,
+      derive: (p) => `${p.query} contractor`,
+    },
     { rule: "services_variant", intent: "commercial", derive: (p) => `${p.query} services` },
   ],
   // Round 2 — geography, from the market context the caller supplied.
@@ -131,12 +320,18 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
     {
       rule: "location_variant",
       intent: "local",
+      marketIntent: true,
       derive: (p, market) => {
         const place = normalizeQueryText(market.location_name ?? market.country);
         return place ? `${p.query} ${place}` : null;
       },
     },
-    { rule: "near_me_variant", intent: "local", derive: (p) => `${p.query} near me` },
+    {
+      rule: "near_me_variant",
+      intent: "local",
+      marketIntent: true,
+      derive: (p) => `${p.query} near me`,
+    },
   ],
   // Round 3 — transactional/commercial-investigation intent.
   [
@@ -147,6 +342,32 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
 ];
 
 /**
+ * The next round with at least one rule the policy allows. A round whose every
+ * rule the policy refuses is skipped, not treated as exhausted, so the later
+ * intent-neutral round still runs. Under the legacy policy no round is ever
+ * empty, so legacy behaviour is unchanged.
+ */
+function nextAllowedRound(
+  currentRound: number,
+  policy: ExpansionPolicy,
+): { round: number; rules: readonly ExpansionRule[] } | null {
+  const allowMarketIntent = marketIntentRulesAllowed(policy);
+  for (let round = currentRound + 1; round <= MAX_EXPANSION_ROUNDS; round += 1) {
+    const rules = (EXPANSION_ROUNDS[round - 1] ?? []).filter(
+      (rule) => allowMarketIntent || !rule.marketIntent,
+    );
+    if (rules.length > 0) return { round, rules };
+  }
+  return null;
+}
+
+function gatingProvenance(policy: ExpansionPolicy): Pick<QueryProvenance, "service_area_model"> {
+  return policy.mode === "research_context"
+    ? { service_area_model: policy.service_area_model }
+    : {};
+}
+
+/**
  * Expand the portfolio by exactly one round. Returns the same portfolio object
  * shape with the round's queries appended, capped at MAX_PORTFOLIO_QUERIES.
  * Returns `null` when no further expansion is possible (round ceiling reached,
@@ -155,13 +376,13 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
 export function expandPortfolio(
   portfolio: QueryPortfolio,
   market: MarketContext,
+  policy: ExpansionPolicy = LEGACY_EXPANSION_POLICY,
 ): QueryPortfolio | null {
-  const nextRound = portfolio.round + 1;
-  if (nextRound > MAX_EXPANSION_ROUNDS) return null;
   if (portfolio.queries.length >= MAX_PORTFOLIO_QUERIES) return null;
 
-  const rules = EXPANSION_ROUNDS[nextRound - 1];
-  if (!rules) return null;
+  const next = nextAllowedRound(portfolio.round, policy);
+  if (!next) return null;
+  const { round: nextRound, rules } = next;
 
   // Only SEED queries parent an expansion — expansions never compound, which is
   // what keeps the growth linear and the ceiling meaningful.
@@ -195,6 +416,7 @@ export function expandPortfolio(
         expansion_round: nextRound,
         rule: rule.rule,
         derived_from: parent.query,
+        ...gatingProvenance(policy),
       });
       added += 1;
     }
