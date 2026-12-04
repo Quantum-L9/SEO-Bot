@@ -5,9 +5,7 @@
       "route_id": "home",
       "requirements": [
         {
-          "questions": [
-            "Can you review our current payroll setup?"
-          ],
+          "questions": ["Can you review our current payroll setup?"],
           "observed_questions": [
             {
               "question_id": "q-paa-1",
