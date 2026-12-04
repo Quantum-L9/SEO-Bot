@@ -3,13 +3,21 @@
  * role: build_intelligence_spend
  * status: active
  *
- * Period-scoped reservations for direct DeepSeek calls. Ceilings are the
- * daemon's existing budget configuration. A non-positive DAILY_SPEND_CAP is
+ * Period-scoped reservations for every build-intelligence provider call
+ * (DeepSeek and DataForSEO). Ceilings are the daemon's existing budget
+ * configuration plus, per build, the ceiling the caller admitted the build
+ * with (campaign 10 build economics). A non-positive DAILY_SPEND_CAP is
  * disabled, the same rule as LlmService.enforceDailyCap. Totals are summed
  * from dated entries on disk, so a week or month rolls over and a restart
  * still sees the open period.
+ *
+ * A reservation is the upper-bound price of one dispatch, made before it is
+ * sent; caps are enforced on reservations. What the provider then reports (or
+ * the usage-priced cost) is appended as a settlement for the summary and never
+ * loosens a cap.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -20,14 +28,50 @@ export interface DirectSpendCeilings {
   dailyUsd?: number;
 }
 
-export type SpendScope = "month" | "week" | "global" | "day";
+/**
+ * `build`: the build's admitted ceiling. `unpriced`: the call has no known
+ * price and the build has a ceiling, so it cannot be bounded.
+ */
+export type SpendScope = "month" | "week" | "global" | "day" | "build" | "unpriced";
+
+export type SpendProvider = "deepseek" | "dataforseo";
 
 interface SpendEntry {
   clientId: string;
   buildId: string;
   usd: number;
   at: string;
+  id?: string;
+  provider?: SpendProvider;
+  operation?: string;
+  /** The call had no known price; `usd` is 0 and it was admitted only without a build ceiling. */
+  unpriced?: boolean;
 }
+
+/** What a dispatched call actually cost, appended after the response. */
+interface SpendSettlement {
+  entryId: string;
+  usd: number;
+  /** `provider_reported`: the response's own cost; `usage_priced`: reported usage × price table. */
+  basis: "provider_reported" | "usage_priced";
+  at: string;
+}
+
+interface BuildCeiling {
+  clientId: string;
+  buildId: string;
+  usd: number;
+  at: string;
+}
+
+interface LedgerFile {
+  entries: SpendEntry[];
+  settlements: SpendSettlement[];
+  buildCeilings: BuildCeiling[];
+}
+
+/** Entries, settlements and ceilings older than this are dropped on write; every period fits. */
+const RETENTION_MS = 35 * 86_400_000;
 
 const LEDGER_FILE = "spend-ledger.json";
 
@@ -66,6 +110,32 @@ function activeDailyCap(dailyUsd: number | undefined): number | undefined {
   return dailyUsd;
 }
 
+function isSettlement(value: unknown): value is SpendSettlement {
+  if (!value || typeof value !== "object") return false;
+  const s = value as SpendSettlement;
+  return (
+    typeof s.entryId === "string" &&
+    typeof s.usd === "number" &&
+    Number.isFinite(s.usd) &&
+    s.usd >= 0 &&
+    (s.basis === "provider_reported" || s.basis === "usage_priced") &&
+    typeof s.at === "string"
+  );
+}
+
+function isCeiling(value: unknown): value is BuildCeiling {
+  if (!value || typeof value !== "object") return false;
+  const c = value as BuildCeiling;
+  return (
+    typeof c.clientId === "string" &&
+    typeof c.buildId === "string" &&
+    typeof c.usd === "number" &&
+    Number.isFinite(c.usd) &&
+    c.usd >= 0 &&
+    typeof c.at === "string"
+  );
+}
+
 function isEntry(value: unknown): value is SpendEntry {
   if (!value || typeof value !== "object") return false;
   const entry = value as SpendEntry;
@@ -80,13 +150,21 @@ function isEntry(value: unknown): value is SpendEntry {
   );
 }
 
-function readEntries(file: string): SpendEntry[] {
+function optionalList<T>(value: unknown, guard: (v: unknown) => v is T): T[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every(guard)) {
+    throw new Error("Direct spend ledger is unreadable");
+  }
+  return value;
+}
+
+function readLedger(file: string): LedgerFile {
   let raw: string;
   try {
     raw = readFileSync(file, "utf8");
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return [];
+    if (code === "ENOENT") return { entries: [], settlements: [], buildCeilings: [] };
     throw new Error("Direct spend ledger is unreadable");
   }
   let parsed: unknown;
@@ -95,20 +173,43 @@ function readEntries(file: string): SpendEntry[] {
   } catch {
     throw new Error("Direct spend ledger is unreadable");
   }
-  const entries = (parsed as { entries?: unknown }).entries;
+  const record = parsed as Record<string, unknown>;
+  const entries = record.entries;
   if (!Array.isArray(entries) || !entries.every(isEntry)) {
     throw new Error("Direct spend ledger is unreadable");
   }
-  return entries;
+  return {
+    entries,
+    settlements: optionalList(record.settlements, isSettlement),
+    buildCeilings: optionalList(record.buildCeilings, isCeiling),
+  };
 }
 
-function relevant(entry: SpendEntry, now: Date): boolean {
-  const at = new Date(entry.at);
-  return (
-    dayKey(at) === dayKey(now) ||
-    isoWeekKey(at) === isoWeekKey(now) ||
-    monthKey(at) === monthKey(now)
-  );
+function writeLedger(dir: string, ledger: LedgerFile, now: Date): void {
+  const cutoff = now.getTime() - RETENTION_MS;
+  const fresh = (at: string) => new Date(at).getTime() >= cutoff;
+  const entries = ledger.entries.filter((entry) => fresh(entry.at));
+  const kept = new Set(entries.map((entry) => entry.id).filter(Boolean));
+  const pruned: LedgerFile = {
+    entries,
+    settlements: ledger.settlements.filter((s) => kept.has(s.entryId)),
+    buildCeilings: ledger.buildCeilings.filter((c) => fresh(c.at)),
+  };
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, LEDGER_FILE);
+  const tmp = path.join(dir, `.${LEDGER_FILE}.${process.pid}.tmp`);
+  writeFileSync(tmp, JSON.stringify(pruned));
+  renameSync(tmp, file);
+}
+
+const sameBuild =
+  (clientId: string, buildId: string) => (x: { clientId: string; buildId: string }) =>
+    x.clientId === clientId && x.buildId === buildId;
+
+/** The latest ceiling the build was admitted with, if any. */
+function ceilingOf(ledger: LedgerFile, clientId: string, buildId: string): number | undefined {
+  if (!buildId) return undefined;
+  return ledger.buildCeilings.filter(sameBuild(clientId, buildId)).at(-1)?.usd;
 }
 
 interface PeriodTotals {
@@ -140,7 +241,9 @@ function refusedScope(
   totals: PeriodTotals,
   next: number,
   ceilings: DirectSpendCeilings,
+  build: { spent: number; ceiling: number | undefined },
 ): SpendScope | undefined {
+  if (build.ceiling !== undefined && build.spent + next > build.ceiling + 1e-12) return "build";
   if (totals.monthly + next > ceilings.monthlyUsd + 1e-12) return "month";
   if (totals.weekly + next > ceilings.weeklyUsd + 1e-12) return "week";
   if (totals.global + next > ceilings.globalMonthlyUsd + 1e-12) return "global";
@@ -149,38 +252,196 @@ function refusedScope(
   return undefined;
 }
 
-/**
- * Admit and persist one reservation. Returns the ceiling that refused it, or
- * undefined after the entry is durable. Refusal writes nothing.
- */
-export function reserveDirectSpend(input: {
+export interface ReservationInput {
   dir: string;
   clientId: string;
   buildId: string;
-  usd: number;
+  /** Upper-bound price of this one dispatch; null when the price is unknown. */
+  usd: number | null;
   ceilings: DirectSpendCeilings;
   now: Date;
-}): SpendScope | undefined {
-  const file = path.join(input.dir, LEDGER_FILE);
-  const entries = readEntries(file).filter((entry) => relevant(entry, input.now));
+  provider?: SpendProvider;
+  operation?: string;
+}
+
+/**
+ * Admit and persist one reservation. Returns the ceiling that refused it, or
+ * the durable entry's id. Refusal writes nothing. An unknown price is refused
+ * when the build has a ceiling, and otherwise admitted at 0 and marked unpriced.
+ */
+export function reserveDirectSpendEntry(
+  input: ReservationInput,
+): { refused: SpendScope } | { entryId: string } {
+  const ledger = readLedger(path.join(input.dir, LEDGER_FILE));
+  const ceiling = ceilingOf(ledger, input.clientId, input.buildId);
+  if (input.usd === null && ceiling !== undefined) return { refused: "unpriced" };
+  const usd = input.usd ?? 0;
   const month = monthKey(input.now);
   const week = isoWeekKey(input.now);
   const day = dayKey(input.now);
   const totals: PeriodTotals = { monthly: 0, weekly: 0, global: 0, daily: 0 };
-  for (const entry of entries) {
+  for (const entry of ledger.entries) {
     addToPeriod(totals, entry, input.clientId, month, week, day);
   }
-  const scope = refusedScope(totals, input.usd, input.ceilings);
-  if (scope) return scope;
-  entries.push({
+  const spent = input.buildId
+    ? ledger.entries.filter(sameBuild(input.clientId, input.buildId)).reduce((t, e) => t + e.usd, 0)
+    : 0;
+  const scope = refusedScope(totals, usd, input.ceilings, { spent, ceiling });
+  if (scope) return { refused: scope };
+  const entryId = randomUUID();
+  ledger.entries.push({
+    clientId: input.clientId,
+    buildId: input.buildId,
+    usd,
+    at: input.now.toISOString(),
+    id: entryId,
+    ...(input.provider ? { provider: input.provider } : {}),
+    ...(input.operation ? { operation: input.operation } : {}),
+    ...(input.usd === null ? { unpriced: true } : {}),
+  });
+  writeLedger(input.dir, ledger, input.now);
+  return { entryId };
+}
+
+/**
+ * Admit and persist one reservation. Returns the ceiling that refused it, or
+ * undefined after the entry is durable. Refusal writes nothing.
+ */
+export function reserveDirectSpend(input: ReservationInput): SpendScope | undefined {
+  const result = reserveDirectSpendEntry(input);
+  return "refused" in result ? result.refused : undefined;
+}
+
+/**
+ * Record the ceiling a build was admitted with. The latest value for a
+ * (client, build) is the one enforced; it never rewrites past reservations.
+ */
+export function setBuildCeiling(input: {
+  dir: string;
+  clientId: string;
+  buildId: string;
+  usd: number;
+  now: Date;
+}): void {
+  if (!input.buildId) throw new Error("a build ceiling needs a build id");
+  if (!Number.isFinite(input.usd) || input.usd < 0) {
+    throw new Error("a build ceiling is a non-negative USD amount");
+  }
+  const ledger = readLedger(path.join(input.dir, LEDGER_FILE));
+  if (ceilingOf(ledger, input.clientId, input.buildId) === input.usd) return;
+  ledger.buildCeilings.push({
     clientId: input.clientId,
     buildId: input.buildId,
     usd: input.usd,
     at: input.now.toISOString(),
   });
-  mkdirSync(input.dir, { recursive: true });
-  const tmp = path.join(input.dir, `.${LEDGER_FILE}.${process.pid}.tmp`);
-  writeFileSync(tmp, JSON.stringify({ entries }));
-  renameSync(tmp, file);
-  return undefined;
+  writeLedger(input.dir, ledger, input.now);
+}
+
+/** Append what a dispatched call actually cost. Never changes what the caps enforce. */
+export function settleDirectSpend(input: {
+  dir: string;
+  entryId: string;
+  usd: number;
+  basis: SpendSettlement["basis"];
+  now: Date;
+}): void {
+  if (!Number.isFinite(input.usd) || input.usd < 0) return;
+  const ledger = readLedger(path.join(input.dir, LEDGER_FILE));
+  if (!ledger.entries.some((entry) => entry.id === input.entryId)) return;
+  ledger.settlements.push({
+    entryId: input.entryId,
+    usd: input.usd,
+    basis: input.basis,
+    at: input.now.toISOString(),
+  });
+  writeLedger(input.dir, ledger, input.now);
+}
+
+/** The refusal message for a scope, naming the ceiling that refused the dispatch. */
+export function spendRefusalMessage(scope: SpendScope, clientId: string, buildId: string): string {
+  switch (scope) {
+    case "build":
+      return `Budget exhausted for ${clientId}: reservation exceeds the build ceiling for ${buildId}; not dispatched`;
+    case "unpriced":
+      return `Budget exhausted for ${clientId}: the call has no known price and build ${buildId} has a ceiling; not dispatched`;
+    case "month":
+      return `Budget exhausted for ${clientId}: reservation exceeds DEFAULT_CLIENT_MONTHLY_BUDGET; not dispatched`;
+    case "week":
+      return `Budget exhausted for ${clientId}: reservation exceeds DEFAULT_CLIENT_WEEKLY_CEILING; not dispatched`;
+    case "global":
+      return "Budget exhausted: reservation exceeds GLOBAL_MONTHLY_HARD_CEILING; not dispatched";
+    case "day":
+      return "Budget exhausted: reservation exceeds DAILY_SPEND_CAP; not dispatched";
+  }
+}
+
+export const BUILD_SPEND_SUMMARY_SCHEMA = "l9.build-spend-summary/v1" as const;
+
+export interface ProviderSpend {
+  calls: number;
+  reserved_usd: number;
+  /** Sum of settled calls only; `calls - settled_calls` were not settled. */
+  actual_usd: number;
+  settled_calls: number;
+}
+
+export interface BuildSpendSummary {
+  schema: typeof BUILD_SPEND_SUMMARY_SCHEMA;
+  client_id: string;
+  build_id: string;
+  ceiling_usd: number | null;
+  /** Upper-bound reservations made before each dispatch: what the ceiling enforces. */
+  reserved_usd: number;
+  /** Provider-reported (DataForSEO) or usage-priced (DeepSeek) cost of settled calls. */
+  actual_usd: number;
+  calls: number;
+  unpriced_calls: number;
+  by_provider: Record<string, ProviderSpend>;
+}
+
+const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
+
+/** Per-build spend from the same ledger the caps are enforced on. */
+export function buildSpendSummary(input: {
+  dir: string;
+  clientId: string;
+  buildId: string;
+}): BuildSpendSummary {
+  const ledger = readLedger(path.join(input.dir, LEDGER_FILE));
+  const entries = ledger.entries.filter(sameBuild(input.clientId, input.buildId));
+  const settled = new Map(ledger.settlements.map((s) => [s.entryId, s.usd]));
+  const byProvider: Record<string, ProviderSpend> = {};
+  let reserved = 0;
+  let actual = 0;
+  for (const entry of entries) {
+    const key = entry.provider ?? "deepseek";
+    const bucket = byProvider[key] ?? {
+      calls: 0,
+      reserved_usd: 0,
+      actual_usd: 0,
+      settled_calls: 0,
+    };
+    bucket.calls += 1;
+    bucket.reserved_usd = round(bucket.reserved_usd + entry.usd);
+    reserved += entry.usd;
+    const cost = entry.id ? settled.get(entry.id) : undefined;
+    if (cost !== undefined) {
+      bucket.actual_usd = round(bucket.actual_usd + cost);
+      bucket.settled_calls += 1;
+      actual += cost;
+    }
+    byProvider[key] = bucket;
+  }
+  return {
+    schema: BUILD_SPEND_SUMMARY_SCHEMA,
+    client_id: input.clientId,
+    build_id: input.buildId,
+    ceiling_usd: ceilingOf(ledger, input.clientId, input.buildId) ?? null,
+    reserved_usd: round(reserved),
+    actual_usd: round(actual),
+    calls: entries.length,
+    unpriced_calls: entries.filter((entry) => entry.unpriced).length,
+    by_provider: byProvider,
+  };
 }

@@ -44,6 +44,12 @@ import {
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import {
+  admitBuildCeiling,
+  preflightBuildSpend,
+  registerBuildSpendReporting,
+  spendGatedDataForSeo,
+} from "../build-intelligence/build-spend-admission.js";
+import {
   CompetitiveDonorQualificationError,
   CompetitiveEvidenceIncompleteError,
   CompetitiveLandscapeInvalidError,
@@ -363,7 +369,13 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
   // 0. Preflight — machine-authenticated readiness metadata. No LLM call, no
   //    DataForSEO paid call; never returns key values. Website-Bot's REDESIGN
   //    preflight consumes this before the expensive pipeline begins.
-  app.get("/api/build-intelligence/preflight", async () => {
+  registerBuildSpendReporting(app);
+
+  app.get("/api/build-intelligence/preflight", async (request, reply) => {
+    const buildSpend = preflightBuildSpend(request);
+    if ("error" in buildSpend) {
+      return reply.status(400).send({ error: "invalid build ceiling", detail: buildSpend.error });
+    }
     // Reaching this handler means the machine-auth hook admitted the request,
     // which is the `contractSeen` input to the machine-auth check. Every other
     // field below is a real probe result — nothing here is a hardcoded PASS.
@@ -378,6 +390,8 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
         // Schema advertisement, not a probed capability: the audit projection
         // ships with this build, so the consumer can always discover it.
         run_llm_audit: RUN_LLM_AUDIT_SCHEMA,
+        // Per-build ceiling (request header) and spend summary (response header, GET path).
+        build_spend: buildSpend,
       },
     };
     // The golden oracle attaches disk evidence without changing the sealed
@@ -391,10 +405,14 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
   app.post("/api/build-intelligence/competitive-landscape", async (request, reply) => {
     const parsed = competitiveLandscapeBody.safeParse(request.body);
     if (!parsed.success) return badRequest(reply, "invalid request body", parsed.error.issues);
+    const refused = admitBuildCeiling(request, reply, parsed.data.client_id, parsed.data.build_id);
+    if (refused) return refused;
     const recorder = openRunRecorder(parsed.data.client_id, parsed.data.build_id);
     if (!recorder) return badRequest(reply, "invalid run identity");
     try {
-      const { artifact, evidence } = await createCompetitiveLandscape(parsed.data);
+      const { artifact, evidence } = await createCompetitiveLandscape(parsed.data, {
+        dataForSeo: spendGatedDataForSeo(parsed.data.client_id, parsed.data.build_id),
+      });
       assertIntelligenceArtifactIntegrity(artifact);
       await persistBestEffort(artifact);
       // Ranking evidence is the producer's own measured count, recorded for the
@@ -460,6 +478,8 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
         );
       }
     }
+    const refused = admitBuildCeiling(request, reply, parsed.data.client_id, parsed.data.build_id);
+    if (refused) return refused;
     const recorder = openRunRecorder(parsed.data.client_id, parsed.data.build_id);
     if (!recorder) return badRequest(reply, "invalid run identity");
     try {
@@ -475,7 +495,10 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
           business_facts: parsed.data.business_facts as unknown as VerifiedBusinessFact[],
           seo_config: parsed.data.seo_config,
         },
-        { recorder },
+        {
+          recorder,
+          dataForSeo: spendGatedDataForSeo(parsed.data.client_id, parsed.data.build_id),
+        },
       );
       assertIntelligenceArtifactIntegrity(artifact);
       await persistBestEffort(artifact);
@@ -531,6 +554,8 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
         error instanceof Error ? error.message : String(error),
       );
     }
+    const refused = admitBuildCeiling(request, reply, parsed.data.client_id, parsed.data.build_id);
+    if (refused) return refused;
     const recorder = openRunRecorder(parsed.data.client_id, parsed.data.build_id);
     if (!recorder) return badRequest(reply, "invalid run identity");
     try {
