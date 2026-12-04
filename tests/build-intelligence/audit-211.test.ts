@@ -139,10 +139,15 @@ describe("AUDIT-211-1: the F-005 hand-off survives a partial provider outage", (
   // question_evidence_status "provider_unavailable". questionEvidenceFromBlueprint
   // refuses exactly that shape (QUESTION_EVIDENCE_INVALID), so one failed SERP
   // query stops content generation for the whole site. The producer and the
-  // consumer of the same bot-interop 1.8.0 fields disagree. Whatever side is
-  // repaired, the pipeline must accept the blueprint and must never label an
-  // FAQ "observed" under provider_unavailable.
-  it("a blueprint from a provider_unavailable landscape is consumed, with nothing labelled observed", async () => {
+  // consumer of the same bot-interop 1.8.0 fields disagree.
+  //
+  // CTO ruling (2026-12-04): fix in #211. Under provider_unavailable, the
+  // observed_questions from the queries that succeeded remain genuine
+  // observations and keep their provenance; the evidence is marked partial
+  // (its status stays provider_unavailable), nothing is synthesized, and
+  // generation continues. Amended by the auditor at 1144cac to encode the
+  // ruling; the previous assertion ("nothing labelled observed") contradicted it.
+  it("a provider_unavailable blueprint is consumed; questions actually read keep observed provenance, marked partial", async () => {
     const { artifact: landscape } = await createCompetitiveLandscape(
       {
         client_id: "client-1",
@@ -182,6 +187,27 @@ describe("AUDIT-211-1: the F-005 hand-off survives a partial provider outage", (
       } as never,
       evidence,
     );
-    expect(provenance.items.map((item) => item.provenance.kind)).toEqual(["inferred"]);
+    // Partial, never upgraded: the evidence keeps its provider_unavailable status.
+    expect(evidence.status).toBe("provider_unavailable");
+    // A question actually read from the successful query keeps its provenance.
+    expect(provenance.items.map((item) => item.provenance)).toEqual([
+      {
+        kind: "observed",
+        question_id: expect.any(String),
+        observation_kind: "people_also_ask",
+        query: "crm transformation",
+        source: "dataforseo",
+        captured_at: CAPTURED_AT,
+      },
+    ]);
+    // Nothing is synthesized: an FAQ asking a question no query returned is inferred.
+    const unread = faqProvenance(
+      {
+        route_id: "crm",
+        faqs: [{ question: "Do you offer weekend support plans?", answer: "From the scope." }],
+      } as never,
+      evidence,
+    );
+    expect(unread.items.map((item) => item.provenance.kind)).toEqual(["inferred"]);
   });
 });
