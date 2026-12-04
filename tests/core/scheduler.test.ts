@@ -73,6 +73,7 @@ import { deterministicJobId, isBullMqSafeJobId } from "../../src/core/job-id.js"
 import {
   fanoutChildJobId,
   getScheduler,
+  isTriggerableJob,
   jobDefinitions,
   Scheduler,
 } from "../../src/core/scheduler.js";
@@ -303,5 +304,38 @@ describe("Scheduler.addJob — deduplication key", () => {
     const add = bull.queueAdds.at(-1);
     expect(add?.opts?.removeOnComplete).toEqual({ count: 100 });
     expect(add?.opts?.removeOnFail).toEqual({ count: 50 });
+  });
+});
+
+// ── Campaign 10: discoverability jobs ship disabled (ADR-0020) ────────────────
+describe("discoverability jobs — disabled by default", () => {
+  const DISCOVERABILITY_JOBS = [
+    "vitals:verify-discoverability",
+    "serp:submit-for-indexing",
+    "serp:discoverability-rank-monitor",
+    "aeo:discoverability-citation-monitor",
+  ];
+
+  it("registers each job, client-scoped and disabled", () => {
+    for (const name of DISCOVERABILITY_JOBS) {
+      const def = jobDefinitions.find((j) => j.name === name);
+      expect(def, name).toBeDefined();
+      expect(def?.enabled, name).toBe(false);
+      expect(def?.clientScoped, name).toBe(true);
+    }
+  });
+
+  it("schedules none of them", async () => {
+    bull.queueAdds.length = 0;
+    await new Scheduler().start();
+    const scheduled = bull.queueAdds.filter((a) => a.opts?.repeat).map((a) => a.name);
+    for (const name of DISCOVERABILITY_JOBS) expect(scheduled).not.toContain(name);
+  });
+
+  it("allows on-demand triggering only of the read-only verifier", () => {
+    expect(isTriggerableJob("vitals:verify-discoverability")).toBe(true);
+    expect(isTriggerableJob("serp:submit-for-indexing")).toBe(false);
+    expect(isTriggerableJob("serp:discoverability-rank-monitor")).toBe(false);
+    expect(isTriggerableJob("aeo:discoverability-citation-monitor")).toBe(false);
   });
 });
