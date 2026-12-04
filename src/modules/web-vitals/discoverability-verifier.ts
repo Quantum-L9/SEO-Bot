@@ -78,6 +78,8 @@ const MAX_CHILD_SITEMAPS = 10;
 
 class VerifierRun {
   readonly findings: DiscoverabilityFinding[] = [];
+  /** Set by the robots check; null when robots.txt could not be read. */
+  robots: ParsedRobots | null = null;
   private readonly fetchImpl: typeof fetch;
   private readonly cache = new Map<string, Promise<Fetched | null>>();
 
@@ -141,6 +143,31 @@ class VerifierRun {
 
 // ─── robots.txt ──────────────────────────────────────────────────────────────
 
+function crawlerAgents(run: VerifierRun): string[] {
+  return [
+    "*",
+    ...run.contract.parameters.search_crawler_user_agents,
+    ...run.contract.parameters.ai_crawler_user_agents,
+  ];
+}
+
+/**
+ * Robots permission for one public page. Agents already blocked from "/" were
+ * reported by the robots check; this reports the ones blocked only from this
+ * page's path (for example `Disallow: /services`). Returns false when any is.
+ */
+function checkPageRobots(run: VerifierRun, url: string): boolean {
+  const robots = run.robots;
+  if (!robots) return true; // robots.txt unreadable: already a blocking finding
+  const target = new URL(url);
+  const path = `${target.pathname}${target.search}`;
+  const blocked = crawlerAgents(run).filter((a) => !isPathAllowed(robots, a, path));
+  for (const agent of blocked.filter((a) => isPathAllowed(robots, a, "/"))) {
+    run.report("robots", url, "page_blocked", `user-agent ${agent} is disallowed from ${path}`);
+  }
+  return blocked.length === 0;
+}
+
 async function checkRobots(run: VerifierRun): Promise<ParsedRobots | null> {
   const url = new URL("/robots.txt", run.origin).href;
   const res = await run.get(url);
@@ -160,14 +187,10 @@ async function checkRobots(run: VerifierRun): Promise<ParsedRobots | null> {
       `Sitemap ${sitemap} is not on ${run.origin.origin}`,
     );
   }
-  const agents = [
-    "*",
-    ...run.contract.parameters.search_crawler_user_agents,
-    ...run.contract.parameters.ai_crawler_user_agents,
-  ];
-  for (const agent of agents.filter((a) => !isPathAllowed(robots, a, "/"))) {
+  for (const agent of crawlerAgents(run).filter((a) => !isPathAllowed(robots, a, "/"))) {
     run.report("robots", url, "crawler_blocked", `user-agent ${agent} is disallowed from /`);
   }
+  run.robots = robots;
   return robots;
 }
 
@@ -451,12 +474,13 @@ async function checkPage(run: VerifierRun, url: string): Promise<PageOutcome> {
   const res = await run.get(url);
   if (!checkAnonymousAccess(run, url, res)) return { url, indexable: false };
   const signals = extractPageSignals(res.body);
+  const crawlable = checkPageRobots(run, url);
   const indexableDirectives = checkDirectives(run, url, res, signals);
   const canonical = checkCanonical(run, url, signals);
   checkNoJsHtml(run, url, signals);
   checkJsonLd(run, url, signals);
   if (canonical.crossOrigin) await checkCanonicalOrigin(run, url, signals, canonical.crossOrigin);
-  return { url, indexable: indexableDirectives && canonical.selfCanonical };
+  return { url, indexable: crawlable && indexableDirectives && canonical.selfCanonical };
 }
 
 // ─── private and non-indexable routes ────────────────────────────────────────

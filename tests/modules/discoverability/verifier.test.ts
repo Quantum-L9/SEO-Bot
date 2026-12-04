@@ -111,6 +111,20 @@ describe("discoverability verifier — rejects each defect", () => {
     );
   });
 
+  it("public page blocked by a path rule while / stays allowed", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/robots.txt`] = {
+      body: `User-agent: *\nAllow: /\n\nUser-agent: PerplexityBot\nDisallow: /about\nSitemap: ${ORIGIN}/sitemap.xml\n`,
+    };
+    const report = await verify(site);
+    const blocked = report.findings.filter((f) => f.check === "page_blocked");
+    expect(blocked.map((f) => [f.ruleId, f.url, f.evidence])).toEqual([
+      ["DISC-ROBOTS", `${ORIGIN}/about`, "user-agent PerplexityBot is disallowed from /about"],
+    ]);
+    expect(report.indexableUrls).toEqual([`${ORIGIN}/`]);
+    expect(report.status).toBe("fail");
+  });
+
   it("blocked AI crawler", async () => {
     const site = goodSite();
     site[`${ORIGIN}/robots.txt`] = {
