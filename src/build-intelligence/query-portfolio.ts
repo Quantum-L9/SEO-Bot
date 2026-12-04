@@ -25,6 +25,7 @@ import type {
   CompetitiveLandscapeV1,
   ServiceAreaModel,
 } from "@quantum-l9/bot-interop";
+import { byCodeUnit } from "./ordering.js";
 
 export type QueryIntent = CompetitiveLandscapeV1["query_portfolio"][number]["intent"];
 export type PortfolioQuery = CompetitiveLandscapeV1["query_portfolio"][number];
@@ -274,7 +275,7 @@ export function labelSignature(text: string): string | null {
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word && !LABEL_FILLER_WORDS.has(word))
     .map(singular);
-  return words.length > 0 ? [...new Set(words)].sort().join(" ") : null;
+  return words.length > 0 ? [...new Set(words)].sort(byCodeUnit).join(" ") : null;
 }
 
 /** Navigation-label signature → the first route carrying it. */
