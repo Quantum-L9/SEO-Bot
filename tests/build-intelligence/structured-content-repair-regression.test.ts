@@ -162,6 +162,13 @@ const CRM_STEPS = [
 const CRM_FAQ_ANSWER =
   "A crm cleanup on its own usually takes four to six weeks of remote-first consulting, depending on how many duplicate accounts we merge.";
 
+/** Each route's own second FAQ answer: an FAQ section carries real pairs (F-008). */
+const FIRST_CHANGE: Record<string, string> = {
+  home: "Every pipeline stage your sellers use is mapped against how your buyers actually decide.",
+  "crm-transformation":
+    "Object fields are audited before any account or contact record is merged or deleted.",
+};
+
 function route(
   routeId: string,
   steps: readonly string[],
@@ -194,7 +201,10 @@ function route(
         ],
       },
     ],
-    faqs: [{ question: SHARED_QUESTION, answer: faqAnswer }],
+    faqs: [
+      { question: SHARED_QUESTION, answer: faqAnswer },
+      { question: "What changes first?", answer: FIRST_CHANGE[routeId] ?? FIRST_CHANGE.home },
+    ],
     internal_links: [],
     schema_content_inputs: {},
   };
@@ -416,16 +426,25 @@ describe("canary8 regression — cross-route duplicates across the QAP routes", 
 
     // The copied draft is repaired once, with the exact evidence, and seals.
     const repair = seen.find((call) => call.routeId === "crm-transformation" && call.repair);
-    // Four findings: the copied process steps and intro. The copied route-level
-    // FAQ answer is no longer one of them — under the converged no-repeat rule
-    // (campaign 8 CTO directive) an exact repeat across routes is a warning when
-    // both copies are FAQ answers, so it fails nothing and is not repair evidence.
-    expect(repair?.evidence.filter((line) => line.startsWith("DUPLICATE_CONTENT"))).toHaveLength(4);
+    // Six findings: the four copied process steps, the copied route-level FAQ
+    // answer, and the route as a whole restating "home". Campaign 10 (F-009)
+    // reverses the campaign 8 tolerance: an FAQ answer repeated on another
+    // route tells that route's reader nothing new, so it fails and is repair
+    // evidence like any repeat; and a route whose main content says another
+    // route again fails even where its wording differs.
+    expect(repair?.evidence.filter((line) => line.startsWith("DUPLICATE_CONTENT"))).toHaveLength(6);
+    expect(
+      repair?.evidence.filter((line) =>
+        line.startsWith(
+          'DUPLICATE_CONTENT: route "crm-transformation" main content restates route "home"',
+        ),
+      ),
+    ).toHaveLength(1);
     expect(
       repair?.evidence.filter(
         (line) => line.startsWith("DUPLICATE_CONTENT") && line.includes("faqs["),
       ),
-    ).toEqual([]);
+    ).toEqual([expect.stringMatching(/^DUPLICATE_CONTENT: faqs\[0\]\.answer /)]);
     expect(evidence.repaired_route_ids).toEqual(["crm-transformation"]);
 
     // No body unit of 8+ words repeats anywhere in the sealed package.

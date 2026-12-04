@@ -181,6 +181,19 @@ function repairedRoute(): StructuredContentRoute {
       },
     ];
   }
+  // The FAQ section renders real question-and-answer pairs (campaign 10, F-008).
+  route.faqs = [
+    {
+      question: "How does an engagement start?",
+      answer:
+        "It starts with a working session that maps your accounts, contacts and opportunities as they are today.",
+    },
+    {
+      question: "What do you need from our team?",
+      answer:
+        "One CRM administrator and the revenue leader who owns forecasting, for a few hours each week.",
+    },
+  ];
   return route;
 }
 
@@ -314,9 +327,10 @@ describe("missed topic + thin section — LLM repair or typed failure (fake Deep
         text: `Quantum AI Partners provides ${SLUG} services for growth teams across the US.`,
       });
       route.faqs = [
+        ...route.faqs,
         {
           question: "What does the engagement cover?",
-          answer: `Our ${SLUG} practice covers CRM migration, data model design and RevOps reporting.`,
+          answer: `Our ${SLUG} practice covers CRM migration, data model design and RevOps reporting for each team.`,
         },
       ];
       return route;

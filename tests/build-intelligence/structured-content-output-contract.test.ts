@@ -228,10 +228,14 @@ function buildFromContract(
   const shape = renderedShape(contract);
   const base = instantiate(shape, write) as Record<string, unknown>;
   const sectionTemplate = (shape.sections as unknown[])[0];
+  // A substantive answer (the FAQ coverage rule, campaign 10 F-008): grounded
+  // phrases of this route only, so no answer repeats another route's.
   const faqs = route.sections.flatMap((section) =>
-    section.content_requirements.questions.map((question, index) => ({
+    section.content_requirements.questions.map((question) => ({
       question,
-      answer: `Yes: remote-first consulting, answer ${index + 1}.`,
+      answer: [1, 2, 3, 4, 5]
+        .map(() => `${route.route_id.replace(/-/g, " ")} ${write()}`)
+        .join(" "),
     })),
   );
   const sections = prompt.required_section_ids.map((sectionId) => {
