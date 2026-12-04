@@ -89,6 +89,77 @@ export interface IntelligenceArtifact<TType extends IntelligenceArtifactType, TP
 }
 
 /* ------------------------------------------------------------------ */
+/* CompetitiveLandscape research context (1.8.0, additive)            */
+/* ------------------------------------------------------------------ */
+
+export const RESEARCH_CONTEXT_SCHEMA = "l9.research-context/v1" as const;
+
+/**
+ * How the client serves its market. Local, contractor and near-me query
+ * expansions run only for `local` and `regional`. It is declared by the
+ * caller and never inferred from the market niche string.
+ */
+export type ServiceAreaModel = "local" | "regional" | "national" | "remote_first";
+
+/**
+ * Optional competitive-landscape request field. When present, research seeds
+ * derive from the client's offers, audience and route purposes instead of a
+ * caller-supplied keyword list; navigation labels are never searched.
+ *
+ * Absent `service_area_model`: only intent-neutral expansions run, and the
+ * provenance records the model as `unknown`.
+ */
+export interface CompetitiveLandscapeResearchContext {
+  schema: typeof RESEARCH_CONTEXT_SCHEMA;
+  /** 1..20 offers, in the client's own words. */
+  offers: string[];
+  /** 0..10 audience descriptions. */
+  audience: string[];
+  /** 0..50 verified business facts. */
+  business_facts: Array<{ key: string; value: string }>;
+  /**
+   * The site's routes. `label` is the navigation label; it is used only to
+   * reject seeds that merely repeat it, never as a research query.
+   */
+  routes: Array<{ route_id: string; purpose: string; label?: string }>;
+  service_area_model?: ServiceAreaModel;
+}
+
+/* ------------------------------------------------------------------ */
+/* Observed SERP questions (1.8.0, additive)                          */
+/* ------------------------------------------------------------------ */
+
+export type ObservedQuestionKind = "people_also_ask" | "related_question" | "related_search";
+
+/**
+ * `observed`: at least one question was read from the provider.
+ * `none_observed`: every query was read and none carried question items.
+ * `provider_unavailable`: at least one query was not read, or the provider
+ * did not report question evidence; this is never presented as observed.
+ */
+export type QuestionEvidenceStatus = "observed" | "none_observed" | "provider_unavailable";
+
+export interface ObservedQuestion {
+  question_id: string;
+  text: string;
+  kind: ObservedQuestionKind;
+  /** The research query whose SERP carried the question. */
+  query: string;
+  source: "dataforseo";
+  /** ISO-8601 capture time of that SERP. */
+  captured_at: string;
+}
+
+export interface ObservedQuestionEvidenceItem extends ObservedQuestion {
+  query_id: string;
+}
+
+export interface CompetitiveLandscapeQuestionEvidence {
+  status: QuestionEvidenceStatus;
+  items: ObservedQuestionEvidenceItem[];
+}
+
+/* ------------------------------------------------------------------ */
 /* CompetitiveLandscape                                               */
 /* ------------------------------------------------------------------ */
 export interface CompetitiveLandscapeV1 {
@@ -148,6 +219,11 @@ export interface CompetitiveLandscapeV1 {
    * competitive_landscape.ranking_llm_calls == 0).
    */
   ranking_llm_calls: 0;
+  /**
+   * Observed SERP questions (1.8.0). Absent on landscapes produced before
+   * 1.8.0; a consumer treats absence as `provider_unavailable`.
+   */
+  question_evidence?: CompetitiveLandscapeQuestionEvidence;
 }
 
 /* ------------------------------------------------------------------ */
@@ -329,6 +405,11 @@ export interface SEOContentBlueprintV1 {
   batch_size: number;
   batch_count: number;
   routes: SEOContentBlueprintRoute[];
+  /**
+   * Status of the observed-question evidence this blueprint consumed (1.8.0).
+   * Present when the consumed landscape carried `question_evidence`.
+   */
+  question_evidence_status?: QuestionEvidenceStatus;
 }
 
 export interface SEOContentBlueprintRoute {
@@ -374,7 +455,13 @@ export interface SEOContentRequirement {
   placement: RequirementPlacement;
   required_topics: string[];
   required_entities: string[];
+  /** Inferred questions written by the blueprint model. */
   questions: string[];
+  /**
+   * Questions observed on the SERP for this route's queries (1.8.0). Kept
+   * apart from the inferred `questions`; never merged into them.
+   */
+  observed_questions?: ObservedQuestion[];
   proof_needed: string[];
   required: boolean;
 }

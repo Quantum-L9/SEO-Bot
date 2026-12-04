@@ -738,3 +738,55 @@ describe("build-intelligence — structured-content admits a contract carrying q
     );
   });
 });
+
+describe("POST /api/build-intelligence/competitive-landscape — research_context (bot-interop 1.8.0)", () => {
+  const researchContext = {
+    schema: "l9.research-context/v1",
+    offers: ["CRM Transformation", "AI RevOps"],
+    audience: ["B2B SaaS companies"],
+    business_facts: [{ key: "headquarters", value: "Austin, Texas" }],
+    routes: [
+      { route_id: "home", purpose: "primary landing", label: "Home" },
+      { route_id: "crm", purpose: "CRM transformation services", label: "CRM" },
+    ],
+    service_area_model: "remote_first",
+  };
+  const { seed_queries: _seeds, ...withoutSeeds } = validBody;
+
+  async function post(payload: unknown) {
+    return app.inject({
+      method: "POST",
+      url: "/api/build-intelligence/competitive-landscape",
+      headers: AUTH,
+      payload: payload as Record<string, unknown>,
+    });
+  }
+
+  it("accepts research_context without seed_queries and forwards it to the producer", async () => {
+    const producer = await import("../../src/build-intelligence/competitive-landscape.js");
+    vi.mocked(producer.createCompetitiveLandscape).mockClear();
+    const res = await post({ ...withoutSeeds, research_context: researchContext });
+    expect(res.statusCode).toBe(201);
+    const request = vi.mocked(producer.createCompetitiveLandscape).mock.calls[0]?.[0];
+    expect(request?.research_context).toEqual(researchContext);
+    expect(request && "seed_queries" in request).toBe(false);
+  });
+
+  it("still requires seed_queries when research_context is absent", async () => {
+    const res = await post(withoutSeeds);
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("rejects an unknown service_area_model, a wrong schema, too many offers and unknown keys", async () => {
+    for (const bad of [
+      { ...researchContext, service_area_model: "global" },
+      { ...researchContext, schema: "l9.research-context/v2" },
+      { ...researchContext, offers: Array.from({ length: 21 }, (_, i) => `offer ${i}`) },
+      { ...researchContext, offers: [] },
+      { ...researchContext, keywords: ["crm consultant near me"] },
+    ]) {
+      const res = await post({ ...withoutSeeds, research_context: bad });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+});
