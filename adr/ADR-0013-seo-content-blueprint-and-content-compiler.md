@@ -93,12 +93,17 @@ with no new judge framework:
   at least 12 words. A shortfall is reported as that FAQ section having no
   substantive content: it is repaired once and otherwise fails the route
   before the package is sealed. Claim grounding already reads every FAQ.
-- **FAQ provenance (F-008).** Each accepted FAQ item is labelled
-  `observed_buyer_question` (query, source, capture time) or
-  `inferred_opportunity` in run evidence (`faq_provenance`), beside the sealed
-  package: the shared `StructuredContentRoute` FAQ shape is unchanged. Observed
-  questions arrive as `buyer_question_research` (research lane, F-005); an
-  `unavailable` result carries no questions, so it can never read as observed.
+- **FAQ provenance (F-008).** Each accepted FAQ item is labelled `observed`
+  (question id, kind, query, source, capture time) or `inferred` (from the
+  blueprint's LLM `questions`, or the writer's own choice) in run evidence
+  (`faq_provenance`, `question_evidence_status`), beside the sealed package:
+  the shared `StructuredContentRoute` FAQ shape is unchanged. Observed
+  questions come from the research lane (F-005) on the SEOContentBlueprint the
+  request carries: requirement `observed_questions` and blueprint
+  `question_evidence_status` (`@quantum-l9/bot-interop` 1.8.0; read through a
+  local optional type until 1.8.0 is on main). `provider_unavailable` and
+  `none_observed` never yield an observed item; observed questions under such
+  a status are refused before any spend.
 - **Semantic duplication (F-009).** A reworded cross-route repeat and a
   cross-route FAQ answer fail; only a repeat between two functional sections
   warns. Information-term overlap (subject words, stemmed, verified-fact words

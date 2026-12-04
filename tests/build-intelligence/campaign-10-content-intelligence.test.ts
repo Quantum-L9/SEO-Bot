@@ -29,6 +29,9 @@ import {
   type PageContentContractArtifact,
   type PageContentContractRoute,
   type PageContentContractV1,
+  refForArtifact,
+  type SEOContentBlueprintArtifact,
+  type SEOContentBlueprintV1,
   type StructuredContentRoute,
   sealIntelligenceArtifact,
   type VerifiedBusinessFact,
@@ -46,10 +49,9 @@ import {
   createStructuredContentPackageWithEvidence,
 } from "../../src/build-intelligence/structured-content.js";
 import {
-  type BuyerQuestionResearch,
-  BuyerQuestionResearchInvalidError,
   faqProvenance,
-  parseBuyerQuestionResearch,
+  QuestionEvidenceInvalidError,
+  questionEvidenceFromBlueprint,
 } from "../../src/build-intelligence/structured-content-faq.js";
 import { fakeDeepSeekLlm, isGenerationRequest, PASSING_VERDICT } from "./fixtures/fake-deepseek.js";
 
@@ -84,8 +86,12 @@ const readJson = (name: string): unknown =>
   JSON.parse(
     readFileSync(join(process.cwd(), "tests/fixtures/campaign-10", name), "utf8"),
   ) as unknown;
-const OBSERVED = parseBuyerQuestionResearch(readJson("buyer-questions.observed.json"));
-const UNAVAILABLE = parseBuyerQuestionResearch(readJson("buyer-questions.unavailable.json"));
+/** Recorded F-005 question evidence: the bot-interop 1.8.0 fields of a blueprint. */
+const OBSERVED_FIELDS = readJson("blueprint-question-evidence.observed.json");
+const UNAVAILABLE_FIELDS = readJson("blueprint-question-evidence.provider-unavailable.json");
+const asBlueprint = (fields: unknown) => fields as SEOContentBlueprintV1;
+const OBSERVED = questionEvidenceFromBlueprint(asBlueprint(OBSERVED_FIELDS));
+const UNAVAILABLE = questionEvidenceFromBlueprint(asBlueprint(UNAVAILABLE_FIELDS));
 
 interface SectionSpec {
   id: string;
@@ -375,58 +381,88 @@ describe("F-008 FAQ coverage in the structured-content gate", () => {
   });
 });
 
-describe("F-008 FAQ provenance", () => {
+describe("F-008 FAQ provenance (F-005 evidence on the blueprint)", () => {
   const faqRoute = route("home", {}, [
     {
       question: "How do you handle payroll tax registration in a new state?",
       answer: "x",
     },
+    { question: "Can you review our current payroll setup?", answer: "x" },
     { question: "Can you run payroll for contractors?", answer: "x" },
   ]);
 
-  it("labels an observed buyer question with its query, source and capture time", () => {
+  it("labels an item built from an observed question observed, with query, source and capture time", () => {
     expect(faqProvenance(faqRoute, OBSERVED).items).toEqual([
       {
         index: 0,
         question: "How do you handle payroll tax registration in a new state?",
         provenance: {
-          kind: "observed_buyer_question",
+          kind: "observed",
+          question_id: "q-paa-1",
+          observation_kind: "people_also_ask",
           query: "multi-state payroll tax registration",
-          source: "serp_people_also_ask",
+          source: "dataforseo",
           captured_at: "2026-11-20T14:05:00Z",
         },
       },
       {
         index: 1,
-        question: "Can you run payroll for contractors?",
-        provenance: { kind: "inferred_opportunity", basis: "no_matching_observation" },
+        question: "Can you review our current payroll setup?",
+        provenance: { kind: "inferred", basis: "blueprint_question", evidence_status: "observed" },
       },
-    ]);
-  });
-
-  it("never reads provider unavailability as observed questions", () => {
-    const items = faqProvenance(faqRoute, UNAVAILABLE).items;
-    expect(items.map((item) => item.provenance)).toEqual([
-      { kind: "inferred_opportunity", basis: "research_unavailable" },
-      { kind: "inferred_opportunity", basis: "research_unavailable" },
-    ]);
-  });
-
-  it("refuses research that would pass an unobserved question off as observed", () => {
-    const bad: unknown[] = [
-      { status: "observed", questions: [] },
-      { status: "observed", questions: [{ question: "q?", query: "q", source: "serp" }] },
       {
-        status: "unavailable",
-        provider: "p",
-        reason: "r",
-        checked_at: "2026-11-20T00:00:00Z",
-        questions: [],
+        index: 2,
+        question: "Can you run payroll for contractors?",
+        provenance: { kind: "inferred", basis: "writer_opportunity", evidence_status: "observed" },
       },
-      { status: "maybe" },
+    ]);
+  });
+
+  it("provider_unavailable never yields an observed item, even for the same question text", () => {
+    expect(UNAVAILABLE.status).toBe("provider_unavailable");
+    const items = faqProvenance(faqRoute, UNAVAILABLE).items;
+    expect(items.map((item) => item.provenance.kind)).toEqual(["inferred", "inferred", "inferred"]);
+    expect(items[0]?.provenance).toEqual({
+      kind: "inferred",
+      basis: "blueprint_question",
+      evidence_status: "provider_unavailable",
+    });
+  });
+
+  it("a blueprint without the 1.8.0 fields reads as not supplied: everything inferred", () => {
+    const evidence = questionEvidenceFromBlueprint(
+      asBlueprint({ routes: [{ route_id: "home", requirements: [{ questions: [] }] }] }),
+    );
+    expect(evidence.status).toBe("not_supplied");
+    expect(
+      faqProvenance(faqRoute, evidence).items.every((item) => item.provenance.kind === "inferred"),
+    ).toBe(true);
+  });
+
+  it("refuses evidence that would pass an unobserved question off as observed", () => {
+    const observedItem = ((
+      OBSERVED_FIELDS as {
+        routes: Array<{ requirements: Array<{ observed_questions: unknown[] }> }>;
+      }
+    ).routes[0]?.requirements[0]?.observed_questions ?? [])[0];
+    const withStatus = (status: unknown, observed: unknown[]) =>
+      asBlueprint({
+        question_evidence_status: status,
+        routes: [
+          { route_id: "home", requirements: [{ questions: [], observed_questions: observed }] },
+        ],
+      });
+    const bad = [
+      withStatus("provider_unavailable", [observedItem]),
+      withStatus("none_observed", [observedItem]),
+      withStatus(undefined, [observedItem]),
+      withStatus("observed", []),
+      withStatus("observed", [{ ...(observedItem as object), source: "llm" }]),
+      withStatus("observed", [{ ...(observedItem as object), captured_at: "yesterday" }]),
+      withStatus("maybe", []),
     ];
-    for (const value of bad) {
-      expect(() => parseBuyerQuestionResearch(value)).toThrow(BuyerQuestionResearchInvalidError);
+    for (const blueprint of bad) {
+      expect(() => questionEvidenceFromBlueprint(blueprint)).toThrow(QuestionEvidenceInvalidError);
     }
   });
 });
@@ -449,13 +485,32 @@ describe("F-008 end to end on a fake DeepSeek transport", () => {
   };
   const homeContract = contractRoute("home", PAYROLL_FACTS, PROSE_AND_FAQ);
 
-  function contract(): PageContentContractArtifact {
+  /** A sealed blueprint carrying the recorded 1.8.0 question-evidence fields. */
+  function blueprint(fields: unknown): SEOContentBlueprintArtifact {
+    return sealIntelligenceArtifact({
+      artifact_type: "seo_content_blueprint",
+      client_id: "northbeam",
+      build_id: "build-1",
+      producer: { repo: "SEO-Bot", version: "2.0.0" },
+      payload: {
+        schema: WEBSITE_INTELLIGENCE_SCHEMAS.seoContentBlueprint,
+        batch_size: 4,
+        batch_count: 1,
+        ...(fields as object),
+      } as unknown as SEOContentBlueprintV1,
+    });
+  }
+
+  function contract(blueprintRef?: ArtifactRef): PageContentContractArtifact {
     const payload: PageContentContractV1 = {
       schema: WEBSITE_INTELLIGENCE_SCHEMAS.pageContentContract,
       compiler: { name: "website-content-contract-compiler", version: "1.0.0", warnings: [] },
       inputs: {
         website_build_blueprint: dummyRef,
-        seo_content_blueprint: { ...dummyRef, artifact_type: "seo_content_blueprint" },
+        seo_content_blueprint: blueprintRef ?? {
+          ...dummyRef,
+          artifact_type: "seo_content_blueprint",
+        },
         business_facts_digest: "abc",
       },
       routes: [homeContract],
@@ -488,7 +543,8 @@ describe("F-008 end to end on a fake DeepSeek transport", () => {
     },
   ];
 
-  function run(faqs: Faq[], research?: BuyerQuestionResearch) {
+  function run(faqs: Faq[], evidenceFields?: unknown) {
+    const seo = evidenceFields === undefined ? undefined : blueprint(evidenceFields);
     const prompts: string[] = [];
     const { llm } = fakeDeepSeekLlm((request) => {
       if (!isGenerationRequest(request)) return PASSING_VERDICT;
@@ -501,8 +557,8 @@ describe("F-008 end to end on a fake DeepSeek transport", () => {
         {
           client_id: "northbeam",
           build_id: "build-1",
-          page_content_contract: contract(),
-          ...(research ? { buyer_question_research: research } : {}),
+          page_content_contract: contract(seo ? refForArtifact(seo) : undefined),
+          ...(seo ? { seo_content_blueprint: seo } : {}),
         },
         { llm, resume: false },
       ),
@@ -518,26 +574,24 @@ describe("F-008 end to end on a fake DeepSeek transport", () => {
   });
 
   it("seals substantive FAQs and reports each item's provenance beside the package", async () => {
-    const { prompts, result } = run(GOOD_FAQS, OBSERVED);
+    const { prompts, result } = run(GOOD_FAQS, OBSERVED_FIELDS);
     const { evidence } = await result;
-    expect(evidence.buyer_question_research_status).toBe("observed");
+    expect(evidence.question_evidence_status).toBe("observed");
     expect(evidence.faq_provenance?.[0]?.items.map((item) => item.provenance.kind)).toEqual([
-      "observed_buyer_question",
-      "inferred_opportunity",
+      "observed",
+      "inferred",
     ]);
     // The observed questions reach the writer for this route.
     expect(prompts[0]).toContain("observed_buyer_questions");
     expect(prompts[0]).toContain("What happens when an employee moves to another state mid-year?");
   });
 
-  it("under unavailable research every FAQ is inferred and no observed questions are prompted", async () => {
-    const { prompts, result } = run(GOOD_FAQS, UNAVAILABLE);
+  it("under provider_unavailable every FAQ is inferred and no observed questions are prompted", async () => {
+    const { prompts, result } = run(GOOD_FAQS, UNAVAILABLE_FIELDS);
     const { evidence } = await result;
-    expect(evidence.buyer_question_research_status).toBe("unavailable");
+    expect(evidence.question_evidence_status).toBe("provider_unavailable");
     expect(
-      evidence.faq_provenance?.[0]?.items.every(
-        (item) => item.provenance.kind === "inferred_opportunity",
-      ),
+      evidence.faq_provenance?.[0]?.items.every((item) => item.provenance.kind === "inferred"),
     ).toBe(true);
     expect(prompts[0]).not.toContain("observed_buyer_questions");
   });

@@ -1,0 +1,33 @@
+{
+  "question_evidence_status": "observed",
+  "routes": [
+    {
+      "route_id": "home",
+      "requirements": [
+        {
+          "questions": [
+            "Can you review our current payroll setup?"
+          ],
+          "observed_questions": [
+            {
+              "question_id": "q-paa-1",
+              "text": "How do you handle payroll tax registration in a new state?",
+              "kind": "people_also_ask",
+              "query": "multi-state payroll tax registration",
+              "source": "dataforseo",
+              "captured_at": "2026-11-20T14:05:00Z"
+            },
+            {
+              "question_id": "q-rel-2",
+              "text": "What happens when an employee moves to another state mid-year?",
+              "kind": "related_question",
+              "query": "employee relocation payroll withholding",
+              "source": "dataforseo",
+              "captured_at": "2026-11-20T14:05:00Z"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

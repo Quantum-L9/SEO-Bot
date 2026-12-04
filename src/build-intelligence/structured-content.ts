@@ -106,12 +106,12 @@ import {
   type VerifiedJudgeFinding,
 } from "./semantic-judge-report.js";
 import {
-  type BuyerQuestionResearch,
   FAQ_ANSWER_MIN_WORDS,
   FAQ_MIN_ITEMS,
   faqProvenance,
   observedQuestionsPromptBlock,
-  parseBuyerQuestionResearch,
+  type QuestionEvidence,
+  questionEvidenceFromBlueprint,
   type RouteFaqProvenance,
 } from "./structured-content-faq.js";
 import {
@@ -128,14 +128,13 @@ export interface StructuredContentRequest {
   client_id: string;
   build_id: string;
   page_content_contract: PageContentContractArtifact;
-  /** Optional blueprint for search-intent cross-checks during validation. */
-  seo_content_blueprint?: SEOContentBlueprintArtifact;
   /**
-   * Observed buyer questions from the research lane (F-005), or its typed
-   * "unavailable" result. Validated before any spend; absent means the FAQs
-   * are all inferred opportunities (structured-content-faq.ts).
+   * Optional blueprint for search-intent cross-checks during validation. It
+   * also carries the research lane's question evidence (F-005:
+   * `question_evidence_status`, requirement `observed_questions`), which FAQ
+   * provenance and the writer's prompt read (structured-content-faq.ts).
    */
-  buyer_question_research?: BuyerQuestionResearch;
+  seo_content_blueprint?: SEOContentBlueprintArtifact;
 }
 
 /**
@@ -259,13 +258,13 @@ export interface StructuredContentEvidence {
    */
   content_warnings?: StructuredContentWarning[];
   /**
-   * Provenance of every accepted FAQ item, per route in contract order: an
-   * observed buyer question (query, source, capture time) or an inferred
-   * opportunity (F-008). Carried beside the sealed package, never inside it.
+   * Provenance of every accepted FAQ item, per route in contract order:
+   * `observed` (question id, kind, query, source, capture time) or `inferred`
+   * (F-008). Carried beside the sealed package, never inside it.
    */
   faq_provenance?: RouteFaqProvenance[];
-  /** The research status the FAQs were written under; absent when none was supplied. */
-  buyer_question_research_status?: BuyerQuestionResearch["status"];
+  /** The question evidence status the FAQs were written under (F-005). */
+  question_evidence_status?: QuestionEvidence["status"];
   /**
    * Per-route ownership of generation spend. Each route carries its OWN
    * counters, incremented at the LLM boundary once per actual router call — a
@@ -340,12 +339,9 @@ export async function createStructuredContentPackageWithEvidence(
   // ── Lineage first: reject a tampered/invalid/foreign contract BEFORE any
   //    LLM spend. Integrity, identity, and structure are all checked here.
   assertContractUsable(request);
-  // Research evidence is refused before any spend when it could pass an
-  // unobserved question off as observed (F-008).
-  const research =
-    request.buyer_question_research === undefined
-      ? undefined
-      : parseBuyerQuestionResearch(request.buyer_question_research);
+  // Question evidence is refused before any spend when it could pass an
+  // unobserved question off as observed (F-005, F-008).
+  const questionEvidence = questionEvidenceFromBlueprint(request.seo_content_blueprint?.payload);
 
   const llm = deps.llm ?? getDeepSeekBuildIntelligenceLlm();
   const contract = request.page_content_contract.payload;
@@ -489,7 +485,7 @@ export async function createStructuredContentPackageWithEvidence(
     accepted.push(...contentUnits(produced.route, contractRoute));
 
     routes.push(produced.route);
-    faqProvenanceByRoute.push(faqProvenance(produced.route, research));
+    faqProvenanceByRoute.push(faqProvenance(produced.route, questionEvidence, contractRoute));
     verdicts.push(produced.verdict);
     if (produced.repaired) repairedRouteIds.push(contractRoute.route_id);
     schemaFailureCount += produced.schema_failure_count;
@@ -579,7 +575,7 @@ export async function createStructuredContentPackageWithEvidence(
       judge_reports: judgeReports,
       content_warnings: contentWarnings,
       faq_provenance: faqProvenanceByRoute,
-      ...(research ? { buyer_question_research_status: research.status } : {}),
+      question_evidence_status: questionEvidence.status,
       route_results: routeResults,
     },
   };
@@ -1501,7 +1497,10 @@ async function generateRoute(
       ),
       ...routeSpecificFraming(contractRoute, earlierContractRoutes(request, contractRoute)),
       ...renderedSiteRulesBlock(request.page_content_contract.payload, contractRoute.route_id),
-      ...observedQuestionsPromptBlock(request.buyer_question_research, contractRoute.route_id),
+      ...observedQuestionsPromptBlock(
+        questionEvidenceFromBlueprint(request.seo_content_blueprint?.payload),
+        contractRoute.route_id,
+      ),
       ...repairBlock,
     },
     null,

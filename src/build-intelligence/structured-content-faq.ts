@@ -15,58 +15,83 @@
  *      the existing duplication/copy-hygiene gate (content-duplication.ts),
  *      reported as that FAQ section having no substance, so it is repaired once
  *      and otherwise fails the route before the package is sealed — never a
- *      silent empty section. What an answer may claim is
- *      judged by the existing claim grounding, which already reads every FAQ
- *      question and answer (claim-grounding.ts collectRouteText).
+ *      silent empty section. What an answer may claim is judged by the existing
+ *      claim grounding, which already reads every FAQ question and answer
+ *      (claim-grounding.ts collectRouteText).
  *
- *   2. Provenance. Every accepted FAQ item is labelled either an observed buyer
- *      question (the research lane saw it asked: query, source, capture time)
- *      or an inferred opportunity (the writer chose it from the contract). The
- *      label is evidence beside the sealed package, never inside it: the shared
- *      StructuredContentRoute FAQ shape is a bot-interop contract.
+ *   2. Provenance. Every accepted FAQ item is labelled `observed` (built from a
+ *      question the research lane observed: query, source, capture time) or
+ *      `inferred` (from the blueprint's LLM `questions`, or the writer's own
+ *      choice). The label is evidence beside the sealed package, never inside
+ *      it: the shared StructuredContentRoute FAQ shape is a bot-interop contract.
  *
- * Observed-question evidence comes from the research lane (F-005) in the shape
- * BuyerQuestionResearch below. "Provider unavailable" is its own status and
- * carries no questions by construction, so it can never be read as observed
- * questions; an observed result with no questions, or an item without its
- * query, source or capture time, is rejected rather than downgraded.
+ * Observed-question evidence is the research lane's (F-005), carried on the
+ * SEOContentBlueprint the request already supplies, in the CTO-approved shape
+ * that @quantum-l9/bot-interop 1.8.0 adds: `observed_questions` on each route
+ * requirement and `question_evidence_status` on the blueprint. Until 1.8.0 is
+ * on main both are read through the local, optional BlueprintQuestionEvidence
+ * type below. `provider_unavailable` and `none_observed` never yield an
+ * `observed` item; evidence that contradicts its status is refused.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type { PageContentContractRoute, StructuredContentRoute } from "@quantum-l9/bot-interop";
+import type {
+  PageContentContractRoute,
+  SEOContentBlueprintV1,
+  StructuredContentRoute,
+} from "@quantum-l9/bot-interop";
 import { isFaqContractSection } from "./claim-grounding.js";
 
 /* ── F-005 interface (research lane → content intelligence) ─────────────────── */
 
-/** One buyer question the research lane observed being asked. */
-export interface ObservedBuyerQuestion {
-  /** The question as observed. */
-  question: string;
-  /** The search query whose results surfaced it. */
+/**
+ * One question the research lane observed in search results. Local copy of the
+ * @quantum-l9/bot-interop 1.8.0 shape (CTO directive); switch to the import when
+ * 1.8.0 lands on main.
+ */
+export interface ObservedQuestion {
+  question_id: string;
+  text: string;
+  kind: "people_also_ask" | "related_question" | "related_search";
   query: string;
-  /** Where it was observed (e.g. a SERP feature name); never a model's guess. */
-  source: string;
-  /** ISO-8601 capture time of the observation. */
+  source: "dataforseo";
   captured_at: string;
-  /** The route the research lane assigned it to; absent means any route. */
-  route_id?: string;
+}
+
+/** Whether the research lane observed questions, saw none, or could not look. */
+export type QuestionEvidenceStatus = "observed" | "none_observed" | "provider_unavailable";
+
+/**
+ * The 1.8.0 fields as they appear on the blueprint the request carries,
+ * optional until then: the status on the blueprint, observed questions on each
+ * route requirement (beside the inferred LLM `questions`).
+ */
+export interface BlueprintQuestionEvidence {
+  question_evidence_status?: QuestionEvidenceStatus;
+  routes: Array<{
+    route_id: string;
+    requirements: Array<{ questions: string[]; observed_questions?: ObservedQuestion[] }>;
+  }>;
 }
 
 /**
- * The research lane's answer to "what do buyers ask?". `unavailable` means no
- * observation was made (provider down, unconfigured, held); it carries no
- * questions, so nothing downstream can mistake it for an observation.
+ * The question evidence a run is written under. `not_supplied` means the request
+ * carried no blueprint, or one from before bot-interop 1.8.0 (no status).
  */
-export type BuyerQuestionResearch =
-  | { status: "observed"; questions: ObservedBuyerQuestion[] }
-  | { status: "unavailable"; provider: string; reason: string; checked_at: string };
+export interface QuestionEvidence {
+  status: QuestionEvidenceStatus | "not_supplied";
+  /** Observed questions per route id; empty unless status is `observed`. */
+  observed: Map<string, ObservedQuestion[]>;
+  /** The blueprint's inferred (LLM) questions per route id. */
+  inferred: Map<string, string[]>;
+}
 
-/** The research evidence is malformed; it is refused, never coerced. */
-export class BuyerQuestionResearchInvalidError extends Error {
-  readonly code = "BUYER_QUESTION_RESEARCH_INVALID";
+/** The question evidence is malformed or contradicts its status; it is refused. */
+export class QuestionEvidenceInvalidError extends Error {
+  readonly code = "QUESTION_EVIDENCE_INVALID";
   constructor(message: string) {
     super(message);
-    this.name = "BuyerQuestionResearchInvalidError";
+    this.name = "QuestionEvidenceInvalidError";
   }
 }
 
@@ -76,90 +101,106 @@ const nonEmpty = (value: unknown): value is string =>
 const isIsoTime = (value: unknown): value is string =>
   nonEmpty(value) && /^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(value));
 
-/**
- * Validate research evidence at the boundary. Throws on anything that would
- * let an unobserved question pass as observed.
- */
-export function parseBuyerQuestionResearch(value: unknown): BuyerQuestionResearch {
-  const input = value as Record<string, unknown> | null;
-  if (!input || typeof input !== "object") {
-    throw new BuyerQuestionResearchInvalidError("buyer question research is not an object");
-  }
-  if (input.status === "unavailable") {
-    if ("questions" in input) {
-      throw new BuyerQuestionResearchInvalidError(
-        "an unavailable research result must not carry questions",
-      );
-    }
-    if (!nonEmpty(input.provider) || !nonEmpty(input.reason) || !isIsoTime(input.checked_at)) {
-      throw new BuyerQuestionResearchInvalidError(
-        "an unavailable research result needs provider, reason and an ISO-8601 checked_at",
-      );
-    }
-    return {
-      status: "unavailable",
-      provider: input.provider,
-      reason: input.reason,
-      checked_at: input.checked_at,
-    };
-  }
-  if (input.status !== "observed") {
-    throw new BuyerQuestionResearchInvalidError(
-      `unknown buyer question research status: ${JSON.stringify(input.status)}`,
+const OBSERVED_KINDS: ReadonlySet<string> = new Set([
+  "people_also_ask",
+  "related_question",
+  "related_search",
+]);
+const STATUSES: ReadonlySet<string> = new Set([
+  "observed",
+  "none_observed",
+  "provider_unavailable",
+]);
+
+function validObservedQuestion(value: unknown, where: string): ObservedQuestion {
+  const item = value as Record<string, unknown> | null;
+  if (
+    !item ||
+    !nonEmpty(item.question_id) ||
+    !nonEmpty(item.text) ||
+    !nonEmpty(item.query) ||
+    typeof item.kind !== "string" ||
+    !OBSERVED_KINDS.has(item.kind) ||
+    item.source !== "dataforseo" ||
+    !isIsoTime(item.captured_at)
+  ) {
+    throw new QuestionEvidenceInvalidError(
+      `${where} needs question_id, text, a known kind, query, source "dataforseo" and an ISO-8601 captured_at`,
     );
   }
-  if (!Array.isArray(input.questions) || input.questions.length === 0) {
-    throw new BuyerQuestionResearchInvalidError(
-      "an observed research result must carry at least one question; report no observation as unavailable",
-    );
-  }
-  const questions = input.questions.map((raw, index): ObservedBuyerQuestion => {
-    const item = raw as Record<string, unknown>;
-    if (!nonEmpty(item?.question) || !nonEmpty(item.query) || !nonEmpty(item.source)) {
-      throw new BuyerQuestionResearchInvalidError(
-        `observed question ${index} needs question, query and source`,
-      );
-    }
-    if (!isIsoTime(item.captured_at)) {
-      throw new BuyerQuestionResearchInvalidError(
-        `observed question ${index} needs an ISO-8601 captured_at`,
-      );
-    }
-    return {
-      question: item.question,
-      query: item.query,
-      source: item.source,
-      captured_at: item.captured_at,
-      ...(nonEmpty(item.route_id) ? { route_id: item.route_id } : {}),
-    };
-  });
-  return { status: "observed", questions };
+  return item as unknown as ObservedQuestion;
 }
 
-/** The observed questions that belong to a route (assigned to it, or to none). */
-export function observedQuestionsForRoute(
-  research: BuyerQuestionResearch | undefined,
-  routeId: string,
-): ObservedBuyerQuestion[] {
-  if (research?.status !== "observed") return [];
-  return research.questions.filter(
-    (question) => question.route_id === undefined || question.route_id === routeId,
-  );
+/**
+ * Read the question evidence off the request's blueprint, before any spend.
+ * Throws when observed questions appear under a status that says none were
+ * observed (or no status at all), or when `observed` carries none, or any item
+ * is malformed: an unobserved question never passes as observed.
+ */
+export function questionEvidenceFromBlueprint(
+  blueprint: SEOContentBlueprintV1 | undefined,
+): QuestionEvidence {
+  const evidence: QuestionEvidence = {
+    status: "not_supplied",
+    observed: new Map(),
+    inferred: new Map(),
+  };
+  if (!blueprint) return evidence;
+  const payload = blueprint as unknown as BlueprintQuestionEvidence;
+  const status = payload.question_evidence_status;
+  if (status !== undefined && !STATUSES.has(status)) {
+    throw new QuestionEvidenceInvalidError(
+      `unknown question_evidence_status: ${JSON.stringify(status)}`,
+    );
+  }
+  evidence.status = status ?? "not_supplied";
+  let observedCount = 0;
+  for (const route of payload.routes) {
+    const observed: ObservedQuestion[] = [];
+    const inferred: string[] = [];
+    route.requirements.forEach((requirement, index) => {
+      inferred.push(...requirement.questions);
+      const items = requirement.observed_questions ?? [];
+      if (items.length > 0 && status !== "observed") {
+        throw new QuestionEvidenceInvalidError(
+          `route "${route.route_id}" requirement ${index} carries observed_questions under question_evidence_status ${JSON.stringify(status ?? null)}`,
+        );
+      }
+      items.forEach((item, at) => {
+        observed.push(
+          validObservedQuestion(item, `route "${route.route_id}" observed question ${at}`),
+        );
+      });
+    });
+    observedCount += observed.length;
+    evidence.observed.set(route.route_id, observed);
+    evidence.inferred.set(route.route_id, inferred);
+  }
+  if (status === "observed" && observedCount === 0) {
+    throw new QuestionEvidenceInvalidError(
+      'question_evidence_status "observed" with no observed_questions; report it as none_observed',
+    );
+  }
+  return evidence;
 }
 
 /* ── Provenance ─────────────────────────────────────────────────────────────── */
 
 export type FaqItemProvenance =
   | {
-      kind: "observed_buyer_question";
+      kind: "observed";
+      question_id: string;
+      observation_kind: ObservedQuestion["kind"];
       query: string;
-      source: string;
+      source: ObservedQuestion["source"];
       captured_at: string;
     }
   | {
-      kind: "inferred_opportunity";
-      /** Why it is inferred: the research status the route was written under. */
-      basis: "no_matching_observation" | "research_unavailable" | "research_not_supplied";
+      kind: "inferred";
+      /** Where the question came from: the blueprint's LLM questions, or the writer. */
+      basis: "blueprint_question" | "writer_opportunity";
+      /** The research status the route was written under. */
+      evidence_status: QuestionEvidence["status"];
     };
 
 export interface FaqItemRecord {
@@ -193,49 +234,56 @@ function questionTerms(text: string): Set<string> {
 }
 
 /**
- * Whether an FAQ question asks the observed question: the same subject words,
+ * Whether an FAQ question asks the given question: the same subject words,
  * allowing reordering and a changed question word. Both term sets must hold at
  * least two words, and each must contain at least 80% of the other.
  */
-export function asksObservedQuestion(faqQuestion: string, observed: string): boolean {
+export function asksSameQuestion(faqQuestion: string, other: string): boolean {
   const a = questionTerms(faqQuestion);
-  const b = questionTerms(observed);
+  const b = questionTerms(other);
   if (a.size < 2 || b.size < 2) return false;
   let shared = 0;
   for (const term of a) if (b.has(term)) shared += 1;
   return shared / a.size >= 0.8 && shared / b.size >= 0.8;
 }
 
-/** Label each FAQ item of an accepted route with its provenance. */
+/**
+ * Label each FAQ item of an accepted route. An item that asks an observed
+ * question is `observed` (only possible under status `observed`); any other is
+ * `inferred`, from a blueprint question or the writer's own choice.
+ */
 export function faqProvenance(
   route: StructuredContentRoute,
-  research: BuyerQuestionResearch | undefined,
+  evidence: QuestionEvidence,
+  contractRoute?: PageContentContractRoute,
 ): RouteFaqProvenance {
-  const observed = observedQuestionsForRoute(research, route.route_id);
-  const basis: Extract<FaqItemProvenance, { kind: "inferred_opportunity" }>["basis"] =
-    research === undefined
-      ? "research_not_supplied"
-      : research.status === "unavailable"
-        ? "research_unavailable"
-        : "no_matching_observation";
+  const observed =
+    evidence.status === "observed" ? (evidence.observed.get(route.route_id) ?? []) : [];
+  const inferred = [
+    ...(evidence.inferred.get(route.route_id) ?? []),
+    ...(contractRoute?.sections.flatMap((section) => section.content_requirements.questions) ?? []),
+  ];
   return {
     route_id: route.route_id,
     items: route.faqs.map((faq, index) => {
-      const match = observed.find((candidate) =>
-        asksObservedQuestion(faq.question, candidate.question),
-      );
-      return {
-        index,
-        question: faq.question,
-        provenance: match
-          ? {
-              kind: "observed_buyer_question",
-              query: match.query,
-              source: match.source,
-              captured_at: match.captured_at,
-            }
-          : { kind: "inferred_opportunity", basis },
-      };
+      const match = observed.find((candidate) => asksSameQuestion(faq.question, candidate.text));
+      const provenance: FaqItemProvenance = match
+        ? {
+            kind: "observed",
+            question_id: match.question_id,
+            observation_kind: match.kind,
+            query: match.query,
+            source: match.source,
+            captured_at: match.captured_at,
+          }
+        : {
+            kind: "inferred",
+            basis: inferred.some((question) => asksSameQuestion(faq.question, question))
+              ? "blueprint_question"
+              : "writer_opportunity",
+            evidence_status: evidence.status,
+          };
+      return { index, question: faq.question, provenance };
     }),
   };
 }
@@ -303,22 +351,23 @@ export function faqCoverageFindings(
 }
 
 /**
- * Prompt block naming the observed buyer questions for a route, when any. The
- * writer answers them only from the verified facts.
+ * Prompt block naming the observed questions for a route, when the research
+ * lane observed any. The writer answers them only from the verified facts.
  */
 export function observedQuestionsPromptBlock(
-  research: BuyerQuestionResearch | undefined,
+  evidence: QuestionEvidence,
   routeId: string,
 ): Record<string, unknown> {
-  const observed = observedQuestionsForRoute(research, routeId);
+  if (evidence.status !== "observed") return {};
+  const observed = evidence.observed.get(routeId) ?? [];
   if (observed.length === 0) return {};
   return {
     observed_buyer_questions: {
       note:
-        "Buyers were observed asking these questions. Prefer them for this route's faqs, " +
-        "phrased as observed, and answer each only from the verified facts; when the facts " +
-        "cannot answer one, leave it out rather than invent an answer.",
-      questions: observed.map((question) => question.question),
+        "Buyers were observed asking these questions in search results. Prefer them for this " +
+        "route's faqs, phrased as observed, and answer each only from the verified facts; when " +
+        "the facts cannot answer one, leave it out rather than invent an answer.",
+      questions: observed.map((question) => question.text),
     },
   };
 }
