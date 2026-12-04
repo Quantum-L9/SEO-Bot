@@ -26,6 +26,7 @@ import {
   buildResearchSeedPortfolio,
   expandPortfolio,
   expansionPolicyFor,
+  labelSignature,
   type QueryPortfolio,
 } from "../../src/build-intelligence/query-portfolio.js";
 import { createSEOContentBlueprint } from "../../src/build-intelligence/seo-content-blueprint.js";
@@ -228,6 +229,59 @@ describe("F-003: research seeds come from the client's offers, audience and rout
     const b = await createCompetitiveLandscape(request(context), { dataForSeo: thinPort(3) });
     expect(a.evidence.seed_query_count).toBe(12);
     expect(a.artifact.integrity.payload_digest).toBe(b.artifact.integrity.payload_digest);
+  });
+});
+
+describe("F-003 / AUDIT-212-2: navigation labels match however they are spelled", () => {
+  it("one signature per label, independent of case, punctuation, filler words and plural", () => {
+    expect(labelSignature("About")).toBe(labelSignature("About Us"));
+    expect(labelSignature("Contact us")).toBe(labelSignature("Contact"));
+    expect(labelSignature("ABOUT-US!")).toBe(labelSignature("about"));
+    expect(labelSignature("Our Services")).toBe(labelSignature("Service"));
+    expect(labelSignature("Case Studies")).toBe(labelSignature("case study"));
+    expect(labelSignature("Us")).toBeNull();
+  });
+
+  it("drops near-match caller seeds and keeps an offer phrase that contains a label word", async () => {
+    const port = thinPort(3);
+    const { evidence } = await createCompetitiveLandscape(
+      request(
+        nationalB2b({
+          routes: [
+            route("about", "who we are", "About Us"),
+            route("contact", "book a consultation", "Contact"),
+            route("services", "what we deliver", "Services"),
+          ],
+        }),
+        {
+          seed_queries: [
+            { query: "About", intent: "commercial" },
+            { query: "Contact us!", intent: "commercial" },
+            { query: "our service", intent: "commercial" },
+            { query: "contact center CRM transformation", intent: "commercial" },
+          ],
+        },
+      ),
+      { dataForSeo: port },
+    );
+    expect(port.keywords).toContain("contact center crm transformation");
+    expect(
+      port.keywords.filter((k) => ["about", "contact us!", "our service"].includes(k)),
+    ).toEqual([]);
+    expect(evidence.dropped_seeds.map((d) => [d.query, d.route_id])).toEqual([
+      ["about", "about"],
+      ["contact us!", "contact"],
+      ["our service", "services"],
+    ]);
+  });
+
+  it("keeps a declared offer containing a label word", async () => {
+    const port = thinPort(3);
+    await createCompetitiveLandscape(
+      request(nationalB2b({ offers: ["Contact Center CRM Transformation"] })),
+      { dataForSeo: port },
+    );
+    expect(port.keywords[0]).toBe("contact center crm transformation");
   });
 });
 

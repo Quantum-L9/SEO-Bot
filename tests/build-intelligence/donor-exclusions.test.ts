@@ -17,6 +17,7 @@ import {
   type CompetitiveLandscapeRequest,
   createCompetitiveLandscape,
   type DataForSeoOrganicPort,
+  isOperatorExcluded,
 } from "../../src/build-intelligence/competitive-landscape.js";
 import type { OrganicSerpResult } from "../../src/services/dataforseo.js";
 
@@ -149,5 +150,35 @@ describe("F-006: operator exclusions hold through qualification and replacement"
         code: "COMPETITIVE_EVIDENCE_INCOMPLETE",
       },
     );
+  });
+});
+
+describe("F-006 / AUDIT-212-1: an exclusion covers subdomains on label boundaries only", () => {
+  it("matches the domain and its subdomains, never a look-alike suffix", () => {
+    const excluded = new Set(["client-b2b.example"]);
+    expect(isOperatorExcluded("client-b2b.example", excluded)).toBe(true);
+    expect(isOperatorExcluded("blog.client-b2b.example", excluded)).toBe(true);
+    expect(isOperatorExcluded("eu.shop.client-b2b.example", excluded)).toBe(true);
+    expect(isOperatorExcluded("notclient-b2b.example", excluded)).toBe(false);
+    expect(isOperatorExcluded("client-b2b.example.attacker.example", excluded)).toBe(false);
+  });
+
+  it("keeps a look-alike competitor eligible while the client's subdomain is excluded", async () => {
+    const port = new OwnFirstPort(() => [
+      "blog.client-b2b.example",
+      "notclient-b2b.example",
+      "alpha-crm.example",
+      "beta-revops.example",
+    ]);
+    const { artifact } = await createCompetitiveLandscape(request(), { dataForSeo: port });
+    const donors = artifact.payload.selected_donors.map((d) => d.domain);
+    expect(donors).toContain("notclient-b2b.example");
+    expect(
+      donors.filter((d) => d.endsWith(".client-b2b.example") || d === "client-b2b.example"),
+    ).toEqual([]);
+    expect(artifact.payload.exclusions).toContainEqual({
+      domain: "blog.client-b2b.example",
+      reason: "operator_exclusion",
+    });
   });
 });

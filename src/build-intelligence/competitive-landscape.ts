@@ -628,6 +628,19 @@ interface DonorSelection {
 }
 
 /**
+ * An operator exclusion covers the excluded domain and every subdomain of it
+ * (`blog.<own>`, `shop.<own>`): a client's own subdomains are never donors.
+ * Matching is on label boundaries, so `notclient.example` is not covered by
+ * an exclusion of `client.example`.
+ */
+export function isOperatorExcluded(domain: string, exclusions: ReadonlySet<string>): boolean {
+  for (const excluded of exclusions) {
+    if (domain === excluded || domain.endsWith(`.${excluded}`)) return true;
+  }
+  return false;
+}
+
+/**
  * Aggregate observations per normalized domain, qualify every candidate, and
  * select the top `desired` QUALIFIED domains by deterministic visibility.
  */
@@ -687,7 +700,7 @@ function selectDonors(
       best_rank: aggregate.bestRank,
     };
 
-    if (operatorExclusions.has(aggregate.domain)) {
+    if (isOperatorExcluded(aggregate.domain, operatorExclusions)) {
       exclusions.push({ domain: aggregate.domain, reason: "operator_exclusion" });
       ledger.push({
         ...base,
