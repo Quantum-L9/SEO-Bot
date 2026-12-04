@@ -81,3 +81,31 @@ validation:
 - Website-Bot ADR-0002 (SEO-Bot Build-Time Intelligence Boundary), deterministic
   `PageContentContract` compiler
 - ADR-0011 (Search, Reasoning, and Provider Isolation)
+
+## Amendment (2026-12-04, campaign 10: F-008, F-009) — content intelligence gates
+
+SEO-Bot owns content intelligence for every client, so these rules live in the
+existing structured-content gate (`content-duplication.ts` `findContentReport`),
+with no new judge framework:
+
+- **FAQ coverage (F-008).** A route whose contract has an FAQ section needs at
+  least two question-and-answer pairs, each a real question and an answer of
+  at least 12 words. A shortfall is reported as that FAQ section having no
+  substantive content: it is repaired once and otherwise fails the route
+  before the package is sealed. Claim grounding already reads every FAQ.
+- **FAQ provenance (F-008).** Each accepted FAQ item is labelled
+  `observed_buyer_question` (query, source, capture time) or
+  `inferred_opportunity` in run evidence (`faq_provenance`), beside the sealed
+  package: the shared `StructuredContentRoute` FAQ shape is unchanged. Observed
+  questions arrive as `buyer_question_research` (research lane, F-005); an
+  `unavailable` result carries no questions, so it can never read as observed.
+- **Semantic duplication (F-009).** A reworded cross-route repeat and a
+  cross-route FAQ answer fail; only a repeat between two functional sections
+  warns. Information-term overlap (subject words, stemmed, verified-fact words
+  removed) catches paraphrases per unit and per route. A short summary of a
+  topic another route owns passes only with an internal link to that route.
+- **One primary information need per route.** The global route intent plan
+  rejects two routes whose primary queries carry the same subject terms.
+
+Supersedes the campaign 8 tolerance of an exact cross-route FAQ-answer repeat
+and of a cross-route near-duplicate as warnings.
