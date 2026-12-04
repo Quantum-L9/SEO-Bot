@@ -348,6 +348,19 @@ function jsonLdNodes(value: unknown): Record<string, unknown>[] {
   return Array.isArray(graph) ? [node, ...graph.flatMap(jsonLdNodes)] : [node];
 }
 
+/** True only when the @context's host is schema.org itself, not a URL that merely contains it. */
+function isSchemaOrgContext(ctx: unknown): boolean {
+  if (typeof ctx !== "string") return false;
+  try {
+    const { protocol, hostname } = new URL(ctx);
+    return (
+      /^https?:$/.test(protocol) && (hostname === "schema.org" || hostname === "www.schema.org")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function checkJsonLdNode(
   run: VerifierRun,
   url: string,
@@ -355,7 +368,7 @@ function checkJsonLdNode(
   context: unknown,
 ) {
   const ctx = node["@context"] ?? context;
-  if (typeof ctx !== "string" || !/schema\.org/i.test(ctx)) {
+  if (!isSchemaOrgContext(ctx)) {
     run.report("json_ld", url, "no_schema_context", "JSON-LD node has no schema.org @context");
   }
   const nodeUrl = node.url;

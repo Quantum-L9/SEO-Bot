@@ -192,6 +192,16 @@ describe("discoverability verifier — rejects each defect", () => {
     expect(has((await verify(site)).findings, "DISC-JSONLD", "invalid_json")).toBe(true);
   });
 
+  it("JSON-LD whose @context only contains schema.org in another host's URL", async () => {
+    const site = goodSite();
+    const ld = JSON.stringify({
+      "@context": "https://evil.example/schema.org",
+      "@type": "WebPage",
+    });
+    site[`${ORIGIN}/`] = { body: page("/", { jsonLd: [ld] }) };
+    expect(has((await verify(site)).findings, "DISC-JSONLD", "no_schema_context")).toBe(true);
+  });
+
   it("JSON-LD inconsistent with the page origin", async () => {
     const site = goodSite();
     const ld = JSON.stringify({
