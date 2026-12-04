@@ -1,0 +1,12 @@
+# False positives committed in c62041b (campaign 10 lane 2, PR #210). Each is a
+# fake test-fixture value, replaced in a later commit (0a09d14 or 7c92154).
+# Exact fingerprints only: no path or rule wildcards.
+
+# Test fixture: fake IndexNow key in a config object (replaced in 0a09d14).
+c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/services/search-submission.test.ts:generic-api-key:46
+# Test fixture: the same fake IndexNow key in an expected request body (replaced in 0a09d14).
+c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/services/search-submission.test.ts:generic-api-key:104
+# Test fixture: fake OAuth access token in a recorded token response (replaced in 0a09d14).
+c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/services/search-submission.test.ts:generic-api-key:181
+# Test fixture: fake DATABASE_URL with a placeholder password in a config test (replaced in 7c92154).
+c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/core/config-discoverability.test.ts:l9-postgres-url-password:16

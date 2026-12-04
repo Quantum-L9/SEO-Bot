@@ -25,6 +25,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 | [ADR-0017](ADR-0017-deepseek-transport-retry.md) | Bounded Transport Retry in the Direct DeepSeek Adapter | proposed | 2026-11-29 |
 | [ADR-0018](ADR-0018-llm-port-task-profiles.md) | LLM Port with Named Task Profiles (DeepSeek default, router optional) | proposed | 2026-11-29 |
 | [ADR-0019](ADR-0019-semantic-judge-enforcement.md) | Semantic-Judge Enforcement and the Evidence-Bound Judge Report | proposed | 2026-11-29 |
+| [ADR-0020](ADR-0020-mandatory-discoverability.md) | Discoverability Is a Mandatory Product Acceptance Obligation | proposed | 2026-12-04 |
 
 > ADR-0010–ADR-0014 form the `redesign-improve/v1` architecture pack
 > (accepted 2026-08-14). They amend ADR-0001 and ADR-0003; ADR-0001 through

@@ -1,0 +1,249 @@
+{
+  "schema": "l9.discoverability-check-contract/v1",
+  "version": "1.1.0",
+  "owner": "Quantum-L9/Website-Bot",
+  "spec": "docs/campaigns/campaign-10/DISCOVERABILITY_SPEC.md",
+  "consumers": ["Quantum-L9/Website-Bot", "Quantum-L9/SEO-Bot"],
+  "crawlers": [
+    {
+      "token": "Googlebot",
+      "operator": "Google",
+      "kind": "search"
+    },
+    {
+      "token": "Bingbot",
+      "operator": "Microsoft",
+      "kind": "search"
+    },
+    {
+      "token": "DuckDuckBot",
+      "operator": "DuckDuckGo",
+      "kind": "search"
+    },
+    {
+      "token": "Applebot",
+      "operator": "Apple",
+      "kind": "search"
+    },
+    {
+      "token": "Google-Extended",
+      "operator": "Google",
+      "kind": "ai"
+    },
+    {
+      "token": "Applebot-Extended",
+      "operator": "Apple",
+      "kind": "ai"
+    },
+    {
+      "token": "GPTBot",
+      "operator": "OpenAI",
+      "kind": "ai"
+    },
+    {
+      "token": "OAI-SearchBot",
+      "operator": "OpenAI",
+      "kind": "ai"
+    },
+    {
+      "token": "ChatGPT-User",
+      "operator": "OpenAI",
+      "kind": "ai"
+    },
+    {
+      "token": "ClaudeBot",
+      "operator": "Anthropic",
+      "kind": "ai"
+    },
+    {
+      "token": "Claude-SearchBot",
+      "operator": "Anthropic",
+      "kind": "ai"
+    },
+    {
+      "token": "Claude-User",
+      "operator": "Anthropic",
+      "kind": "ai"
+    },
+    {
+      "token": "PerplexityBot",
+      "operator": "Perplexity",
+      "kind": "ai"
+    },
+    {
+      "token": "CCBot",
+      "operator": "Common Crawl",
+      "kind": "ai"
+    }
+  ],
+  "jsonld": {
+    "required_types": ["Organization", "WebSite"],
+    "organization_types": [
+      "Organization",
+      "Corporation",
+      "LocalBusiness",
+      "ProfessionalService",
+      "OnlineBusiness"
+    ],
+    "fact_properties": ["name", "url", "email", "telephone", "sameAs"]
+  },
+  "thresholds": {
+    "min_body_text_chars": 200
+  },
+  "protected_statuses": [401, 403, 404, 410],
+  "checks": [
+    {
+      "id": "robots.present",
+      "class": "robots",
+      "scope": "site",
+      "modes": ["directory", "url"],
+      "requirement": "robots.txt answers 200 at the origin root.",
+      "rejects": ["missing robots.txt"]
+    },
+    {
+      "id": "robots.allows_crawlers",
+      "class": "robots",
+      "scope": "site",
+      "modes": ["directory", "url"],
+      "requirement": "Under RFC 9309 matching, the * group and every contract crawler not listed in the site spec's blocked_crawlers may fetch / and every declared indexable page.",
+      "rejects": ["Disallow: / for all crawlers", "a blocked search or AI crawler"]
+    },
+    {
+      "id": "robots.names_sitemap",
+      "class": "robots",
+      "scope": "site",
+      "modes": ["directory", "url"],
+      "requirement": "robots.txt names at least one Sitemap, and every named Sitemap is an absolute URL on the production origin.",
+      "rejects": ["missing sitemap reference", "relative or wrong-domain sitemap URL"]
+    },
+    {
+      "id": "sitemap.present",
+      "class": "sitemap",
+      "scope": "site",
+      "modes": ["directory", "url"],
+      "requirement": "Every sitemap robots.txt names, and every sitemap a sitemap index lists, answers 200 and parses as a sitemaps.org urlset or sitemapindex.",
+      "rejects": ["missing sitemap"]
+    },
+    {
+      "id": "sitemap.urls_on_origin",
+      "class": "sitemap",
+      "scope": "site",
+      "modes": ["directory", "url"],
+      "requirement": "Every <loc> is an absolute URL on the production origin: no preview host, no other domain.",
+      "rejects": ["wrong domain in the sitemap", "preview-host URL in the sitemap"]
+    },
+    {
+      "id": "sitemap.exact_indexable_set",
+      "class": "sitemap",
+      "scope": "site",
+      "modes": ["directory", "url"],
+      "requirement": "The set of sitemap URLs equals the set of declared indexable canonical URLs: none missing, no private, noindex, protected or undeclared URL.",
+      "rejects": ["incomplete sitemap", "noindex or private URL in the sitemap"]
+    },
+    {
+      "id": "page.public_200",
+      "class": "access",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "Every declared public page (indexable or not, not protected) answers an anonymous request with 200 and no redirect.",
+      "rejects": ["login wall on a public page", "redirecting public page"]
+    },
+    {
+      "id": "page.no_login_wall",
+      "class": "access",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "A public page carries no WWW-Authenticate challenge and its HTML has no password field.",
+      "rejects": ["login wall on a public page"]
+    },
+    {
+      "id": "page.canonical",
+      "class": "canonical",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "Every indexable page has exactly one <link rel=canonical>, and its href is the absolute URL of that page on the production origin.",
+      "rejects": [
+        "missing canonical",
+        "relative canonical",
+        "cross-origin canonical",
+        "canonical that is not self-referencing",
+        "more than one canonical"
+      ]
+    },
+    {
+      "id": "page.indexing_directives",
+      "class": "indexing",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "meta robots and X-Robots-Tag agree on noindex, and an indexable page carries noindex in neither.",
+      "rejects": [
+        "accidental noindex in meta",
+        "accidental noindex in header",
+        "meta and header disagree"
+      ]
+    },
+    {
+      "id": "page.no_js_content",
+      "class": "content",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "With no script executed, every indexable page has a non-empty h1, at least min_body_text_chars of body text outside script, style and template, and an <a href> to another declared indexable page (when the site has more than one).",
+      "rejects": ["JavaScript-only content"]
+    },
+    {
+      "id": "jsonld.valid",
+      "class": "structured_data",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "Every application/ld+json block on an indexable page parses as JSON.",
+      "rejects": ["invalid JSON-LD"]
+    },
+    {
+      "id": "jsonld.required_types",
+      "class": "structured_data",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "Every indexable page's JSON-LD includes a node of an organization type and a WebSite node.",
+      "rejects": ["missing Organization", "missing WebSite"]
+    },
+    {
+      "id": "jsonld.facts",
+      "class": "structured_data",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "On organization and WebSite nodes, every fact property present equals the value the site spec declares; a property the spec does not declare is a violation. Values are identical across pages.",
+      "rejects": ["fact absent from the site spec", "inconsistent JSON-LD across pages"]
+    },
+    {
+      "id": "noindex.respected",
+      "class": "indexing",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "A declared public non-indexable page may answer 200; it carries noindex in meta robots or X-Robots-Tag, and it is not in the sitemap.",
+      "rejects": [
+        "public non-indexable page without noindex",
+        "non-indexable page listed in the sitemap"
+      ]
+    },
+    {
+      "id": "protected.access_denied",
+      "class": "access",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "A declared private page never answers an anonymous request with 200. URL mode: the status is one of protected_statuses, or a redirect whose target is not the page itself; noindex never satisfies this. Directory mode: the route must not be in the artifact, unless the site spec names the access mechanism that enforces it, in which case access is NOT_RUN and URL mode is the proof.",
+      "rejects": [
+        "private page served anonymously",
+        "private page protected only by noindex",
+        "private route shipped in the artifact with no declared access mechanism"
+      ]
+    },
+    {
+      "id": "protected.not_listed",
+      "class": "access",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "A declared private page is not in the sitemap.",
+      "rejects": ["private page listed in the sitemap"]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "_provenance": {
+    "source": "Quantum-L9/Website-Bot PR #400, docs/evidence/campaign-10/20261204-production-launch/ (outcome.md; receipts/anonymous-access.json and anonymous-access-rerun.json)",
+    "recorded": "Values copied from the receipts: the served base URL, the five routes, each route's canonical href, the launch-patch robots.txt and sitemap.xml contents, and that every route answered 200 anonymously with no meta robots.",
+    "synthesized": "Page bodies are minimal HTML built around the recorded canonical hrefs; the receipts do not store full HTML. The www host's body stands in for 'the previous Express site' that outcome.md reports www still serves; its actual title and heading were not recorded.",
+    "never_live": "Tests replay this fixture through an in-memory fetch double. No request reaches quantum-ai-partners.vercel.app or www.quantumaipartners.com."
+  },
+  "servedOrigin": "https://quantum-ai-partners.vercel.app",
+  "canonicalOrigin": "https://www.quantumaipartners.com",
+  "routes": ["/", "/crm-transformation/", "/revops/", "/how-it-works/", "/contact/"],
+  "robotsTxt": "User-agent: *\nAllow: /\nSitemap: https://www.quantumaipartners.com/sitemap.xml\n",
+  "previousSiteHtml": "<!doctype html><html><head><title>Previous site</title></head><body><h1>Previous Express site</h1></body></html>"
+}
