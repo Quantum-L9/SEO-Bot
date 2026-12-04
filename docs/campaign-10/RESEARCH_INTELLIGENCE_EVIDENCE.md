@@ -87,3 +87,12 @@ Failing before: the new tests copied onto `origin/main` @ `60be611` and run ther
 | `tests/build-intelligence/donor-exclusions.test.ts` (F-006 pin)                | 4 passed                                       | 4 passed    |
 
 `make test-fast`: 79 files, 1524 tests passed. Full suite NOT RUN in chat; CI owns it.
+
+## Audit repair (CTO REMEDIATE, audit verdict FAIL at `d14a93b`)
+
+| Finding                                                                                      | Repair                                                                                                                                                                                    | Evidence                                                                                                     |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| AUDIT-212-1 (F-006): `blog.<excluded>` was selected as a donor                               | `isOperatorExcluded`: an exclusion covers the domain and every subdomain, on label boundaries (`notclient-b2b.example` stays eligible)                                                    | fails on `207d0d3`, passes now; plus a look-alike negative case and a unit test                              |
+| AUDIT-212-2 (F-003): "About" vs label "About Us" and "Contact us" vs "Contact" were searched | `labelSignature`: a caller seed is dropped when its sorted set of words equals a label's after lower-casing, punctuation removal, filler words (us, our, the, page, …) and singular forms | fails on `207d0d3`, passes now; "contact center CRM transformation" is kept as a caller seed and as an offer |
+
+bot-interop 1.8.0 is unchanged (digest `57b61604b472d2c8f150ac8241a465ad401895d4d38a8916bacff2a0b3b5bb8a`).

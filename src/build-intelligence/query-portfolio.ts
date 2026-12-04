@@ -25,6 +25,7 @@ import type {
   CompetitiveLandscapeV1,
   ServiceAreaModel,
 } from "@quantum-l9/bot-interop";
+import { byCodeUnit } from "./ordering.js";
 
 export type QueryIntent = CompetitiveLandscapeV1["query_portfolio"][number]["intent"];
 export type PortfolioQuery = CompetitiveLandscapeV1["query_portfolio"][number];
@@ -232,13 +233,59 @@ export function buildResearchSeedPortfolio(
 }
 
 /** Normalised navigation label → the first route carrying it. */
+/**
+ * Words a navigation label carries that do not change what it names
+ * ("Contact Us", "About Our Company Page"). Normalisation only: this is not a
+ * keyword list and nothing here is ever searched.
+ */
+const LABEL_FILLER_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "the",
+  "of",
+  "to",
+  "for",
+  "our",
+  "us",
+  "we",
+  "me",
+  "my",
+  "your",
+  "page",
+]);
+
+/** Deterministic singular form of one lower-case word. */
+function singular(word: string): string {
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && /(?:ss|x|ch|sh)es$/.test(word)) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) return word.slice(0, -1);
+  return word;
+}
+
+/**
+ * What a navigation label names, independent of case, punctuation, filler
+ * words, word order and singular/plural: the sorted set of its remaining
+ * words. Two phrases are the same label only when their signatures are equal,
+ * so an offer that merely contains a label word ("contact center CRM
+ * transformation" against "Contact") is a different phrase.
+ */
+export function labelSignature(text: string): string | null {
+  const words = normalizeQueryText(text)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && !LABEL_FILLER_WORDS.has(word))
+    .map(singular);
+  return words.length > 0 ? [...new Set(words)].sort(byCodeUnit).join(" ") : null;
+}
+
+/** Navigation-label signature → the first route carrying it. */
 function navigationLabels(
   routes: CompetitiveLandscapeResearchContext["routes"],
 ): Map<string, string> {
   const labels = new Map<string, string>();
   for (const route of routes) {
-    const label = normalizeQueryText(route.label ?? "");
-    if (label && !labels.has(label)) labels.set(label, route.route_id);
+    const signature = labelSignature(route.label ?? "");
+    if (signature && !labels.has(signature)) labels.set(signature, route.route_id);
   }
   return labels;
 }
@@ -278,7 +325,8 @@ function acceptCallerSeeds(
     const query = normalizeQueryText(seed.query);
     if (!query || seen.has(query)) continue;
     seen.add(query);
-    const routeId = labels.get(query);
+    const signature = labelSignature(query);
+    const routeId = signature ? labels.get(signature) : undefined;
     if (routeId === undefined) accepted.push({ seed, rule: "seed" });
     else dropped.push({ query, reason: "navigation_label", route_id: routeId });
   }
