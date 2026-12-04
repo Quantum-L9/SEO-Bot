@@ -738,3 +738,79 @@ describe("build-intelligence — structured-content admits a contract carrying q
     );
   });
 });
+
+describe("build-intelligence — structured-content persists its content plan (campaign 10)", () => {
+  it("persists the incoming page_content_contract beside the sealed package", async () => {
+    const producer = await import("../../src/build-intelligence/structured-content.js");
+    const store = await import("../../src/build-intelligence/store.js");
+    const contract = sealIntelligenceArtifact({
+      artifact_type: "page_content_contract",
+      client_id: "client-1",
+      build_id: "build-1",
+      producer: { repo: "Website-Bot", version: "1.0.0" },
+      payload: {
+        schema: WEBSITE_INTELLIGENCE_SCHEMAS.pageContentContract,
+        compiler: { name: "website-content-contract-compiler", version: "1.0.0", warnings: [] },
+        inputs: {
+          website_build_blueprint: {
+            artifact_type: "website_build_blueprint",
+            artifact_id: "a",
+            payload_digest: "b",
+          },
+          seo_content_blueprint: {
+            artifact_type: "seo_content_blueprint",
+            artifact_id: "a",
+            payload_digest: "b",
+          },
+          business_facts_digest: "c",
+        },
+        routes: [],
+      },
+    });
+    const pkg = sealIntelligenceArtifact({
+      artifact_type: "structured_content_package",
+      client_id: "client-1",
+      build_id: "build-1",
+      producer: { repo: "SEO-Bot", version: "2.0.0" },
+      payload: {
+        schema: WEBSITE_INTELLIGENCE_SCHEMAS.structuredContentPackage,
+        page_content_contract_ref: {
+          artifact_type: "page_content_contract",
+          artifact_id: contract.artifact_id,
+          payload_digest: contract.integrity.payload_digest,
+        },
+        routes: [],
+        validation: {
+          seo_blueprint_passed: true,
+          contract_passed: true,
+          unsupported_claims: [],
+          failed_requirements: [],
+        },
+        route_evidence: [],
+      },
+    });
+    vi.mocked(producer.createStructuredContentPackageWithEvidence).mockResolvedValueOnce({
+      artifact: pkg,
+      evidence: {
+        route_count: 0,
+        generation_llm_calls: 0,
+        semantic_validation_llm_calls: 0,
+        repair_attempts: 0,
+        schema_failure_count: 0,
+        repaired_route_ids: [],
+        route_results: [],
+      },
+    } as never);
+    vi.mocked(store.persistIntelligenceArtifact).mockClear();
+    await app.inject({
+      method: "POST",
+      url: "/api/build-intelligence/structured-content",
+      headers: AUTH,
+      payload: { client_id: "client-1", build_id: "build-1", page_content_contract: contract },
+    });
+    const persisted = vi
+      .mocked(store.persistIntelligenceArtifact)
+      .mock.calls.map(([artifact]) => (artifact as { artifact_type: string }).artifact_type);
+    expect(persisted).toEqual(["structured_content_package", "page_content_contract"]);
+  });
+});
