@@ -54,6 +54,7 @@ import {
   seoBlueprintBatchOutputTokens,
   seoBlueprintGlobalIntentOutputTokens,
 } from "../services/seo-blueprint-output-budget.js";
+import { queryTerms } from "./content-duplication.js";
 import {
   type BuildIntelligenceLlm,
   DeepSeekTransportError,
@@ -159,6 +160,18 @@ function normalizeQuery(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+/**
+ * A route's primary information need, as a comparable key: the stemmed subject
+ * terms of its primary query, ordered (content-duplication queryTerms).
+ * "crm consulting" and "consulting for CRMs" are one need, so two routes cannot
+ * own it (campaign 10: one primary information need per route). A query with
+ * no subject term keys on its normalized text.
+ */
+export function informationNeedKey(primaryQuery: string): string {
+  const terms = [...queryTerms(primaryQuery)].sort();
+  return terms.length > 0 ? terms.join(" ") : normalizeQuery(primaryQuery);
+}
+
 export function chunkRoutes<T>(routes: T[], size: number = SEO_BLUEPRINT_BATCH_SIZE): T[][] {
   const chunks: T[][] = [];
   for (let index = 0; index < routes.length; index += size) {
@@ -185,6 +198,7 @@ function parseGlobalRouteIntentPlan(
   }
   const seenIds = new Set<string>();
   const seenQueries = new Set<string>();
+  const seenNeeds = new Map<string, string>();
   for (const intent of parsed) {
     if (!requestedIds.has(intent.route_id)) {
       throw new Error(`Global intent plan has unexpected route_id: ${intent.route_id}`);
@@ -198,6 +212,16 @@ function parseGlobalRouteIntentPlan(
       throw new Error(`Global intent plan has duplicate primary_query: "${intent.primary_query}"`);
     }
     seenQueries.add(normalized);
+    // One primary information need per route: a reworded query is the same need.
+    const need = informationNeedKey(intent.primary_query);
+    const owner = seenNeeds.get(need);
+    if (owner !== undefined) {
+      throw new Error(
+        `Global intent plan gives routes "${owner}" and "${intent.route_id}" the same primary information need ` +
+          `("${intent.primary_query}"); give each route its own primary_query and let the other summarize and link to it`,
+      );
+    }
+    seenNeeds.set(need, intent.route_id);
   }
   return parsed;
 }

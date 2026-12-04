@@ -106,6 +106,15 @@ import {
   type VerifiedJudgeFinding,
 } from "./semantic-judge-report.js";
 import {
+  type BuyerQuestionResearch,
+  FAQ_ANSWER_MIN_WORDS,
+  FAQ_MIN_ITEMS,
+  faqProvenance,
+  observedQuestionsPromptBlock,
+  parseBuyerQuestionResearch,
+  type RouteFaqProvenance,
+} from "./structured-content-faq.js";
+import {
   type AcceptedRouteRecord,
   fileStructuredContentResumeStore,
   priorDigest,
@@ -121,6 +130,12 @@ export interface StructuredContentRequest {
   page_content_contract: PageContentContractArtifact;
   /** Optional blueprint for search-intent cross-checks during validation. */
   seo_content_blueprint?: SEOContentBlueprintArtifact;
+  /**
+   * Observed buyer questions from the research lane (F-005), or its typed
+   * "unavailable" result. Validated before any spend; absent means the FAQs
+   * are all inferred opportunities (structured-content-faq.ts).
+   */
+  buyer_question_research?: BuyerQuestionResearch;
 }
 
 /**
@@ -244,6 +259,14 @@ export interface StructuredContentEvidence {
    */
   content_warnings?: StructuredContentWarning[];
   /**
+   * Provenance of every accepted FAQ item, per route in contract order: an
+   * observed buyer question (query, source, capture time) or an inferred
+   * opportunity (F-008). Carried beside the sealed package, never inside it.
+   */
+  faq_provenance?: RouteFaqProvenance[];
+  /** The research status the FAQs were written under; absent when none was supplied. */
+  buyer_question_research_status?: BuyerQuestionResearch["status"];
+  /**
    * Per-route ownership of generation spend. Each route carries its OWN
    * counters, incremented at the LLM boundary once per actual router call — a
    * package total is never divided by a route count, and no route's
@@ -317,6 +340,12 @@ export async function createStructuredContentPackageWithEvidence(
   // ── Lineage first: reject a tampered/invalid/foreign contract BEFORE any
   //    LLM spend. Integrity, identity, and structure are all checked here.
   assertContractUsable(request);
+  // Research evidence is refused before any spend when it could pass an
+  // unobserved question off as observed (F-008).
+  const research =
+    request.buyer_question_research === undefined
+      ? undefined
+      : parseBuyerQuestionResearch(request.buyer_question_research);
 
   const llm = deps.llm ?? getDeepSeekBuildIntelligenceLlm();
   const contract = request.page_content_contract.payload;
@@ -340,6 +369,7 @@ export async function createStructuredContentPackageWithEvidence(
   const repairedRouteIds: string[] = [];
   const resumedRouteIds: string[] = [];
   const routeResults: StructuredContentRouteResult[] = [];
+  const faqProvenanceByRoute: RouteFaqProvenance[] = [];
   let schemaFailureCount = 0;
   // Copy already accepted on earlier routes of this package. Generation is
   // sequential per route, so each route is checked against everything before it.
@@ -459,6 +489,7 @@ export async function createStructuredContentPackageWithEvidence(
     accepted.push(...contentUnits(produced.route, contractRoute));
 
     routes.push(produced.route);
+    faqProvenanceByRoute.push(faqProvenance(produced.route, research));
     verdicts.push(produced.verdict);
     if (produced.repaired) repairedRouteIds.push(contractRoute.route_id);
     schemaFailureCount += produced.schema_failure_count;
@@ -547,6 +578,8 @@ export async function createStructuredContentPackageWithEvidence(
       judge_enforcement: enforcement,
       judge_reports: judgeReports,
       content_warnings: contentWarnings,
+      faq_provenance: faqProvenanceByRoute,
+      ...(research ? { buyer_question_research_status: research.status } : {}),
       route_results: routeResults,
     },
   };
@@ -1468,6 +1501,7 @@ async function generateRoute(
       ),
       ...routeSpecificFraming(contractRoute, earlierContractRoutes(request, contractRoute)),
       ...renderedSiteRulesBlock(request.page_content_contract.payload, contractRoute.route_id),
+      ...observedQuestionsPromptBlock(request.buyer_question_research, contractRoute.route_id),
       ...repairBlock,
     },
     null,
@@ -1519,7 +1553,8 @@ export function mechanicsTermsToAvoid(contractRoute: PageContentContractRoute): 
 function sectionInstructions(section: RouteRequirementChecklist["sections"][number]): string[] {
   const lines = [
     section.is_faq
-      ? `This FAQ section renders the route-level faqs: its blocks plus the route's faqs (questions and answers) must together contain at least ${section.min_words} words, so give the route real faqs.`
+      ? `This FAQ section renders the route-level faqs: its blocks plus the route's faqs (questions and answers) must together contain at least ${section.min_words} words, so give the route real faqs: ` +
+        `at least ${FAQ_MIN_ITEMS} question-and-answer pairs, each question ending with "?" and each answer at least ${FAQ_ANSWER_MIN_WORDS} words, answered only from the verified facts. Never leave the faqs empty.`
       : `Write at least ${section.min_words} words of prose in this section's blocks.`,
   ];
   if (section.entities.length > 0) {
