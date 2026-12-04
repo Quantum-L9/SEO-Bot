@@ -176,9 +176,13 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     enabled: true,
   },
   // ── Campaign 10: mandatory universal discoverability (ADR-0020) ──────────
-  // All four reach an external service (the client's live origin, search
-  // engines, DataForSEO, an answer engine), so all ship DISABLED. Submission is
-  // additionally dry-run unless SEARCH_SUBMISSION_DRY_RUN=false.
+  // The read-only verifier is ENABLED (operator acceptance decision): it fans out
+  // to every active client, and each run proceeds only for a client whose
+  // clientConfig.discoverability.capabilities.verify is true (off when absent).
+  // It reads only the client's own declared hosts, anonymously, through the
+  // outbound guard, and spends nothing. Submission and the paid rank and
+  // citation monitors stay DISABLED; submission is also dry-run unless
+  // SEARCH_SUBMISSION_DRY_RUN=false.
   {
     name: "vitals:verify-discoverability",
     module: "web-vitals",
@@ -186,7 +190,7 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     handler: "verifyClientDiscoverability",
     clientScoped: true,
     tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 0 },
-    enabled: false,
+    enabled: true,
   },
   {
     name: "serp:submit-for-indexing",

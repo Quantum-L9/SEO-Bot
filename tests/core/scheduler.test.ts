@@ -307,17 +307,27 @@ describe("Scheduler.addJob — deduplication key", () => {
   });
 });
 
-// ── Campaign 10: discoverability jobs ship disabled (ADR-0020) ────────────────
-describe("discoverability jobs — disabled by default", () => {
-  const DISCOVERABILITY_JOBS = [
-    "vitals:verify-discoverability",
+// ── Campaign 10: discoverability jobs (ADR-0020) ─────────────────────────────
+// The read-only verifier is enabled globally and gated per client
+// (capabilities.verify); the jobs that reach a paid or external engine stay off.
+describe("discoverability jobs — verifier enabled, external-call jobs disabled", () => {
+  const VERIFIER = "vitals:verify-discoverability";
+  const DISABLED_JOBS = [
     "serp:submit-for-indexing",
     "serp:discoverability-rank-monitor",
     "aeo:discoverability-citation-monitor",
   ];
 
-  it("registers each job, client-scoped and disabled", () => {
-    for (const name of DISCOVERABILITY_JOBS) {
+  it("registers each job client-scoped; only the verifier is enabled", () => {
+    const verifier = jobDefinitions.find((j) => j.name === VERIFIER);
+    expect(verifier?.enabled).toBe(true);
+    expect(verifier?.clientScoped).toBe(true);
+    expect(verifier?.tokenBudget).toEqual({
+      maxFastTokensPerRun: 0,
+      maxStrategicTokensPerRun: 0,
+      cooldownMinutes: 0,
+    });
+    for (const name of DISABLED_JOBS) {
       const def = jobDefinitions.find((j) => j.name === name);
       expect(def, name).toBeDefined();
       expect(def?.enabled, name).toBe(false);
@@ -325,11 +335,13 @@ describe("discoverability jobs — disabled by default", () => {
     }
   });
 
-  it("schedules none of them", async () => {
+  it("schedules the verifier on its cron and none of the disabled jobs", async () => {
     bull.queueAdds.length = 0;
     await new Scheduler().start();
-    const scheduled = bull.queueAdds.filter((a) => a.opts?.repeat).map((a) => a.name);
-    for (const name of DISCOVERABILITY_JOBS) expect(scheduled).not.toContain(name);
+    const repeats = bull.queueAdds.filter((a) => a.opts?.repeat);
+    expect(repeats.find((a) => a.name === VERIFIER)?.opts.repeat.pattern).toBe("30 */12 * * *");
+    const scheduled = repeats.map((a) => a.name);
+    for (const name of DISABLED_JOBS) expect(scheduled).not.toContain(name);
   });
 
   it("allows on-demand triggering only of the read-only verifier", () => {
