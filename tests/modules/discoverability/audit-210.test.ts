@@ -131,3 +131,30 @@ describe("AUDIT-210-4: the contract loader refuses a contract that calls a 2xx a
     expect(() => parseDiscoverabilityContract(JSON.stringify(raw), contractPath)).toThrow();
   });
 });
+
+describe("AUDIT-210-5: the post-deploy verifier is scheduled; the per-client flag is the only switch", () => {
+  // CTO ANSWER (operator standard: never depend on an operator remembering).
+  // vitals:verify-discoverability ships with its global job enabled, and only
+  // clientConfig.discoverability.capabilities.verify turns it on for a client.
+  // Submission and the paid monitors keep their disabled / dry-run defaults.
+  it("vitals:verify-discoverability is an enabled job definition", async () => {
+    const { jobDefinitions } = await import("../../../src/core/scheduler.js");
+    const verify = jobDefinitions.find((j) => j.name === "vitals:verify-discoverability");
+    expect(verify?.enabled).toBe(true);
+  });
+
+  it("the verifier still skips a client whose capability flag is absent", async () => {
+    const { capabilityGate } = await import(
+      "../../../src/modules/web-vitals/discoverability-job.js"
+    );
+    const log = { info: () => undefined };
+    expect(capabilityGate({ clientId: "c1", clientConfig: {} }, "verify", log)).toBe(false);
+    expect(
+      capabilityGate(
+        { clientId: "c1", clientConfig: { discoverability: { capabilities: { verify: true } } } },
+        "verify",
+        log,
+      ),
+    ).toBe(true);
+  });
+});
