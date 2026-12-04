@@ -28,6 +28,7 @@ import {
   runTransportVerification,
 } from "../../../src/modules/web-vitals/discoverability-job.js";
 import {
+  apexWwwTwin,
   insecureSubresources,
   TRANSPORT_CHECK_IDS,
   type TransportDeps,
@@ -368,6 +369,16 @@ describe("(e) canonical-domain redirect", () => {
   });
 });
 
+describe("(e) which host is the apex/www twin", () => {
+  it("derives the twin only where an apex/www pair exists or is declared", () => {
+    expect(apexWwwTwin("www.site.example", [])).toBe("site.example");
+    expect(apexWwwTwin("site.example", [])).toBe("www.site.example");
+    expect(apexWwwTwin("shop.site.example", [])).toBeNull();
+    expect(apexWwwTwin("example.co.uk", [])).toBeNull();
+    expect(apexWwwTwin("example.co.uk", ["www.example.co.uk"])).toBe("www.example.co.uk");
+  });
+});
+
 describe("(f) mixed content", () => {
   it("http: subresources on an https page fail, each listed", async () => {
     const insecure = page("/about/").replace(
@@ -397,10 +408,12 @@ describe("(f) mixed content", () => {
       <script src="//a.example/protocol-relative.js"></script>
       <div style="background-image: url(http://a.example/4.png)"></div>
       <link rel="canonical" href="http://a.example/not-a-subresource">
+      <link rel="apple-touch-icon-precomposed" href="http://a.example/5.png">
       <a href="http://a.example/a-link">link</a>
       <img src="https://a.example/secure.png">`;
     expect(insecureSubresources(html)).toEqual([
       "http://a.example/1.png",
+      "http://a.example/5.png",
       "http://a.example/3.png",
       "http://a.example/4.png",
     ]);

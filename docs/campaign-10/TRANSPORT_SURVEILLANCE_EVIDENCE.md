@@ -51,3 +51,10 @@ undeclared host; apex not redirected; mixed content (stylesheet, icon, inline CS
 srcset, inline style); HSTS absent; notification severity, silence on a clean report.
 
 `make test-fast`: 77 files, 1523 tests passed. Full suite NOT RUN in chat; CI owns it.
+
+## Audit repair (auditor findings at `44f9bc5`)
+
+| Finding                                                                          | Repair                                                                                                                                                     | Evidence                                                                                            |
+| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| AUDIT-213-1 (e): an apex/www twin was invented for a sub-domain canonical host   | `apexWwwTwin`: a `www.` host's twin is its apex; otherwise the `www.` twin is checked only for a two-label apex or a declared alias. No twin, no (e) probe | fails on `b679423`, passes now; unit cases for `www.`, apex, sub-domain, `co.uk` and declared alias |
+| AUDIT-213-2 (f): `apple-touch-icon` and `mask-icon` links were not mixed content | any `rel` token containing `icon` counts, as does `stylesheet`                                                                                             | fails on `b679423`, passes now; `apple-touch-icon-precomposed` added                                |

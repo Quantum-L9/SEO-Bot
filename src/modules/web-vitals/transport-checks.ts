@@ -136,14 +136,29 @@ interface Probe {
   body: string;
 }
 
+/**
+ * The apex/www twin of the canonical host, or null when there is none. A
+ * `www.` host's twin is its apex. Otherwise the www twin exists only for a
+ * two-label apex (`site.example`) or when the client declares it as an alias:
+ * a sub-domain canonical (`shop.site.example`) has no invented
+ * `www.shop.site.example`, and without a public-suffix list an apex under a
+ * multi-label suffix is covered only through its declared alias.
+ */
+export function apexWwwTwin(canonicalHost: string, aliases: readonly string[]): string | null {
+  if (canonicalHost.startsWith("www.")) return canonicalHost.slice(4);
+  const www = `www.${canonicalHost}`;
+  if (aliases.includes(www)) return www;
+  return canonicalHost.split(".").length === 2 ? www : null;
+}
+
 class TransportRun {
   readonly findings: TransportFinding[] = [];
   readonly certificates: CertificateObservation[] = [];
   readonly origin: URL;
   readonly canonicalHost: string;
   readonly aliases: string[];
-  /** www ↔ apex twin of the canonical host. */
-  readonly counterpartHost: string;
+  /** www ↔ apex twin of the canonical host, when one exists (see apexWwwTwin). */
+  readonly counterpartHost: string | null;
   readonly policy: OutboundPolicy;
   readonly timeoutMs: number;
   hsts: TransportReport["hsts"] = null;
@@ -157,11 +172,10 @@ class TransportRun {
     this.origin = new URL(spec.origin);
     this.canonicalHost = this.origin.hostname.toLowerCase();
     this.aliases = [...hostSet(spec.aliases)].filter((h) => h !== this.canonicalHost);
-    this.counterpartHost = this.canonicalHost.startsWith("www.")
-      ? this.canonicalHost.slice(4)
-      : `www.${this.canonicalHost}`;
+    this.counterpartHost = apexWwwTwin(this.canonicalHost, this.aliases);
+    const twin = this.counterpartHost ? [this.counterpartHost] : [];
     this.policy = {
-      allowedHosts: hostSet([this.canonicalHost, ...this.aliases, this.counterpartHost]),
+      allowedHosts: hostSet([this.canonicalHost, ...this.aliases, ...twin]),
       fetchImpl: deps.fetchImpl,
       lookup: deps.lookup,
       allowLoopback: deps.allowLoopback,
@@ -454,6 +468,7 @@ async function checkHttpsEnforced(run: TransportRun, host: string): Promise<void
 }
 
 async function checkCanonicalHostRedirect(run: TransportRun): Promise<void> {
+  if (!run.counterpartHost) return;
   const start = `https://${run.counterpartHost}/`;
   const target = `https://${run.canonicalHost}/`;
   const chain = await followTo(run, start, target);
@@ -509,9 +524,11 @@ export function insecureSubresources(html: string): string[] {
     if (isInsecure(src)) found.push(String(src).trim());
   });
   $("link[href]").each((_, el) => {
-    const rel = new Set(($(el).attr("rel") ?? "").toLowerCase().split(/\s+/));
+    // Any icon the browser fetches: icon, shortcut icon, apple-touch-icon(-precomposed), mask-icon.
+    const rel = ($(el).attr("rel") ?? "").toLowerCase().split(/\s+/);
+    const fetched = rel.some((token) => token === "stylesheet" || token.includes("icon"));
     const href = $(el).attr("href");
-    if ((rel.has("stylesheet") || rel.has("icon")) && isInsecure(href)) {
+    if (fetched && isInsecure(href)) {
       found.push(String(href).trim());
     }
   });
