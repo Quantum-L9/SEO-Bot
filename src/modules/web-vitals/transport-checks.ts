@@ -147,6 +147,8 @@ class TransportRun {
   readonly policy: OutboundPolicy;
   readonly timeoutMs: number;
   hsts: TransportReport["hsts"] = null;
+  /** Last-seen certificates read for check (c); null when the store could not be read. */
+  previousCertificates: CertificateObservation[] | null = null;
 
   constructor(
     readonly spec: SiteSpec,
@@ -346,8 +348,9 @@ function checkExpiry(run: TransportRun, url: string, cert: CertificateObservatio
   const warnDays = run.deps.warnDays ?? DEFAULT_CERT_WARN_DAYS;
   const criticalDays = run.deps.criticalDays ?? DEFAULT_CERT_CRITICAL_DAYS;
   const daysLeft = (Date.parse(cert.validTo) - run.now().getTime()) / DAY_MS;
-  if (daysLeft >= warnDays) return;
+  // Critical first: a critical window at or beyond the warning window still fires.
   const critical = daysLeft <= criticalDays;
+  if (!critical && daysLeft >= warnDays) return;
   run.add({
     checkId: TRANSPORT_CHECK_IDS.certificateExpiry,
     url,
@@ -364,6 +367,7 @@ async function checkCertificateChange(run: TransportRun): Promise<void> {
   let previous: CertificateObservation[] | null;
   try {
     previous = await stateStore.lastCertificates(clientId);
+    run.previousCertificates = previous ?? [];
   } catch (error) {
     run.notRun(
       TRANSPORT_CHECK_IDS.certificateChanged,
@@ -537,7 +541,6 @@ async function checkPages(run: TransportRun): Promise<void> {
       run.notRun(TRANSPORT_CHECK_IDS.noMixedContent, url, res);
       continue;
     }
-    if (url === `${run.origin.origin}/`) recordHsts(run, url, res);
     if (res.status !== 200) continue;
     const insecure = insecureSubresources(res.body);
     if (insecure.length > 0) {
@@ -551,8 +554,17 @@ async function checkPages(run: TransportRun): Promise<void> {
   }
 }
 
-/** HSTS is recorded either way; its absence is an informational finding. */
-function recordHsts(run: TransportRun, url: string, res: Probe) {
+/**
+ * HSTS on the canonical origin root, probed on its own so it is recorded
+ * whatever pages the spec declares. Its absence is an informational finding.
+ */
+async function checkHsts(run: TransportRun): Promise<void> {
+  const url = `${run.origin.origin}/`;
+  const res = await run.probe(url);
+  if (typeof res === "string") {
+    run.notRun(TRANSPORT_CHECK_IDS.hsts, url, res);
+    return;
+  }
   const value = res.headers.get("strict-transport-security");
   run.hsts = value ? { present: true, value } : { present: false };
   if (value) return;
@@ -577,12 +589,21 @@ export async function verifyTransport(
   await checkCertificateChange(run);
   for (const host of [run.canonicalHost, ...run.aliases]) await checkHttpsEnforced(run, host);
   await checkCanonicalHostRedirect(run);
+  await checkHsts(run);
   await checkPages(run);
 
   const checkedAt = run.now().toISOString();
-  if (deps.stateStore && deps.clientId && run.certificates.length > 0) {
+  // Only after a successful read: the record is the previous state with this
+  // run's verified hosts replaced, so a host that failed today keeps its
+  // last-seen certificate for the next comparison.
+  if (deps.stateStore && deps.clientId && run.previousCertificates && run.certificates.length > 0) {
+    const observed = new Set(run.certificates.map((cert) => cert.host));
+    const merged = [
+      ...run.previousCertificates.filter((cert) => !observed.has(cert.host)),
+      ...run.certificates,
+    ];
     try {
-      await deps.stateStore.recordCertificates(deps.clientId, run.certificates, checkedAt);
+      await deps.stateStore.recordCertificates(deps.clientId, merged, checkedAt);
     } catch (error) {
       run.notRun(
         TRANSPORT_CHECK_IDS.certificateChanged,

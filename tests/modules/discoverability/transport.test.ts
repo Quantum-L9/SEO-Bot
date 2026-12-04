@@ -98,13 +98,14 @@ async function run(
     certs?: Record<string, Pem>;
     deps?: Partial<TransportDeps>;
     requests?: RecordedRequest[];
+    spec?: typeof spec;
   } = {},
 ) {
   const { port, server } = await sniServer(
     options.certs ?? { [CANONICAL]: goodLeaf, [APEX]: goodLeaf },
   );
   servers.push(server);
-  return verifyTransport(spec, {
+  return verifyTransport(options.spec ?? spec, {
     fetchImpl: fakeFetch(options.site ?? transportSite(), options.requests),
     lookup: loopbackLookup,
     allowLoopback: true,
@@ -191,6 +192,17 @@ describe("(b) expiry window", () => {
     expect(report.status).toBe("fail");
   });
 
+  it("a critical window wider than the warning window still fires", async () => {
+    const leaf = pki.issue(caOne, [CANONICAL, APEX], days(-1), days(6));
+    const report = await run({
+      certs: { [CANONICAL]: leaf, [APEX]: goodLeaf },
+      deps: { warnDays: 5, criticalDays: 7 },
+    });
+    expect(byCheck(report.findings, TRANSPORT_CHECK_IDS.certificateExpiry)).toMatchObject([
+      { status: "fail", severity: "critical" },
+    ]);
+  });
+
   it("the window is configurable", async () => {
     const leaf = pki.issue(caOne, [CANONICAL, APEX], days(-1), days(20));
     const certs = { [CANONICAL]: leaf, [APEX]: goodLeaf };
@@ -222,6 +234,27 @@ describe("(c) certificate change between runs", () => {
     });
     expect(second.status).toBe("pass");
     expect(store.rows).toHaveLength(2);
+  });
+
+  it("a host that failed one run keeps its last-seen certificate for the next", async () => {
+    const store = new MemoryTransportStateStore();
+    const deps = { stateStore: store, clientId: "client-1" };
+    await run({ deps });
+    const canonicalOnly = pki.issue(caOne, [CANONICAL], days(-1), days(90));
+    const broken = await run({ certs: { [CANONICAL]: goodLeaf, [APEX]: canonicalOnly }, deps });
+    expect(byCheck(broken.findings, TRANSPORT_CHECK_IDS.certificateValid)).toHaveLength(1);
+    expect(
+      store.rows
+        .at(-1)
+        ?.certificates.map((c) => c.host)
+        .sort(),
+    ).toEqual([APEX, CANONICAL]);
+
+    const reissued = pki.issue(caTwo, [APEX], days(-1), days(90));
+    const back = await run({ certs: { [CANONICAL]: goodLeaf, [APEX]: reissued }, deps });
+    expect(byCheck(back.findings, TRANSPORT_CHECK_IDS.certificateChanged)).toMatchObject([
+      { url: `https://${APEX}/`, status: "info" },
+    ]);
   });
 
   it("an unchanged certificate records nothing new to report", async () => {
@@ -375,6 +408,19 @@ describe("(f) mixed content", () => {
 });
 
 describe("(g) HSTS", () => {
+  it("is recorded from the origin root even when the spec declares no public homepage", async () => {
+    const report = await run({
+      spec: siteSpec({
+        aliases: [APEX],
+        pages: [
+          { path: "/", indexable: false, protected: true },
+          { path: "/about/", indexable: true },
+        ],
+      }),
+    });
+    expect(report.hsts).toEqual({ present: true, value: HSTS });
+  });
+
   it("absent HSTS is recorded and reported as informational", async () => {
     const site = { ...transportSite(), [`${ORIGIN}/`]: { body: page("/") } };
     const report = await run({ site });
