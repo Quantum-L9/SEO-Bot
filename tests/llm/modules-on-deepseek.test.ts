@@ -233,6 +233,41 @@ describe("migrated modules run on DeepSeek with no router keys", () => {
 
   it("AEO FAQ optimization (aeo-content)", async () => {
     reply = "[]";
+    // FAQ optimization runs on the route-owned content plan (campaign 10): one
+    // sealed PageContentContract row and one observed un-cited query. Every
+    // select resolves to these rows; each reader keeps the rows of its shape.
+    dbRows.rows = [
+      {
+        payload: {
+          routes: [
+            {
+              route_id: "roofing",
+              path: "/roofing",
+              purpose: "service",
+              search_context: {
+                primary_intent: "commercial",
+                secondary_intents: [],
+                primary_query: "metal roofing installation",
+                supporting_queries: [],
+                topics: [],
+                entities: [],
+              },
+              business_facts: [],
+              forbidden_claims: [],
+              sections: [
+                {
+                  section_id: "faq",
+                  component_class: "faq",
+                  slots: ["faq"],
+                  content_requirements: { questions: [] },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      { query: "how long does metal roofing installation take", cited: false },
+    ];
     await handlers(registerAeoHandlers as never).get("aeo:optimize-faqs")?.(
       job({ clientId: CLIENT, clientDomain: "a.example", clientConfig: {} }),
     );
