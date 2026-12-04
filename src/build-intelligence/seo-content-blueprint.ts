@@ -55,9 +55,11 @@ import {
   seoBlueprintGlobalIntentOutputTokens,
 } from "../services/seo-blueprint-output-budget.js";
 import {
+  BudgetExhaustedError,
   type BuildIntelligenceLlm,
   DeepSeekTransportError,
   getDeepSeekBuildIntelligenceLlm,
+  SpendLedgerIoError,
 } from "./deepseek-llm.js";
 import { PRODUCER } from "./producer.js";
 import {
@@ -739,6 +741,8 @@ async function collectDonorMetrics(
         external_links: metrics.externalLinks,
       });
     } catch (error) {
+      // A spend refusal is a hard stop for the build, not a failed page.
+      if (error instanceof BudgetExhaustedError || error instanceof SpendLedgerIoError) throw error;
       logger.warn(
         { url: obs.url, error: error instanceof Error ? error.message : String(error) },
         "Donor page-content pull failed; skipping this URL",

@@ -13,6 +13,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  type CompetitiveLandscapeV1,
+  sealIntelligenceArtifact,
+  WEBSITE_INTELLIGENCE_SCHEMAS,
+} from "@quantum-l9/bot-interop";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -51,6 +56,7 @@ import {
   createDeepSeekBuildIntelligenceLlm,
 } from "../../src/build-intelligence/deepseek-llm.js";
 import { dataForSeoSpendGate } from "../../src/build-intelligence/provider-spend.js";
+import { createSEOContentBlueprint } from "../../src/build-intelligence/seo-content-blueprint.js";
 import {
   buildSpendSummary,
   type DirectSpendCeilings,
@@ -221,6 +227,73 @@ describe("per-build ceiling: a hard stop before every dispatch, retries included
     post.mockRejectedValueOnce(transient()).mockResolvedValueOnce(serpResponse(0.004));
     await gatedClient("build-open").getOrganicSerp({ keyword: "crm consulting" });
     expect(post).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a spend refusal stops the build", () => {
+  it("the blueprint's donor evidence fetch does not skip past a refusal", async () => {
+    const payload: CompetitiveLandscapeV1 = {
+      schema: WEBSITE_INTELLIGENCE_SCHEMAS.competitiveLandscape,
+      market: { niche: "crm", country: "United States", language: "English", device: "desktop" },
+      query_portfolio: [{ query_id: "q1", query: "crm", intent: "commercial", weight: 1 }],
+      observations: [
+        {
+          observation_id: "q1-o1",
+          query_id: "q1",
+          rank: 1,
+          url: "https://alpha.example/crm",
+          domain: "alpha.example",
+          observed_at: "2026-12-04T00:00:00.000Z",
+          source: "dataforseo",
+        },
+      ],
+      domains: [
+        {
+          domain: "alpha.example",
+          aggregate_visibility: 1,
+          qualifying_query_ids: ["q1"],
+          observation_ids: ["q1-o1"],
+        },
+      ],
+      selected_donors: [
+        { domain: "alpha.example", aggregate_visibility: 1, observation_ids: ["q1-o1"] },
+      ],
+      exclusions: [],
+      evidence_complete: true,
+      ranking_llm_calls: 0,
+    };
+    const landscape = sealIntelligenceArtifact({
+      artifact_type: "competitive_landscape",
+      client_id: "client-1",
+      build_id: "build-stop",
+      producer: { repo: "SEO-Bot", version: "2.1.0" },
+      payload,
+    });
+    const llm = {
+      strategizeJson: vi.fn(() => {
+        throw new Error("no model call may follow a spend refusal");
+      }),
+    };
+    await expect(
+      createSEOContentBlueprint(
+        {
+          client_id: "client-1",
+          build_id: "build-stop",
+          competitive_landscape: landscape,
+          routes: [{ route_id: "home", path: "/", purpose: "primary landing" }],
+          business_facts: [],
+        },
+        {
+          llm: llm as never,
+          dataForSeo: {
+            async getPageContent() {
+              throw new BudgetExhaustedError("Budget exhausted: build ceiling; not dispatched");
+            },
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(BudgetExhaustedError);
+    expect(llm.strategizeJson).not.toHaveBeenCalled();
   });
 });
 
