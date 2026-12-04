@@ -381,6 +381,21 @@ export class DataForSeoClient {
   }
 
   /**
+   * Every HTTP call, retries included, is reserved at its price-table estimate
+   * before it is sent; a refusal propagates as is and nothing is dispatched.
+   */
+  private reserveCall(endpoint: string, data: unknown[]): string | undefined {
+    return this.spend?.reserve(endpoint, estimateDataForSeoCostUsd(endpoint, data));
+  }
+
+  /** Reconcile a reserved call to the cost the response reports, when it reports one. */
+  private settleCall(reservation: string | undefined, result: DataForSeoResponse): void {
+    if (reservation !== undefined && typeof result.cost === "number") {
+      this.spend?.settle(reservation, result.cost);
+    }
+  }
+
+  /**
    * `budget.remaining` is the number of HTTP calls the caller may still spend;
    * each call here consumes one, and a transport retry is taken only while the
    * budget allows it. Callers that pass no budget get MAX_DATAFORSEO_ATTEMPTS.
@@ -392,15 +407,11 @@ export class DataForSeoClient {
   ): Promise<DataForSeoResponse> {
     for (let attempt = 1; attempt <= MAX_DATAFORSEO_ATTEMPTS && budget.remaining > 0; attempt++) {
       budget.remaining--;
-      // Every HTTP call, retries included, is reserved before it is sent; a
-      // refusal propagates as is and nothing is dispatched.
-      const reservation = this.spend?.reserve(endpoint, estimateDataForSeoCostUsd(endpoint, data));
+      const reservation = this.reserveCall(endpoint, data);
       try {
         const result = await this.requestOnce(endpoint, data);
         this.attemptLog.push({ endpoint, attempt, status: "ok", retry: false });
-        if (reservation !== undefined && typeof result.cost === "number") {
-          this.spend?.settle(reservation, result.cost);
-        }
+        this.settleCall(reservation, result);
         return result;
       } catch (error) {
         // Provider/task-level errors (the 20000-status guard above) are

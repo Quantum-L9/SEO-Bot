@@ -157,11 +157,13 @@ export function registerBuildSpendReporting(
   app: FastifyInstance,
   deps: SpendAdmissionDeps = {},
 ): void {
-  app.addHook("onSend", async (request, reply, payload) => {
+  app.addHook("onSend", (request, reply, payload, done) => {
     const route = request.routeOptions?.url ?? "";
-    if (!PRODUCER_PATHS.has(route) || reply.statusCode === 400) return payload;
     const id = identity(request);
-    if (!id) return payload;
+    if (!PRODUCER_PATHS.has(route) || reply.statusCode === 400 || !id) {
+      done(null, payload);
+      return;
+    }
     try {
       reply.header(
         BUILD_SPEND_HEADER,
@@ -170,10 +172,10 @@ export function registerBuildSpendReporting(
     } catch {
       // No summary rather than a failed response.
     }
-    return payload;
+    done(null, payload);
   });
 
-  app.get(BUILD_SPEND_PATH, async (request, reply) => {
+  app.get(BUILD_SPEND_PATH, (request, reply) => {
     const query = request.query as { client_id?: string; build_id?: string };
     const clientId = query.client_id?.trim();
     const buildId = query.build_id?.trim();

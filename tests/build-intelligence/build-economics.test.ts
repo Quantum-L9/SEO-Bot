@@ -130,11 +130,11 @@ describe("DataForSEO price table (official pricing, retrieved 2026-12-04)", () =
   });
 
   it("returns null where the price cannot be bounded in advance", () => {
-    expect(estimateDataForSeoCostUsd("/backlinks/summary/live", [{ target: "a.example" }])).toBe(
-      null,
-    );
-    expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", max_crawl_pages: 3 }])).toBe(null);
-    expect(estimateDataForSeoCostUsd("/keywords_data/google/search_volume/live", [{}])).toBe(null);
+    expect(
+      estimateDataForSeoCostUsd("/backlinks/summary/live", [{ target: "a.example" }]),
+    ).toBeNull();
+    expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", max_crawl_pages: 3 }])).toBeNull();
+    expect(estimateDataForSeoCostUsd("/keywords_data/google/search_volume/live", [{}])).toBeNull();
   });
 
   it("cites its sources", () => {

@@ -211,7 +211,12 @@ const sameBuild =
 /** The latest ceiling the build was admitted with, if any. */
 function ceilingOf(ledger: LedgerFile, clientId: string, buildId: string): number | undefined {
   if (!buildId) return undefined;
-  return ledger.buildCeilings.filter(sameBuild(clientId, buildId)).at(-1)?.usd;
+  const matches = sameBuild(clientId, buildId);
+  for (let i = ledger.buildCeilings.length - 1; i >= 0; i -= 1) {
+    const ceiling = ledger.buildCeilings[i];
+    if (ceiling && matches(ceiling)) return ceiling.usd;
+  }
+  return undefined;
 }
 
 interface PeriodTotals {

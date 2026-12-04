@@ -421,7 +421,7 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
   //    preflight consumes this before the expensive pipeline begins.
   registerBuildSpendReporting(app);
 
-  app.get("/api/build-intelligence/preflight", async (request, reply) => {
+  app.get("/api/build-intelligence/preflight", (request, reply) => {
     const buildSpend = preflightBuildSpend(request);
     if ("error" in buildSpend) {
       return reply.status(400).send({ error: "invalid build ceiling", detail: buildSpend.error });
@@ -448,7 +448,7 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
     // artifact envelope; best-effort — a persistence failure never fails the
     // response.
     persistAuditEvidence("preflight", report);
-    return report;
+    return reply.send(report);
   });
 
   // 1. CompetitiveLandscape — deterministic, zero-LLM SERP ranking truth.
