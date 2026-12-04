@@ -115,6 +115,21 @@ describe("DataForSEO price table (official pricing, retrieved 2026-12-04)", () =
     expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm" }])).toBe(0.002);
     expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", depth: 15 }])).toBe(0.004);
     expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "site:example.com crm" }])).toBe(0.01);
+    // Every documented operator, read after DataForSEO's decoding (+ is a space, %XX decoded).
+    for (const keyword of [
+      "cache:example.com",
+      "definition:crm",
+      "site%3Aexample.com crm",
+      "crm+site%3Aexample.com",
+      "(intitle:crm)",
+      "ALLINURL:crm",
+    ]) {
+      expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword, depth: 20 }])).toBe(0.02);
+    }
+    expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm website audit", depth: 20 }])).toBe(
+      0.004,
+    );
+    expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm %E0%A4%A" }])).toBeNull();
     expect(
       estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", calculate_rectangles: true }]),
     ).toBe(0.004);

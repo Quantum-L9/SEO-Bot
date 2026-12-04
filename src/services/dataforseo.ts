@@ -181,15 +181,36 @@ export const DATAFORSEO_PRICE_TABLE = {
 const ORGANIC_BASE_USD =
   DATAFORSEO_PRICE_TABLE.endpoints["/serp/google/organic/live/advanced"].base_usd;
 const PAA_CLICK_USD = 0.00015;
+/**
+ * The operators DataForSEO lists as billed ×5 (organic live advanced, `keyword`
+ * field): allinanchor, allintext, allintitle, allinurl, cache, define,
+ * definition, filetype, id, inanchor, info, intext, intitle, inurl, link, site.
+ */
 const SEARCH_OPERATOR =
-  /(?:^|\s)(?:site|inurl|intitle|intext|filetype|link|define|id|info|inanchor|allinurl|allintitle|allintext|allinanchor):/i;
+  /(?:^|[^a-z])(?:allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|intitle|inurl|link|site):/i;
+
+/**
+ * The keyword as DataForSEO reads it: `+` is a space and the rest is
+ * percent-decoded. Null when it cannot be decoded, so the call is unpriced.
+ */
+function decodedKeyword(keyword: string): string | null {
+  try {
+    return decodeURIComponent(keyword.replace(/\+/g, " "));
+  } catch {
+    return null;
+  }
+}
 
 function organicTaskUsd(task: Record<string, unknown>): number | null {
   // Crawling further SERP pages is billed per returned page, which is unknown here.
   if (task.max_crawl_pages !== undefined) return null;
   const depth = typeof task.depth === "number" && task.depth > 0 ? task.depth : 10;
   let usd = ORGANIC_BASE_USD * Math.ceil(depth / 10);
-  if (typeof task.keyword === "string" && SEARCH_OPERATOR.test(task.keyword)) usd *= 5;
+  if (typeof task.keyword === "string") {
+    const keyword = decodedKeyword(task.keyword);
+    if (keyword === null) return null;
+    if (SEARCH_OPERATOR.test(keyword)) usd *= 5;
+  }
   for (const flag of [
     "calculate_rectangles",
     "load_async_ai_overview",
