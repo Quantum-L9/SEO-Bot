@@ -83,7 +83,7 @@ Failing before: the new tests copied onto `origin/main` @ `60be611` and run ther
 | ------------------------------------------------------------------------------ | ---------------------------------------------- | ----------- |
 | `tests/build-intelligence/research-intelligence.test.ts` (F-003, F-004, F-005) | 16 failed, 1 passed (the legacy-unchanged pin) | 17 passed   |
 | `tests/build-intelligence/dataforseo-serp-questions.test.ts` (F-005 provider)  | 3 failed                                       | 3 passed    |
-| `tests/api/build-intelligence.test.ts` research_context block                  | 1 failed, 2 passed (400 paths)                 | 3 passed    |
+| `tests/api/build-intelligence-research-context.test.ts` (F-003 request)        | 2 failed, 2 passed (the 400 paths)             | 4 passed    |
 | `tests/build-intelligence/donor-exclusions.test.ts` (F-006 pin)                | 4 passed                                       | 4 passed    |
 
 `make test-fast`: 79 files, 1524 tests passed. Full suite NOT RUN in chat; CI owns it.
