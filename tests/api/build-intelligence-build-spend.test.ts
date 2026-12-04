@@ -148,7 +148,7 @@ describe("build-intelligence API: per-build ceiling and spend summary", () => {
     const bad = await app.inject({
       method: "GET",
       url: "/api/build-intelligence/preflight",
-      headers: { ...AUTH, [BUILD_CEILING_HEADER]: "-2" },
+      headers: { ...AUTH, [BUILD_CEILING_HEADER]: "0" },
     });
     expect(bad.statusCode).toBe(400);
   });

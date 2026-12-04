@@ -29,8 +29,6 @@ import {
 export const BUILD_CEILING_HEADER = "x-l9-build-ceiling-usd";
 export const BUILD_SPEND_HEADER = "x-l9-build-spend";
 export const BUILD_SPEND_PATH = "/api/build-intelligence/build-spend";
-/** A ceiling above this is a malformed header, not a budget. */
-export const MAX_BUILD_CEILING_USD = 10_000;
 
 const PRODUCER_PATHS = new Set([
   "/api/build-intelligence/competitive-landscape",
@@ -51,12 +49,12 @@ export function parseBuildCeiling(
   const raw = Array.isArray(value) ? value : [value];
   if (raw.length !== 1) return { error: `${BUILD_CEILING_HEADER} must appear once` };
   const text = (raw[0] ?? "").trim();
-  if (!/^\d+(?:\.\d+)?$/.test(text)) {
-    return { error: `${BUILD_CEILING_HEADER} must be a non-negative decimal USD amount` };
-  }
+  // A decimal USD amount greater than 0 with at most 4 decimal places (CTO ANSWER Q11).
   const usd = Number(text);
-  if (!Number.isFinite(usd) || usd > MAX_BUILD_CEILING_USD) {
-    return { error: `${BUILD_CEILING_HEADER} must be at most ${MAX_BUILD_CEILING_USD}` };
+  if (!/^\d+(?:\.\d{1,4})?$/.test(text) || !Number.isFinite(usd) || usd <= 0) {
+    return {
+      error: `${BUILD_CEILING_HEADER} must be a decimal USD amount greater than 0 with at most 4 decimal places`,
+    };
   }
   return { usd };
 }

@@ -297,6 +297,50 @@ describe("a spend refusal stops the build", () => {
   });
 });
 
+describe("DataForSEO spend is reconciled to the provider-reported cost", () => {
+  it("a settled call counts at its reported cost toward the build ceiling", async () => {
+    setBuildCeiling({ dir, clientId: "client-1", buildId: "build-recon", usd: 0.006, now: NOW });
+    post.mockResolvedValue(serpResponse(0.002));
+    const client = gatedClient("build-recon");
+    await client.getOrganicSerp({ keyword: "crm consulting" });
+    // Reserved 0.004, reported 0.002: the second 0.004 reservation fits only because of it.
+    await client.getOrganicSerp({ keyword: "revops consulting" });
+    expect(post).toHaveBeenCalledTimes(2);
+    await expect(client.getOrganicSerp({ keyword: "crm audit" })).rejects.toBeInstanceOf(
+      BudgetExhaustedError,
+    );
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it("an unsettled call keeps counting at its reservation", async () => {
+    setBuildCeiling({
+      dir,
+      clientId: "client-1",
+      buildId: "build-unsettled",
+      usd: 0.006,
+      now: NOW,
+    });
+    post.mockResolvedValue(serpResponse());
+    const client = gatedClient("build-unsettled");
+    await client.getOrganicSerp({ keyword: "crm consulting" });
+    await expect(client.getOrganicSerp({ keyword: "revops consulting" })).rejects.toBeInstanceOf(
+      BudgetExhaustedError,
+    );
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciled cost also counts toward DAILY_SPEND_CAP", async () => {
+    post.mockResolvedValue(serpResponse(0.001));
+    const client = gatedClient("build-daily", { ...ROOMY, dailyUsd: 0.005 });
+    await client.getOrganicSerp({ keyword: "crm consulting" });
+    await client.getOrganicSerp({ keyword: "revops consulting" });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(
+      buildSpendSummary({ dir, clientId: "client-1", buildId: "build-daily" }).actual_usd,
+    ).toBe(0.002);
+  });
+});
+
 describe("unknown prices fail closed under a ceiling", () => {
   it("refuses an unpriced DataForSEO call before it is sent", async () => {
     setBuildCeiling({ dir, clientId: "client-1", buildId: "build-unpriced", usd: 5, now: NOW });
@@ -411,7 +455,7 @@ describe("admission and the per-build summary returned to Website-Bot", () => {
 
   it("refuses a malformed ceiling and records nothing", async () => {
     const server = await app();
-    for (const value of ["-1", "abc", "1e3", "20000"]) {
+    for (const value of ["-1", "0", "0.00001", "abc", "1e3", ".5"]) {
       const res = await server.inject({
         method: "POST",
         url: "/api/build-intelligence/competitive-landscape",
@@ -427,9 +471,14 @@ describe("admission and the per-build summary returned to Website-Bot", () => {
     await server.close();
   });
 
-  it("parses the header strictly", () => {
+  it("parses the header strictly: a decimal above 0 with at most 4 decimal places", () => {
     expect(parseBuildCeiling(undefined)).toEqual({ usd: undefined });
     expect(parseBuildCeiling("0.75")).toEqual({ usd: 0.75 });
+    expect(parseBuildCeiling("0.0001")).toEqual({ usd: 0.0001 });
+    expect(parseBuildCeiling("25000")).toEqual({ usd: 25000 });
+    for (const bad of ["0", "0.0000", "1.12345", "-0.5", "1,5", " ", "Infinity"]) {
+      expect(parseBuildCeiling(bad)).toHaveProperty("error");
+    }
     expect(parseBuildCeiling(["1", "2"])).toHaveProperty("error");
   });
 });

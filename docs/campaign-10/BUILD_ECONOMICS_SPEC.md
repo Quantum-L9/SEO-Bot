@@ -55,3 +55,23 @@ recorded with source and date.
 
 GMP phases 0 to 6. The full suite is NOT RUN in chat; CI owns it. The PR records
 failing-before and passing-after evidence.
+
+## Interface (CTO ANSWER Q11: request headers, no payload field)
+
+Headers leave the sealed request and response payload digests untouched. bot-interop gets
+constants for them in its next patch; this PR does not change `packages/bot-interop`.
+
+| Header                   | Direction                                                                                                                   | Rule                                                                                                                                                                                    |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `x-l9-build-ceiling-usd` | request, on every build-intelligence endpoint (preflight, competitive-landscape, seo-content-blueprint, structured-content) | a decimal USD amount greater than 0 with at most 4 decimal places, otherwise HTTP 400. Absent: today's behaviour, no per-build ceiling; DAILY_SPEND_CAP and the period caps still apply |
+| `x-l9-build-spend`       | response, on every producer response                                                                                        | the build's `l9.build-spend-summary/v1`, compact JSON                                                                                                                                   |
+
+- The build is identified by the request body's `client_id` and `build_id`, which every
+  producer request already carries; there is no separate build-id header. Preflight has no
+  build, so it validates and echoes the ceiling and advertises both headers, the summary
+  path and the price-table version under `capabilities.build_spend`.
+- The summary is also readable at `GET /api/build-intelligence/build-spend?client_id=&build_id=`.
+- DataForSEO counts toward the per-build ceiling and DAILY_SPEND_CAP (and the other period
+  caps). Each call is reserved at its price-table estimate before dispatch, then
+  reconciled to the provider-reported cost when the response carries one. An unknown price
+  fails closed when a ceiling is set.

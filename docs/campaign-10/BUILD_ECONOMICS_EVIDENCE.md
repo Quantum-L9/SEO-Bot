@@ -6,7 +6,7 @@ Lane `c10-economics-sb`. Spec: [`BUILD_ECONOMICS_SPEC.md`](BUILD_ECONOMICS_SPEC.
 
 | Direction             | Carrier                                                                                                                           | Shape                                                           |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Website-Bot → SEO-Bot | request header `x-l9-build-ceiling-usd` on preflight, landscape, blueprint, structured content                                    | decimal USD, 0 to 10000                                         |
+| Website-Bot → SEO-Bot | request header `x-l9-build-ceiling-usd` on preflight, landscape, blueprint, structured content                                    | decimal USD > 0, at most 4 decimal places (else 400)            |
 | SEO-Bot → Website-Bot | response header `x-l9-build-spend` on every producer response, and `GET /api/build-intelligence/build-spend?client_id=&build_id=` | `l9.build-spend-summary/v1`                                     |
 | Discovery             | preflight `capabilities.build_spend`                                                                                              | header names, summary path, price-table version, echoed ceiling |
 
@@ -26,8 +26,10 @@ makes no provider call, so it validates and echoes the ceiling without recording
 - A spend refusal ends the build: the landscape propagates it, structured content treats it
   as terminal, and the blueprint's donor-evidence fetch now rethrows it instead of skipping
   the URL.
-- After a call, its actual cost is appended as a settlement: DataForSEO's own `cost` field,
-  or DeepSeek's reported usage priced from its table. Caps stay on the reservations.
+- After a call, its actual cost is appended as a settlement. A DataForSEO call then counts
+  toward every cap at its provider-reported `cost` (reconciliation, CTO ANSWER Q11); an
+  unsettled call keeps counting at its reservation. DeepSeek's usage-priced cost is
+  reported in the summary only, and its calls keep counting at their reservations.
 
 ## DataForSEO price table (`DATAFORSEO_PRICE_TABLE`, retrieved 2026-12-04)
 
@@ -48,8 +50,9 @@ Under a ceiling `C`, the most SEO-Bot can be charged for the build is `C`. Every
 is reserved before it is sent at an upper-bound price, and a refused dispatch is never
 sent. DeepSeek is reserved at the peak table on prompt bytes, which bound prompt tokens,
 plus the full output cap. DataForSEO is reserved at the table price; DataForSEO refunds
-results it does not return. So the charge is at most the sum of reservations, which is at
-most `C`.
+results it does not return. After a response, a DataForSEO call counts at the cost the
+provider reported, which is what was charged. So the charge is at most the counted total,
+which is at most `C`.
 
 Uncapped bound, from the code's own constants (5 routes):
 
@@ -77,7 +80,7 @@ reservation and no price table.
 
 | Suite                                              | `origin/main` | this branch |
 | -------------------------------------------------- | ------------- | ----------- |
-| `tests/build-intelligence/build-economics.test.ts` | fails to load | 15 passed   |
+| `tests/build-intelligence/build-economics.test.ts` | fails to load | 18 passed   |
 | `tests/api/build-intelligence-build-spend.test.ts` | fails to load | 3 passed    |
 
 The tests cover:

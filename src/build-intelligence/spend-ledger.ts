@@ -12,9 +12,11 @@
  * still sees the open period.
  *
  * A reservation is the upper-bound price of one dispatch, made before it is
- * sent; caps are enforced on reservations. What the provider then reports (or
- * the usage-priced cost) is appended as a settlement for the summary and never
- * loosens a cap.
+ * sent, and every cap is checked on it. After the response, a cost the
+ * provider itself reported (DataForSEO's `cost`) is appended as a settlement
+ * and the call then counts at that reported cost. A usage-priced settlement
+ * (DeepSeek usage × the peak table) is reported in the summary only; that
+ * call keeps counting at its reservation.
  */
 
 import { randomUUID } from "node:crypto";
@@ -219,22 +221,35 @@ interface PeriodTotals {
   daily: number;
 }
 
+/** What one entry counts toward the caps: its provider-reported cost once settled, else its reservation. */
+function countedUsd(entry: SpendEntry, reported: ReadonlyMap<string, number>): number {
+  const settled = entry.id ? reported.get(entry.id) : undefined;
+  return settled ?? entry.usd;
+}
+
+function reportedCosts(ledger: LedgerFile): Map<string, number> {
+  return new Map(
+    ledger.settlements
+      .filter((s) => s.basis === "provider_reported")
+      .map((s) => [s.entryId, s.usd]),
+  );
+}
+
 function addToPeriod(
   totals: PeriodTotals,
   entry: SpendEntry,
+  usd: number,
   clientId: string,
-  month: string,
-  week: string,
-  day: string,
+  period: { month: string; week: string; day: string },
 ): void {
   const at = new Date(entry.at);
-  if (monthKey(at) === month) {
-    totals.global += entry.usd;
-    if (entry.clientId === clientId) totals.monthly += entry.usd;
+  if (monthKey(at) === period.month) {
+    totals.global += usd;
+    if (entry.clientId === clientId) totals.monthly += usd;
   }
   if (entry.clientId !== clientId) return;
-  if (isoWeekKey(at) === week) totals.weekly += entry.usd;
-  if (dayKey(at) === day) totals.daily += entry.usd;
+  if (isoWeekKey(at) === period.week) totals.weekly += usd;
+  if (dayKey(at) === period.day) totals.daily += usd;
 }
 
 function refusedScope(
@@ -276,15 +291,20 @@ export function reserveDirectSpendEntry(
   const ceiling = ceilingOf(ledger, input.clientId, input.buildId);
   if (input.usd === null && ceiling !== undefined) return { refused: "unpriced" };
   const usd = input.usd ?? 0;
-  const month = monthKey(input.now);
-  const week = isoWeekKey(input.now);
-  const day = dayKey(input.now);
+  const period = {
+    month: monthKey(input.now),
+    week: isoWeekKey(input.now),
+    day: dayKey(input.now),
+  };
+  const reported = reportedCosts(ledger);
   const totals: PeriodTotals = { monthly: 0, weekly: 0, global: 0, daily: 0 };
   for (const entry of ledger.entries) {
-    addToPeriod(totals, entry, input.clientId, month, week, day);
+    addToPeriod(totals, entry, countedUsd(entry, reported), input.clientId, period);
   }
   const spent = input.buildId
-    ? ledger.entries.filter(sameBuild(input.clientId, input.buildId)).reduce((t, e) => t + e.usd, 0)
+    ? ledger.entries
+        .filter(sameBuild(input.clientId, input.buildId))
+        .reduce((t, e) => t + countedUsd(e, reported), 0)
     : 0;
   const scope = refusedScope(totals, usd, input.ceilings, { spent, ceiling });
   if (scope) return { refused: scope };
