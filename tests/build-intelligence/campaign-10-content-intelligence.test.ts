@@ -453,7 +453,6 @@ describe("F-008 FAQ provenance (F-005 evidence on the blueprint)", () => {
         ],
       });
     const bad = [
-      withStatus("provider_unavailable", [observedItem]),
       withStatus("none_observed", [observedItem]),
       withStatus(undefined, [observedItem]),
       withStatus("observed", []),
@@ -464,6 +463,28 @@ describe("F-008 FAQ provenance (F-005 evidence on the blueprint)", () => {
     for (const blueprint of bad) {
       expect(() => questionEvidenceFromBlueprint(blueprint)).toThrow(QuestionEvidenceInvalidError);
     }
+  });
+
+  it("provider_unavailable with questions read before the outage: accepted, withheld, nothing observed", () => {
+    const observedItem = (
+      OBSERVED_FIELDS as {
+        routes: Array<{ requirements: Array<{ observed_questions: unknown[] }> }>;
+      }
+    ).routes[0]?.requirements[0]?.observed_questions[0];
+    const evidence = questionEvidenceFromBlueprint(
+      asBlueprint({
+        question_evidence_status: "provider_unavailable",
+        routes: [
+          {
+            route_id: "home",
+            requirements: [{ questions: [], observed_questions: [observedItem] }],
+          },
+        ],
+      }),
+    );
+    expect(evidence.status).toBe("provider_unavailable");
+    expect(evidence.observed.get("home")).toEqual([]);
+    expect(faqProvenance(faqRoute, evidence).items[0]?.provenance.kind).toBe("inferred");
   });
 });
 

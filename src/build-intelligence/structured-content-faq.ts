@@ -104,9 +104,10 @@ function validObservedQuestion(value: unknown, where: string): ObservedQuestion 
 
 /**
  * Read the question evidence off the request's blueprint, before any spend.
- * Throws when observed questions appear under a status that says none were
- * observed (or no status at all), or when `observed` carries none, or any item
- * is malformed: an unobserved question never passes as observed.
+ * Under `provider_unavailable`, questions read before the outage are accepted
+ * but withheld: none is used as observed. Throws when observed questions appear
+ * under `none_observed` or under no status, when `observed` carries none, or
+ * when any item is malformed: an unobserved question never passes as observed.
  */
 export function questionEvidenceFromBlueprint(
   blueprint: SEOContentBlueprintV1 | undefined,
@@ -131,15 +132,21 @@ export function questionEvidenceFromBlueprint(
     route.requirements.forEach((requirement, index) => {
       inferred.push(...requirement.questions);
       const items = requirement.observed_questions ?? [];
-      if (items.length > 0 && status !== "observed") {
+      // provider_unavailable may carry the questions read before a query
+      // failed (bot-interop 1.8.0, AUDIT-211-1): they are validated, then
+      // withheld, so nothing is labelled observed under that status. Items
+      // under none_observed, or under no status, contradict it and are refused.
+      if (items.length > 0 && status !== "observed" && status !== "provider_unavailable") {
         throw new QuestionEvidenceInvalidError(
           `route "${route.route_id}" requirement ${index} carries observed_questions under question_evidence_status ${JSON.stringify(status ?? null)}`,
         );
       }
       items.forEach((item, at) => {
-        observed.push(
-          validObservedQuestion(item, `route "${route.route_id}" observed question ${at}`),
+        const valid = validObservedQuestion(
+          item,
+          `route "${route.route_id}" observed question ${at}`,
         );
+        if (status === "observed") observed.push(valid);
       });
     });
     observedCount += observed.length;

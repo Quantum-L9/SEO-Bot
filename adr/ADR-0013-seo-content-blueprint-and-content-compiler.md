@@ -101,8 +101,10 @@ with no new judge framework:
   questions come from the research lane (F-005) on the SEOContentBlueprint the
   request carries: requirement `observed_questions` and blueprint
   `question_evidence_status` (`@quantum-l9/bot-interop` 1.8.0 types). `provider_unavailable` and
-  `none_observed` never yield an observed item; observed questions under such
-  a status are refused before any spend.
+  `none_observed` never yield an observed item. Questions read before a
+  provider outage (`provider_unavailable` with items) are accepted and
+  withheld; items under `none_observed` or under no status are refused before
+  any spend.
 - **Semantic duplication (F-009).** A reworded cross-route repeat and a
   cross-route FAQ answer fail; only a repeat between two functional sections
   warns. Information-term overlap (subject words, stemmed, verified-fact words
