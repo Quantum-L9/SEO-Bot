@@ -51,7 +51,7 @@ SEO-Bot treats discoverability as a mandatory acceptance obligation for every cl
 
 5. **Monitoring extends existing modules.**
    - Rank monitoring (`serp:discoverability-rank-monitor`) uses `DataForSeoClient.getRankings`, keeping its per-query call cap. It flags ranking URLs that are not on the production origin.
-   - AI-citation monitoring (`aeo:discoverability-citation-monitor`) uses `AnswerEngineObservationPort` (ADR-0014). It flags citations of the client's brand on another host.
+   - AI-citation monitoring (`aeo:discoverability-citation-monitor`) uses `AnswerEngineObservationPort` (ADR-0014). It flags citations of another host the client owns: the apex/www twin of the production host, or a host declared in `clientConfig.discoverability.hostAliases`. Ownership is declared, never inferred from domain labels.
    - Both cap keywords and queries at `DISCOVERABILITY_MAX_KEYWORDS`. Neither spends LLM tokens.
 
 6. **Safe defaults.** All four jobs ship `enabled: false` (ADR-0004 registry). Submission is additionally dry-run unless `SEARCH_SUBMISSION_DRY_RUN=false`, and always dry-run under `NODE_ENV=test`. Each adapter is inert until its credential exists. Credentials come only from validated config hydrated by the Infisical secrets plane (ADR-0009). Only the read-only verifier is on the on-demand trigger allow-list, so a post-deploy hook can call it.
@@ -65,7 +65,7 @@ SEO-Bot treats discoverability as a mandatory acceptance obligation for every cl
 
 ## Consequences
 - An operator enables each job deliberately. A client that wants verification needs `DISCOVERABILITY_CONTRACT_SOURCE` set. Without it, every enabled run raises a critical "contract unavailable" finding by design.
-- A client declares `clientConfig.discoverability` (`productionOrigin`, `publicPaths`, `privatePaths`, `noindexPaths`, `searchConsoleProperty`). Without it the origin defaults to `https://<domain>` and the public paths to `/` plus the sitemap.
+- A client declares `clientConfig.discoverability` (`productionOrigin`, `publicPaths`, `privatePaths`, `noindexPaths`, `searchConsoleProperty`, `hostAliases`). Without it the origin defaults to `https://<domain>` and the public paths to `/` plus the sitemap.
 - The verifier does not render JavaScript (AGENTS §7: no browser automation). "Substantive no-JS HTML" is measured on the raw response.
 
 ## Open questions

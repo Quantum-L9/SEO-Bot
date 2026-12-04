@@ -9,7 +9,7 @@
  *
  * Observes, through the existing AnswerEngineObservationPort, whether an answer
  * engine cites the client's production origin, and flags citations that point
- * at the client's brand on another host (a stale site or old domain). It spends
+ * at another host the client owns (its apex/www twin or a declared alias). It spends
  * no LLM tokens: queries come from the client's declared `aeoQueries`, or its
  * target keywords, capped at DISCOVERABILITY_MAX_KEYWORDS. An unconfigured port
  * sends nothing. The job ships disabled.
@@ -36,13 +36,23 @@ export type CitationMonitorResult =
   | { status: "not_configured"; engine: string }
   | { status: "observed"; engine: string; origin: string; observations: CitationObservation[] };
 
-/** The registrable label shared by the production host and an off-origin copy, e.g. "example". */
-function brandLabel(host: string): string {
-  const parts = host.replace(/^www\./, "").split(".");
-  return parts.length >= 2 ? (parts[parts.length - 2] ?? host) : host;
+/**
+ * Hosts that are the client's but not its production origin: the apex/www twin of
+ * the production host plus the client's declared `hostAliases`. Ownership is
+ * declared, never inferred from domain labels (a label heuristic misreads public
+ * suffixes such as co.uk and shared hosts such as vercel.app).
+ */
+function clientAliasHosts(origin: URL, declaredAliases: string[]): Set<string> {
+  const host = origin.hostname.toLowerCase();
+  const twin = host.startsWith("www.") ? host.slice(4) : `www.${host}`;
+  return new Set([twin, ...declaredAliases.map((h) => h.toLowerCase())]);
 }
 
-function classify(origin: URL, citation: string): "origin" | "off_origin" | "other" {
+function classify(
+  origin: URL,
+  aliases: Set<string>,
+  citation: string,
+): "origin" | "off_origin" | "other" {
   let cited: URL;
   try {
     cited = new URL(citation);
@@ -50,7 +60,7 @@ function classify(origin: URL, citation: string): "origin" | "off_origin" | "oth
     return "other";
   }
   if (cited.origin === origin.origin) return "origin";
-  return brandLabel(cited.hostname) === brandLabel(origin.hostname) ? "off_origin" : "other";
+  return aliases.has(cited.hostname.toLowerCase()) ? "off_origin" : "other";
 }
 
 export async function monitorAiCitations(
@@ -58,13 +68,15 @@ export async function monitorAiCitations(
   queries: string[],
   maxQueries: number,
   port: AnswerEngineObservationPort,
+  hostAliases: string[] = [],
 ): Promise<CitationMonitorResult> {
   if (!port.isConfigured()) return { status: "not_configured", engine: port.engine };
   const origin = new URL(productionOrigin);
+  const aliases = clientAliasHosts(origin, hostAliases);
   const observations: CitationObservation[] = [];
   for (const query of queries.slice(0, maxQueries)) {
     const { citations } = await port.observe(query);
-    const classes = citations.map((c) => ({ c, kind: classify(origin, c) }));
+    const classes = citations.map((c) => ({ c, kind: classify(origin, aliases, c) }));
     observations.push({
       query,
       citedProductionOrigin: classes.some((x) => x.kind === "origin"),
@@ -96,6 +108,7 @@ async function citationMonitor(job: Job): Promise<void> {
     citationQueries(clientConfig),
     getConfig().DISCOVERABILITY_MAX_KEYWORDS,
     getAnswerEnginePort("perplexity"),
+    site.hostAliases,
   );
   logger.info({ clientId, status: result.status }, "AI citation origin check");
   if (result.status !== "observed") return;

@@ -161,6 +161,14 @@ describe("discoverability verifier — rejects each defect", () => {
     expect(has((await verify(site)).findings, "DISC-CANONICAL", "multiple")).toBe(true);
   });
 
+  it("malformed canonical is a finding, and verification continues", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/about`] = { body: page("/about", { canonical: ["https://[invalid"] }) };
+    const report = await verify(site);
+    expect(has(report.findings, "DISC-CANONICAL", "malformed")).toBe(true);
+    expect(report.pagesChecked).toBe(2);
+  });
+
   it("missing canonical", async () => {
     const site = goodSite();
     site[`${ORIGIN}/about`] = { body: page("/about", { canonical: [] }) };

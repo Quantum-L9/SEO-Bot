@@ -44,6 +44,8 @@ const declarationSchema = z
     privatePaths: z.array(z.string().startsWith("/")).default([]),
     noindexPaths: z.array(z.string().startsWith("/")).default([]),
     searchConsoleProperty: z.string().min(1).optional(),
+    /** Other hosts that belong to this client (old domain, preview host); never inferred. */
+    hostAliases: z.array(z.string().min(1)).default([]),
   })
   .default({});
 
@@ -53,7 +55,7 @@ export type ClientDiscoverabilityConfig = z.infer<typeof declarationSchema>;
 export function siteDeclarationFromClient(
   clientDomain: string,
   clientConfig: unknown,
-): SiteDeclaration & { searchConsoleProperty?: string } {
+): SiteDeclaration & { searchConsoleProperty?: string; hostAliases: string[] } {
   const block =
     typeof clientConfig === "object" && clientConfig !== null
       ? (clientConfig as Record<string, unknown>).discoverability
@@ -65,6 +67,7 @@ export function siteDeclarationFromClient(
     privatePaths: parsed.privatePaths,
     noindexPaths: parsed.noindexPaths,
     searchConsoleProperty: parsed.searchConsoleProperty,
+    hostAliases: parsed.hostAliases.map((h) => h.toLowerCase()),
   };
 }
 

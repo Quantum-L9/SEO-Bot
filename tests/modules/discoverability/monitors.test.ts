@@ -126,16 +126,21 @@ describe("AI-citation monitoring — production origin", () => {
     expect(port.observe).not.toHaveBeenCalled();
   });
 
-  it("separates citations of the production origin from off-origin citations of the same brand", async () => {
+  it("separates production-origin citations from citations of declared client hosts", async () => {
     const port = fakePort(true, {
       "best crm consultants": ["https://www.site.example/crm", "https://competitor.example/"],
-      "revops help": ["https://site.vercel.app/revops", "https://legacy.site.example/x"],
+      "revops help": [
+        "https://site.vercel.app/revops",
+        "https://legacy.example/x",
+        "https://site.example/old",
+      ],
     });
     const result = await monitorAiCitations(
       "https://www.site.example",
       ["best crm consultants", "revops help", "dropped"],
       2,
       port,
+      ["legacy.example"],
     );
     expect(port.observe).toHaveBeenCalledTimes(2);
     expect(result).toEqual({
@@ -147,9 +152,19 @@ describe("AI-citation monitoring — production origin", () => {
         {
           query: "revops help",
           citedProductionOrigin: false,
-          offOriginCitations: ["https://legacy.site.example/x"],
+          offOriginCitations: ["https://legacy.example/x", "https://site.example/old"],
         },
       ],
     });
+  });
+
+  it("never attributes an unrelated host on a shared public suffix to the client", async () => {
+    const port = fakePort(true, {
+      q: ["https://competitor.co.uk/", "https://other-tenant.vercel.app/"],
+    });
+    const result = await monitorAiCitations("https://www.client.co.uk", ["q"], 5, port, [
+      "client.vercel.app",
+    ]);
+    expect(result.status === "observed" && result.observations[0]?.offOriginCitations).toEqual([]);
   });
 });

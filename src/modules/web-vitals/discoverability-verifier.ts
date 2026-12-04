@@ -311,7 +311,13 @@ function checkCanonical(
     run.report("canonical", url, "relative", `canonical "${href}" is not absolute`);
     return fail;
   }
-  const canonical = new URL(href);
+  let canonical: URL;
+  try {
+    canonical = new URL(href);
+  } catch {
+    run.report("canonical", url, "malformed", `canonical "${href}" is not a valid URL`);
+    return fail;
+  }
   if (canonical.origin !== run.origin.origin) {
     run.report(
       "canonical",
