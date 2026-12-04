@@ -19,7 +19,7 @@ import type { Job } from "bullmq";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { getNotificationService } from "../../services/notifications.js";
-import { siteDeclarationFromClient } from "../web-vitals/discoverability-job.js";
+import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
 import { type AnswerEngineObservationPort, getAnswerEnginePort } from "./answer-engine-port.js";
 
 const logger = createModuleLogger("discoverability-aeo");
@@ -38,7 +38,7 @@ export type CitationMonitorResult =
 
 /**
  * Hosts that are the client's but not its production origin: the apex/www twin of
- * the production host plus the client's declared `hostAliases`. Ownership is
+ * the production host plus the client's declared `host_aliases`. Ownership is
  * declared, never inferred from domain labels (a label heuristic misreads public
  * suffixes such as co.uk and shared hosts such as vercel.app).
  */
@@ -102,7 +102,7 @@ function citationQueries(clientConfig: unknown): string[] {
 async function citationMonitor(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return;
-  const site = siteDeclarationFromClient(clientDomain, clientConfig);
+  const site = monitoringTargetFromClient(clientDomain, clientConfig);
   const result = await monitorAiCitations(
     site.productionOrigin,
     citationQueries(clientConfig),

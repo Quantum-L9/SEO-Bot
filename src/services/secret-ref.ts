@@ -48,6 +48,9 @@ const CORE_SECRET_NAMES: ReadonlySet<string> = new Set([
   "SMTP_PASSWORD",
   "HUNTER_API_KEY",
   "BRIGHTLOCAL_API_KEY",
+  // Search-engine submission keys (campaign 10, ADR-0020).
+  "INDEXNOW_KEY",
+  "BING_WEBMASTER_API_KEY",
   "TELEGRAM_BOT_TOKEN",
   // The sibling containers' credentials (docker-compose.yml interpolation).
   "POSTGRES_PASSWORD",

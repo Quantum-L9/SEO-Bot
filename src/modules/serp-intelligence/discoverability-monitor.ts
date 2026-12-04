@@ -31,8 +31,8 @@ import {
 import {
   notifyVerificationOutcome,
   runDiscoverabilityVerification,
-  siteDeclarationFromClient,
 } from "../web-vitals/discoverability-job.js";
+import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
 
 const logger = createModuleLogger("discoverability-serp");
 
@@ -91,9 +91,9 @@ function trackedKeywords(clientConfig: unknown): string[] {
 async function rankMonitor(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return;
-  const site = siteDeclarationFromClient(clientDomain, clientConfig);
+  const target = monitoringTargetFromClient(clientDomain, clientConfig);
   const result = await monitorProductionOriginRankings(
-    site.productionOrigin,
+    target.productionOrigin,
     trackedKeywords(clientConfig),
     getConfig().DISCOVERABILITY_MAX_KEYWORDS,
     new DataForSeoClient(),
@@ -121,9 +121,8 @@ export async function submitVerifiedSite(job: Job): Promise<SubmissionResult[] |
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return null;
   const config = getConfig();
-  const site = siteDeclarationFromClient(clientDomain, clientConfig);
   const outcome = await runDiscoverabilityVerification(
-    site,
+    clientConfig,
     config.DISCOVERABILITY_CONTRACT_SOURCE,
   );
   if (outcome.status !== "verified" || outcome.report.status !== "pass") {
@@ -137,9 +136,9 @@ export async function submitVerifiedSite(job: Job): Promise<SubmissionResult[] |
   const results = await submitForIndexing(
     {
       siteUrl: outcome.report.origin,
-      sitemapUrl: outcome.report.sitemapUrl,
+      sitemapUrl: outcome.report.sitemapFiles[0] ?? null,
       urls: outcome.report.indexableUrls,
-      searchConsoleProperty: site.searchConsoleProperty,
+      searchConsoleProperty: outcome.spec.search_console_property,
     },
     createSubmissionAdapters(config),
   );

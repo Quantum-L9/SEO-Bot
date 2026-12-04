@@ -128,6 +128,7 @@ export interface PageSignals {
   title: string;
   h1: string;
   hasPasswordInput: boolean;
+  links: string[];
 }
 
 export function extractPageSignals(html: string): PageSignals {
@@ -148,9 +149,12 @@ export function extractPageSignals(html: string): PageSignals {
   const title = $("title").first().text().trim();
   const h1 = $("h1").first().text().trim();
   const hasPasswordInput = $('input[type="password"]').length > 0;
-  $("script, style, noscript, template").remove();
+  const links = $("a[href]")
+    .map((_, el) => $(el).attr("href") ?? "")
+    .get();
+  $("script, style, template").remove();
   const visibleText = $("body").text().replace(/\s+/g, " ").trim();
-  return { canonicals, metaRobots, visibleText, jsonLd, title, h1, hasPasswordInput };
+  return { canonicals, metaRobots, visibleText, jsonLd, title, h1, hasPasswordInput, links };
 }
 
 /** Directive tokens from meta robots or X-Robots-Tag values ("googlebot: noindex" too). */

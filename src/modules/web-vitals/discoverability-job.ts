@@ -6,14 +6,14 @@
 
 /**
  * Job wiring for the post-deploy discoverability verifier
- * (`vitals:verify-discoverability`). Per client: load the shared contract,
- * verify the live production origin, and route every finding through the
- * existing notification path. A contract that cannot be loaded is itself a
- * critical finding: the verifier fails closed and is never silent.
+ * (`vitals:verify-discoverability`). Per client: load the shared contract and
+ * the client's site spec, verify the live production origin, and route every
+ * finding through the existing notification path. A contract or site spec that
+ * cannot be loaded is itself a critical finding: the verifier fails closed and
+ * is never silent.
  */
 
 import type { Job } from "bullmq";
-import { z } from "zod";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { getNotificationService } from "../../services/notifications.js";
@@ -24,8 +24,12 @@ import {
   loadDiscoverabilityContract,
 } from "./discoverability-contract.js";
 import {
+  type SiteSpec,
+  SiteSpecUnavailableError,
+  siteSpecFromClient,
+} from "./discoverability-site-spec.js";
+import {
   type DiscoverabilityReport,
-  type SiteDeclaration,
   type VerifierDeps,
   verifyDiscoverability,
 } from "./discoverability-verifier.js";
@@ -34,52 +38,35 @@ const logger = createModuleLogger("discoverability");
 
 export const VERIFY_DISCOVERABILITY_JOB = "vitals:verify-discoverability";
 
-/** SEO-Bot's own id for the fail-closed outcome; it is not a contract rule. */
-export const CONTRACT_UNAVAILABLE_RULE_ID = "SEO-BOT.DISCOVERABILITY.CONTRACT_UNAVAILABLE";
-
-const declarationSchema = z
-  .object({
-    productionOrigin: z.string().url().optional(),
-    publicPaths: z.array(z.string().startsWith("/")).default([]),
-    privatePaths: z.array(z.string().startsWith("/")).default([]),
-    noindexPaths: z.array(z.string().startsWith("/")).default([]),
-    searchConsoleProperty: z.string().min(1).optional(),
-    /** Other hosts that belong to this client (old domain, preview host); never inferred. */
-    hostAliases: z.array(z.string().min(1)).default([]),
-  })
-  .default({});
-
-export type ClientDiscoverabilityConfig = z.infer<typeof declarationSchema>;
-
-/** Reads `clientConfig.discoverability` (JSONB) defensively; the origin defaults to https://<domain>. */
-export function siteDeclarationFromClient(
-  clientDomain: string,
-  clientConfig: unknown,
-): SiteDeclaration & { searchConsoleProperty?: string; hostAliases: string[] } {
-  const block =
-    typeof clientConfig === "object" && clientConfig !== null
-      ? (clientConfig as Record<string, unknown>).discoverability
-      : undefined;
-  const parsed = declarationSchema.parse(block);
-  return {
-    productionOrigin: parsed.productionOrigin ?? `https://${clientDomain}`,
-    publicPaths: parsed.publicPaths,
-    privatePaths: parsed.privatePaths,
-    noindexPaths: parsed.noindexPaths,
-    searchConsoleProperty: parsed.searchConsoleProperty,
-    hostAliases: parsed.hostAliases.map((h) => h.toLowerCase()),
-  };
-}
+/** SEO-Bot's own ids for the fail-closed outcomes; they are not contract checks. */
+export const CONTRACT_UNAVAILABLE_ID = "seo-bot.discoverability.contract_unavailable";
+export const SITE_SPEC_UNAVAILABLE_ID = "seo-bot.discoverability.site_spec_unavailable";
 
 export type VerificationOutcome =
   | { status: "contract_unavailable"; reason: string }
-  | { status: "verified"; report: DiscoverabilityReport; contract: DiscoverabilityContract };
+  | { status: "site_spec_unavailable"; reason: string }
+  | {
+      status: "verified";
+      report: DiscoverabilityReport;
+      contract: DiscoverabilityContract;
+      spec: SiteSpec;
+    };
 
+/** Loads the site spec and contract, then verifies. Never throws for an unavailable input. */
 export async function runDiscoverabilityVerification(
-  site: SiteDeclaration,
+  clientConfig: unknown,
   contractSource: string | undefined,
   deps: VerifierDeps & ContractLoaderDeps = {},
 ): Promise<VerificationOutcome> {
+  let spec: SiteSpec;
+  try {
+    spec = siteSpecFromClient(clientConfig);
+  } catch (error) {
+    if (error instanceof SiteSpecUnavailableError) {
+      return { status: "site_spec_unavailable", reason: error.message };
+    }
+    throw error;
+  }
   let contract: DiscoverabilityContract;
   try {
     contract = await loadDiscoverabilityContract(contractSource, deps);
@@ -89,19 +76,17 @@ export async function runDiscoverabilityVerification(
     }
     throw error;
   }
-  return {
-    status: "verified",
-    report: await verifyDiscoverability(contract, site, deps),
-    contract,
-  };
+  const report = await verifyDiscoverability(contract, spec, deps);
+  return { status: "verified", report, contract, spec };
 }
 
 function summarize(report: DiscoverabilityReport): string {
   const lines = report.findings
     .slice(0, 20)
-    .map((f) => `[${f.ruleId}/${f.severity}] ${f.check} ${f.url}: ${f.evidence}`);
+    .map((f) => `[${f.checkId} ${f.status.toUpperCase()}] ${f.url}: ${f.detail}`);
   const more = report.findings.length > 20 ? [`…and ${report.findings.length - 20} more`] : [];
-  return [`${report.findings.length} finding(s) on ${report.origin}`, ...lines, ...more].join("\n");
+  const head = `${report.findings.length} finding(s) on ${report.origin} (contract ${report.contractVersion})`;
+  return [head, ...lines, ...more].join("\n");
 }
 
 /** Routes a verification outcome to the existing notification path. Silent only on a clean pass. */
@@ -110,23 +95,27 @@ export async function notifyVerificationOutcome(
   outcome: VerificationOutcome,
 ): Promise<void> {
   const notifications = getNotificationService();
-  if (outcome.status === "contract_unavailable") {
+  if (outcome.status !== "verified") {
+    const checkId =
+      outcome.status === "contract_unavailable"
+        ? CONTRACT_UNAVAILABLE_ID
+        : SITE_SPEC_UNAVAILABLE_ID;
     await notifications.sendAlert({
       title: `Discoverability verifier failed closed: ${clientDomain}`,
       message: outcome.reason,
       severity: "critical",
       clientDomain,
       module: "web-vitals",
-      data: { ruleId: CONTRACT_UNAVAILABLE_RULE_ID, reason: outcome.reason },
+      data: { checkId, reason: outcome.reason },
     });
     return;
   }
   const { report } = outcome;
-  if (report.findings.length === 0) return;
+  if (report.status === "pass") return;
   await notifications.sendAlert({
-    title: `Discoverability ${report.status === "fail" ? "violations" : "warnings"}: ${clientDomain}`,
+    title: `Discoverability violations: ${clientDomain}`,
     message: summarize(report),
-    severity: report.status === "fail" ? "critical" : "warning",
+    severity: "critical",
     clientDomain,
     module: "web-vitals",
     data: { report },
@@ -136,16 +125,12 @@ export async function notifyVerificationOutcome(
 async function verifyClientDiscoverability(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return;
-  const site = siteDeclarationFromClient(clientDomain, clientConfig);
   const outcome = await runDiscoverabilityVerification(
-    site,
+    clientConfig,
     getConfig().DISCOVERABILITY_CONTRACT_SOURCE,
   );
   const findings = outcome.status === "verified" ? outcome.report.findings.length : 1;
-  logger.info(
-    { clientId, origin: site.productionOrigin, status: outcome.status, findings },
-    "Discoverability verified",
-  );
+  logger.info({ clientId, status: outcome.status, findings }, "Discoverability verified");
   await notifyVerificationOutcome(clientDomain, outcome);
 }
 

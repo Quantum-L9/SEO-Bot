@@ -58,6 +58,11 @@ REPO_TEST_FAST := \
 	tests/llm \
 	tests/modules/answer-engine-port \
 	tests/intelligence/plan-synthesizer
+# Campaign 10 lane 2: discoverability verifier, submission adapters, config defaults.
+REPO_TEST_FAST += \
+	tests/modules/discoverability \
+	tests/services/search-submission \
+	tests/core/config-discoverability
 
 repo-test-fast: ## Bounded PR subset: spec-to-site build path suites
 	$(BIN)/vitest run $(REPO_TEST_FAST)

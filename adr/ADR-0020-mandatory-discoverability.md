@@ -17,27 +17,22 @@ Website-Bot owns the publishing-layer gate and the shared discoverability check 
 ## Decision
 SEO-Bot treats discoverability as a mandatory acceptance obligation for every client site it maintains. The obligation covers three things.
 
-1. **Post-deploy verification** (`vitals:verify-discoverability`, `src/modules/web-vitals/discoverability-*.ts`). For each client it re-verifies the following against the live production origin:
-   - a permissive `robots.txt` that names the sitemap;
-   - a sitemap listing exactly the indexable canonical pages;
-   - self-referencing absolute canonicals on the production origin;
-   - substantive no-JavaScript HTML;
-   - JSON-LD that parses and is consistent with the page;
-   - meta robots and `X-Robots-Tag` that agree, with no accidental noindex;
-   - anonymous 200 with no login, SSO or crawler block.
+1. **Post-deploy verification** (`vitals:verify-discoverability`, `src/modules/web-vitals/discoverability-*.ts`). For each client it runs every check of Website-Bot's check contract, in `url` mode, against the live production origin the client's site spec declares. At contract 1.0.0 that is 15 checks: `robots.present`, `robots.allows_crawlers`, `robots.names_sitemap`, `sitemap.present`, `sitemap.urls_on_origin`, `sitemap.exact_indexable_set`, `page.public_200`, `page.no_login_wall`, `page.canonical`, `page.indexing_directives`, `page.no_js_content`, `jsonld.valid`, `jsonld.required_types`, `jsonld.facts` and `protected.kept`. Together they cover the seven obligations, and they keep private and non-indexable routes out of the sitemap and protected or noindexed.
 
-   It also checks two declared conditions. Private and non-indexable routes must stay out of the sitemap and stay protected or noindexed. A cross-origin canonical must serve the page's own content.
+   SEO-Bot adds one piece of evidence. It fetches a cross-origin canonical and compares its title and h1 with the page's. A canonical host that serves another site (the QAP case) is therefore reported, with both titles, under `page.canonical`, a check the cross-origin canonical already fails. No rule is invented in SEO-Bot.
 
-   Requests are anonymous: no cookie, no Authorization header, `credentials: "omit"`. Authenticated content is never requested.
-2. **Shared contract, consumed and never copied.** Rule ids, severities and parameters come from Website-Bot's discoverability contract, which is loaded through a typed, schema-validated loader from `DISCOVERABILITY_CONTRACT_SOURCE` (an https URL pinned to a commit, or an absolute path). The loader fails closed in each of these cases, and the verifier then raises a critical finding instead of passing:
+   Requests are anonymous: no cookie, no Authorization header, `credentials: "omit"`. Page requests do not follow redirects, as in Website-Bot's `urlSource`. Authenticated content is never requested.
+2. **Shared contract, consumed and never copied.** Check ids, the crawler set, JSON-LD types and thresholds come from `Quantum-L9/Website-Bot:contracts/discoverability_check_contract.json` (schema `l9.discoverability-check-contract/v1`). A typed, schema-validated loader reads it from `DISCOVERABILITY_CONTRACT_SOURCE`, which is an https URL pinned to a commit, or an absolute path. The loader fails closed in each of these cases, and the verifier then raises a critical finding instead of passing:
    - the source is unconfigured;
    - the source is unreachable;
    - the document is unparseable;
+   - the schema id differs;
+   - the major version is not 1;
    - the document is schema-invalid;
-   - the contract leaves any checked obligation without a rule, so coverage cannot be established.
+   - any check this verifier implements is absent or not declared for `url` mode, so coverage cannot be established.
 
-   SEO-Bot owns only the check logic for each obligation (L9-OWNER-001).
-3. **Findings are never silent.** Every violation carries the rule id, the URL and the evidence, and goes out through `NotificationService.sendAlert`: critical when a blocking rule fails, warning otherwise.
+   A contract check this SEO-Bot version does not implement is reported `not_run`, which never counts as a pass. The vendored copy under `tests/fixtures/discoverability/` is a test fixture only, and its blob SHA is recorded beside it. SEO-Bot owns only the check logic per id (L9-OWNER-001).
+3. **Findings are never silent.** Every `fail` or `not_run` finding carries the check id, the URL and the evidence, and goes out as a critical alert through `NotificationService.sendAlert`. An unavailable contract or site spec produces its own critical alert. The ids for those two alerts are SEO-Bot's (`seo-bot.discoverability.*`), not contract checks.
 4. **Submission only through documented mechanisms, only after verification.** `serp:submit-for-indexing` submits a site only when the verifier passes. Its adapters live in `src/services/search-submission.ts`:
 
    | Mechanism | Status | Source |
@@ -51,7 +46,7 @@ SEO-Bot treats discoverability as a mandatory acceptance obligation for every cl
 
 5. **Monitoring extends existing modules.**
    - Rank monitoring (`serp:discoverability-rank-monitor`) uses `DataForSeoClient.getRankings`, keeping its per-query call cap. It flags ranking URLs that are not on the production origin.
-   - AI-citation monitoring (`aeo:discoverability-citation-monitor`) uses `AnswerEngineObservationPort` (ADR-0014). It flags citations of another host the client owns: the apex/www twin of the production host, or a host declared in `clientConfig.discoverability.hostAliases`. Ownership is declared, never inferred from domain labels.
+   - AI-citation monitoring (`aeo:discoverability-citation-monitor`) uses `AnswerEngineObservationPort` (ADR-0014). It flags citations of another host the client owns: the apex/www twin of the production host, or a host declared in `clientConfig.discoverability.host_aliases`. Ownership is declared, never inferred from domain labels.
    - Both cap keywords and queries at `DISCOVERABILITY_MAX_KEYWORDS`. Neither spends LLM tokens.
 
 6. **Safe defaults.** All four jobs ship `enabled: false` (ADR-0004 registry). Submission is additionally dry-run unless `SEARCH_SUBMISSION_DRY_RUN=false`, and always dry-run under `NODE_ENV=test`. Each adapter is inert until its credential exists. Credentials come only from validated config hydrated by the Infisical secrets plane (ADR-0009). Only the read-only verifier is on the on-demand trigger allow-list, so a post-deploy hook can call it.
@@ -65,8 +60,8 @@ SEO-Bot treats discoverability as a mandatory acceptance obligation for every cl
 
 ## Consequences
 - An operator enables each job deliberately. A client that wants verification needs `DISCOVERABILITY_CONTRACT_SOURCE` set. Without it, every enabled run raises a critical "contract unavailable" finding by design.
-- A client declares `clientConfig.discoverability` (`productionOrigin`, `publicPaths`, `privatePaths`, `noindexPaths`, `searchConsoleProperty`, `hostAliases`). Without it the origin defaults to `https://<domain>` and the public paths to `/` plus the sitemap.
-- The verifier does not render JavaScript (AGENTS §7: no browser automation). "Substantive no-JS HTML" is measured on the raw response.
+- A client declares its site spec in `clientConfig.discoverability`, in Website-Bot's format `l9.discoverability-site-spec/v1`: `origin`, `pages[{path, indexable, protected}]`, `organization`, `website` and `blocked_crawlers`. SEO-Bot adds two optional fields that the contract does not read: `search_console_property` and `host_aliases`. A client with no valid spec is not verified; it raises a critical "site spec unavailable" finding. Rank and citation monitoring fall back to `https://<domain>`.
+- The verifier does not render JavaScript (AGENTS §7: no browser automation). The no-JavaScript view is the raw response, which is the same view Website-Bot's validator uses.
 
 ## Open questions
-- The contract's path and format in Website-Bot are not yet published. SEO-Bot assumes `contracts/discoverability_contract.json` with the shape in `tests/fixtures/discoverability/discoverability_contract.assumed.json`, and switches when lane 1 publishes.
+- The contract has no dedicated check id for "the canonical origin serves the page's own content". SEO-Bot reports that evidence under `page.canonical` until Website-Bot decides whether to add one.

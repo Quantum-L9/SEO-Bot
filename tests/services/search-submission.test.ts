@@ -20,6 +20,11 @@ import {
   type SubmissionConfig,
   submitForIndexing,
 } from "../../src/services/search-submission.js";
+import {
+  resolveSecretRef,
+  SecretReferenceError,
+  siteCredentialAllowList,
+} from "../../src/services/secret-ref.js";
 import { fakeFetch, type RecordedRequest } from "../modules/discoverability/fake-site.js";
 
 const REQUEST = {
@@ -227,4 +232,15 @@ describe("submission adapters — live mode against recorded fixtures", () => {
     });
     expect(JSON.stringify(result)).not.toContain("secret-material");
   });
+});
+
+describe("submission keys are core secrets (ADR-0009)", () => {
+  it.each(["INDEXNOW_KEY", "BING_WEBMASTER_API_KEY"])(
+    "%s is never resolvable through a handoff env:// reference, even if allow-listed",
+    (name) => {
+      const env = { SITE_CREDENTIAL_ENV_NAMES: name, [name]: "fixture-value" } as NodeJS.ProcessEnv;
+      expect(siteCredentialAllowList(env).has(name)).toBe(false);
+      expect(() => resolveSecretRef(`env://${name}`, env)).toThrow(SecretReferenceError);
+    },
+  );
 });

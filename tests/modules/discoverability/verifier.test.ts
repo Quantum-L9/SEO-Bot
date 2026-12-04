@@ -6,36 +6,46 @@
 
 /**
  * Regression matrix for the post-deploy discoverability verifier (campaign 10,
- * lane 2). Each case injects exactly one defect into an otherwise discoverable
- * fixture site and proves the verifier rejects it with the contract's rule id.
- * HTTP is a recorded-fixture double: no network, no DNS.
+ * lane 2), run against the vendored Website-Bot check contract. Each case
+ * injects exactly one defect into an otherwise discoverable fixture site and
+ * proves the verifier rejects it under the contract's check id. HTTP is a
+ * recorded-fixture double: no network, no DNS.
  */
 
 import { describe, expect, it } from "vitest";
+import type { SiteSpec } from "../../../src/modules/web-vitals/discoverability-site-spec.js";
 import {
   type DiscoverabilityFinding,
   verifyDiscoverability,
 } from "../../../src/modules/web-vitals/discoverability-verifier.js";
 import {
-  assumedContract,
   fakeFetch,
   goodSite,
+  ORGANIZATION,
   ORIGIN,
   page,
   type RecordedRequest,
-  SITE,
   type SiteMap,
   sitemap,
+  siteSpec,
+  vendoredContract,
+  WEBSITE,
 } from "./fake-site.js";
 
-const contract = assumedContract();
+const contract = vendoredContract();
 
-async function verify(site: SiteMap, declaration = SITE) {
-  return verifyDiscoverability(contract, declaration, { fetchImpl: fakeFetch(site) });
+async function verify(site: SiteMap, spec: SiteSpec = siteSpec()) {
+  return verifyDiscoverability(contract, spec, { fetchImpl: fakeFetch(site) });
 }
 
-function has(findings: DiscoverabilityFinding[], ruleId: string, check: string) {
-  return findings.some((f) => f.ruleId === ruleId && f.check === check);
+function failed(findings: DiscoverabilityFinding[], checkId: string, detail?: string) {
+  return findings.some(
+    (f) => f.checkId === checkId && f.status === "fail" && (!detail || f.detail.includes(detail)),
+  );
+}
+
+function details(findings: DiscoverabilityFinding[], checkId: string) {
+  return findings.filter((f) => f.checkId === checkId).map((f) => f.detail);
 }
 
 describe("discoverability verifier — baseline", () => {
@@ -43,266 +53,330 @@ describe("discoverability verifier — baseline", () => {
     const report = await verify(goodSite());
     expect(report.findings).toEqual([]);
     expect(report.status).toBe("pass");
-    expect(report.indexableUrls).toEqual([`${ORIGIN}/`, `${ORIGIN}/about`]);
-    expect(report.sitemapUrl).toBe(`${ORIGIN}/sitemap.xml`);
+    expect(report.contractVersion).toBe("1.0.0");
+    expect(report.indexableUrls).toEqual([`${ORIGIN}/`, `${ORIGIN}/about/`]);
+    expect(report.sitemapFiles).toEqual([`${ORIGIN}/sitemap.xml`]);
   });
 
-  it("requests anonymously: no credentials, cookie or Authorization header", async () => {
+  it("requests anonymously and does not follow redirects for pages", async () => {
     const requests: RecordedRequest[] = [];
-    await verifyDiscoverability(contract, SITE, { fetchImpl: fakeFetch(goodSite(), requests) });
+    await verifyDiscoverability(contract, siteSpec(), {
+      fetchImpl: fakeFetch(goodSite(), requests),
+    });
     expect(requests.length).toBeGreaterThan(0);
-    for (const { init } of requests) {
+    for (const { url, init } of requests) {
       expect(init?.credentials).toBe("omit");
       const headers = new Headers(init?.headers);
       expect(headers.has("authorization")).toBe(false);
       expect(headers.has("cookie")).toBe(false);
+      if (url === `${ORIGIN}/` || url === `${ORIGIN}/about/`) expect(init?.redirect).toBe("manual");
     }
   });
 });
 
-describe("discoverability verifier — rejects each defect", () => {
-  it("missing robots.txt", async () => {
+describe("discoverability verifier — rejects each regression class", () => {
+  it("missing robots.txt → robots.present", async () => {
     const site = goodSite();
     delete site[`${ORIGIN}/robots.txt`];
     const report = await verify(site);
-    expect(has(report.findings, "DISC-ROBOTS", "missing")).toBe(true);
+    expect(failed(report.findings, "robots.present")).toBe(true);
     expect(report.status).toBe("fail");
   });
 
-  it("missing sitemap", async () => {
+  it("missing sitemap → sitemap.present", async () => {
     const site = goodSite();
     delete site[`${ORIGIN}/sitemap.xml`];
-    expect(has((await verify(site)).findings, "DISC-SITEMAP", "missing")).toBe(true);
+    expect(failed((await verify(site)).findings, "sitemap.present")).toBe(true);
   });
 
-  it("robots.txt that names no sitemap", async () => {
+  it("robots.txt naming no sitemap → robots.names_sitemap, sitemap checks NOT_RUN", async () => {
     const site = goodSite();
     site[`${ORIGIN}/robots.txt`] = { body: "User-agent: *\nAllow: /\n" };
-    expect(has((await verify(site)).findings, "DISC-ROBOTS", "no_sitemap_directive")).toBe(true);
-  });
-
-  it("wrong domain in the canonical", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: page("/about", { canonical: ["https://other.example/about"] }),
-    };
-    expect(has((await verify(site)).findings, "DISC-CANONICAL", "cross_origin")).toBe(true);
+    const { findings } = await verify(site);
+    expect(failed(findings, "robots.names_sitemap")).toBe(true);
+    expect(findings.filter((f) => f.status === "not_run").map((f) => f.checkId)).toEqual([
+      "sitemap.present",
+      "sitemap.urls_on_origin",
+      "sitemap.exact_indexable_set",
+    ]);
   });
 
   it("wrong domain in the sitemap and in the robots Sitemap line", async () => {
     const site = goodSite();
     site[`${ORIGIN}/robots.txt`] = {
-      body: `User-agent: *\nAllow: /\nSitemap: https://other.example/sitemap.xml\n`,
+      body: `User-agent: *\nAllow: /\nSitemap: ${ORIGIN}/sitemap.xml\nSitemap: https://other.example/s.xml\n`,
     };
-    site[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about"], "https://other.example") };
+    site[`${ORIGIN}/sitemap.xml`] = {
+      body: sitemap(["/", "/about/"]).replace(
+        "</urlset>",
+        "<url><loc>https://preview.vercel.app/</loc></url></urlset>",
+      ),
+    };
     const { findings } = await verify(site);
-    expect(has(findings, "DISC-ROBOTS", "sitemap_wrong_domain")).toBe(true);
-    expect(has(findings, "DISC-SITEMAP", "wrong_domain")).toBe(true);
+    expect(failed(findings, "robots.names_sitemap", "https://other.example/s.xml")).toBe(true);
+    expect(failed(findings, "sitemap.urls_on_origin", "https://preview.vercel.app/")).toBe(true);
+    expect(failed(findings, "sitemap.exact_indexable_set", "not a declared indexable")).toBe(true);
   });
 
-  it("blocked crawler: Disallow: /", async () => {
+  it("Disallow: / for all crawlers → robots.allows_crawlers", async () => {
     const site = goodSite();
     site[`${ORIGIN}/robots.txt`] = {
       body: `User-agent: *\nDisallow: /\nSitemap: ${ORIGIN}/sitemap.xml\n`,
     };
     const { findings } = await verify(site);
-    expect(findings.filter((f) => f.check === "crawler_blocked").map((f) => f.evidence)).toContain(
-      "user-agent * is disallowed from /",
-    );
+    expect(failed(findings, "robots.allows_crawlers", "* is disallowed from /")).toBe(true);
   });
 
-  it("public page blocked by a path rule while / stays allowed", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/robots.txt`] = {
-      body: `User-agent: *\nAllow: /\n\nUser-agent: PerplexityBot\nDisallow: /about\nSitemap: ${ORIGIN}/sitemap.xml\n`,
-    };
-    const report = await verify(site);
-    const blocked = report.findings.filter((f) => f.check === "page_blocked");
-    expect(blocked.map((f) => [f.ruleId, f.url, f.evidence])).toEqual([
-      ["DISC-ROBOTS", `${ORIGIN}/about`, "user-agent PerplexityBot is disallowed from /about"],
-    ]);
-    expect(report.indexableUrls).toEqual([`${ORIGIN}/`]);
-    expect(report.status).toBe("fail");
-  });
-
-  it("blocked AI crawler", async () => {
+  it("a blocked AI crawler → robots.allows_crawlers, unless the site spec declares it", async () => {
     const site = goodSite();
     site[`${ORIGIN}/robots.txt`] = {
       body: `User-agent: GPTBot\nDisallow: /\n\nUser-agent: *\nAllow: /\nSitemap: ${ORIGIN}/sitemap.xml\n`,
     };
-    const blocked = (await verify(site)).findings.filter((f) => f.check === "crawler_blocked");
-    expect(blocked.map((f) => f.evidence)).toEqual(["user-agent GPTBot is disallowed from /"]);
+    expect(details((await verify(site)).findings, "robots.allows_crawlers")).toEqual([
+      "GPTBot is disallowed from /, /about/",
+    ]);
+    const declared = await verify(site, siteSpec({ blocked_crawlers: ["GPTBot"] }));
+    expect(declared.findings).toEqual([]);
   });
 
-  it("accidental noindex in meta robots", async () => {
+  it("a crawler blocked only from an indexable page path → robots.allows_crawlers", async () => {
     const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: page("/about", { head: '<meta name="robots" content="noindex, follow">' }),
+    site[`${ORIGIN}/robots.txt`] = {
+      body: `User-agent: *\nAllow: /\n\nUser-agent: PerplexityBot\nAllow: /\nDisallow: /about/\nSitemap: ${ORIGIN}/sitemap.xml\n`,
+    };
+    expect(details((await verify(site)).findings, "robots.allows_crawlers")).toEqual([
+      "PerplexityBot is disallowed from /about/",
+    ]);
+  });
+
+  it("accidental noindex in meta → page.indexing_directives", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/about/`] = {
+      body: page("/about/", { head: '<meta name="robots" content="noindex, follow">' }),
     };
     const { findings } = await verify(site);
-    expect(has(findings, "DISC-DIRECTIVES", "meta_noindex")).toBe(true);
-    expect(has(findings, "DISC-SITEMAP", "lists_non_indexable")).toBe(true);
+    expect(failed(findings, "page.indexing_directives", "noindex in meta robots")).toBe(true);
+    expect(failed(findings, "page.indexing_directives", "disagree")).toBe(true);
   });
 
-  it("accidental noindex in the X-Robots-Tag header, disagreeing with meta", async () => {
+  it("accidental noindex in the X-Robots-Tag header → page.indexing_directives", async () => {
     const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: page("/about", { head: '<meta name="robots" content="index, follow">' }),
+    site[`${ORIGIN}/about/`] = { body: page("/about/"), headers: { "x-robots-tag": "noindex" } };
+    const { findings } = await verify(site);
+    expect(failed(findings, "page.indexing_directives", "noindex in X-Robots-Tag")).toBe(true);
+  });
+
+  it("declared non-indexable public page without noindex → page.indexing_directives", async () => {
+    const spec = siteSpec({
+      pages: [
+        { path: "/", indexable: true },
+        { path: "/about/", indexable: true },
+        { path: "/thank-you/", indexable: false },
+      ],
+    });
+    const site = goodSite();
+    site[`${ORIGIN}/thank-you/`] = { body: page("/thank-you/") };
+    const { findings } = await verify(site, spec);
+    expect(failed(findings, "page.indexing_directives", "carries no noindex")).toBe(true);
+    site[`${ORIGIN}/thank-you/`] = {
+      body: page("/thank-you/", { head: '<meta name="robots" content="noindex">' }),
       headers: { "x-robots-tag": "noindex" },
     };
-    const { findings } = await verify(site);
-    expect(has(findings, "DISC-DIRECTIVES", "header_noindex")).toBe(true);
-    expect(has(findings, "DISC-DIRECTIVES", "disagree")).toBe(true);
+    expect((await verify(site, spec)).findings).toEqual([]);
   });
 
-  it("relative canonical", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = { body: page("/about", { canonical: ["/about"] }) };
-    expect(has((await verify(site)).findings, "DISC-CANONICAL", "relative")).toBe(true);
-  });
+  const canonicalCases: Array<[string, string[], string]> = [
+    ["relative", ["/about/"], "is not an absolute URL"],
+    ["cross-origin", ["https://other.example/about/"], "is not on"],
+    ["not self-referencing", [`${ORIGIN}/`], "is not this page"],
+    ["more than one", [`${ORIGIN}/about/`, `${ORIGIN}/about`], "2 canonical links"],
+    ["missing", [], "0 canonical links"],
+    ["malformed", ["https://[invalid"], "is not an absolute URL"],
+  ];
+  for (const [name, canonical, detail] of canonicalCases) {
+    it(`${name} canonical → page.canonical, and verification continues`, async () => {
+      const site = goodSite();
+      site[`${ORIGIN}/about/`] = { body: page("/about/", { canonical }) };
+      const report = await verify(site);
+      expect(failed(report.findings, "page.canonical", detail)).toBe(true);
+      expect(report.pagesChecked).toBe(2);
+    });
+  }
 
-  it("canonical that is not self-referencing", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = { body: page("/about", { canonical: [`${ORIGIN}/`] }) };
-    expect(has((await verify(site)).findings, "DISC-CANONICAL", "not_self_referencing")).toBe(true);
-  });
-
-  it("more than one canonical", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: page("/about", { canonical: [`${ORIGIN}/about`, `${ORIGIN}/about/`] }),
-    };
-    expect(has((await verify(site)).findings, "DISC-CANONICAL", "multiple")).toBe(true);
-  });
-
-  it("malformed canonical is a finding, and verification continues", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = { body: page("/about", { canonical: ["https://[invalid"] }) };
-    const report = await verify(site);
-    expect(has(report.findings, "DISC-CANONICAL", "malformed")).toBe(true);
-    expect(report.pagesChecked).toBe(2);
-  });
-
-  it("missing canonical", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = { body: page("/about", { canonical: [] }) };
-    expect(has((await verify(site)).findings, "DISC-CANONICAL", "missing")).toBe(true);
-  });
-
-  it("incomplete sitemap", async () => {
+  it("incomplete sitemap → sitemap.exact_indexable_set", async () => {
     const site = goodSite();
     site[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/"]) };
-    const { findings } = await verify(site);
-    expect(findings.find((f) => f.check === "incomplete")?.evidence).toContain(`${ORIGIN}/about`);
+    expect((await verify(site)).findings).toEqual([
+      expect.objectContaining({
+        checkId: "sitemap.exact_indexable_set",
+        url: `${ORIGIN}/about/`,
+        status: "fail",
+      }),
+    ]);
   });
 
-  it("JavaScript-only content", async () => {
+  it("JavaScript-only content → page.no_js_content", async () => {
     const site = goodSite();
     site[`${ORIGIN}/`] = {
       body: page("/", {
-        body: '<div id="root"></div><script>window.render("a lot of client-side copy")</script>',
+        body: '<div id="root"></div><script>window.render("client-side copy and links")</script>',
       }),
     };
-    expect(has((await verify(site)).findings, "DISC-NOJS", "insufficient_text")).toBe(true);
+    const found = details((await verify(site)).findings, "page.no_js_content");
+    expect(found).toHaveLength(3);
+    expect(found[0]).toBe("no non-empty h1 without JavaScript");
   });
 
-  it("invalid JSON-LD", async () => {
+  it("invalid JSON-LD → jsonld.valid", async () => {
     const site = goodSite();
     site[`${ORIGIN}/`] = {
       body: page("/", { jsonLd: ['{"@context": "https://schema.org", "@type": '] }),
     };
-    expect(has((await verify(site)).findings, "DISC-JSONLD", "invalid_json")).toBe(true);
-  });
-
-  it("JSON-LD whose @context only contains schema.org in another host's URL", async () => {
-    const site = goodSite();
-    const ld = JSON.stringify({
-      "@context": "https://evil.example/schema.org",
-      "@type": "WebPage",
-    });
-    site[`${ORIGIN}/`] = { body: page("/", { jsonLd: [ld] }) };
-    expect(has((await verify(site)).findings, "DISC-JSONLD", "no_schema_context")).toBe(true);
-  });
-
-  it("JSON-LD inconsistent with the page origin", async () => {
-    const site = goodSite();
-    const ld = JSON.stringify({
-      "@context": "https://schema.org",
-      "@type": "Organization",
-      url: "https://old.example/",
-    });
-    site[`${ORIGIN}/`] = { body: page("/", { jsonLd: [ld] }) };
-    expect(has((await verify(site)).findings, "DISC-JSONLD", "inconsistent_url")).toBe(true);
-  });
-
-  it("login wall on a public page (contract marker)", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: page("/about", { body: "<h1>Log in to Vercel</h1><p>Continue with SSO</p>" }),
-    };
-    expect(has((await verify(site)).findings, "DISC-ANON", "login_wall")).toBe(true);
-  });
-
-  it("login wall by redirect to a sign-in page", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: "<form></form>",
-      finalUrl: "https://vercel.com/login?next=%2Fabout",
-    };
-    expect(has((await verify(site)).findings, "DISC-ANON", "redirected")).toBe(true);
-  });
-
-  it("public page answering 401", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = { status: 401, body: "unauthorized" };
-    expect(has((await verify(site)).findings, "DISC-ANON", "status")).toBe(true);
-  });
-
-  it("canonical origin that serves different content", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/about`] = {
-      body: page("/about", { canonical: ["https://legacy.example/about"] }),
-    };
-    site["https://legacy.example/about"] = { body: "<title>Legacy</title><h1>Old site</h1>" };
     const { findings } = await verify(site);
-    const mismatch = findings.find((f) => f.check === "different_content");
-    expect(mismatch?.ruleId).toBe("DISC-CANON-ORIGIN");
-    expect(mismatch?.evidence).toContain('"Legacy"');
-  });
-});
-
-describe("discoverability verifier — private and non-indexable routes", () => {
-  const declared = { ...SITE, privatePaths: ["/admin"], noindexPaths: ["/thank-you"] };
-
-  it("accepts a private route that refuses anonymous access and a noindexed route", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/admin`] = { status: 401, body: "unauthorized" };
-    site[`${ORIGIN}/thank-you`] = {
-      body: page("/thank-you"),
-      headers: { "x-robots-tag": "noindex" },
-    };
-    const report = await verify(site, declared);
-    expect(report.findings).toEqual([]);
+    expect(failed(findings, "jsonld.valid")).toBe(true);
+    expect(failed(findings, "jsonld.required_types", "no Organization node")).toBe(true);
   });
 
-  it("rejects a private route listed in the sitemap and served publicly without noindex", async () => {
+  it("missing WebSite node → jsonld.required_types", async () => {
     const site = goodSite();
-    site[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about", "/admin"]) };
-    site[`${ORIGIN}/admin`] = { body: page("/admin") };
-    site[`${ORIGIN}/thank-you`] = { body: page("/thank-you") };
-    const { findings } = await verify(site, declared);
-    expect(has(findings, "DISC-PRIVATE", "listed_in_sitemap")).toBe(true);
-    expect(findings.filter((f) => f.check === "publicly_indexable").map((f) => f.url)).toEqual([
-      `${ORIGIN}/admin`,
-      `${ORIGIN}/thank-you`,
+    const orgOnly = JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "ProfessionalService",
+      ...ORGANIZATION,
+    });
+    site[`${ORIGIN}/`] = { body: page("/", { jsonLd: [orgOnly] }) };
+    expect(details((await verify(site)).findings, "jsonld.required_types")).toEqual([
+      "no WebSite node",
     ]);
   });
 
-  it("never crawls a private route as a public page", async () => {
+  it("a JSON-LD fact the site spec does not declare or contradicts → jsonld.facts", async () => {
+    const site = goodSite();
+    const extra = JSON.stringify({
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Organization",
+          ...ORGANIZATION,
+          telephone: "+1 555 0100",
+          email: "old@site.example",
+        },
+        { "@type": "WebSite", ...WEBSITE },
+      ],
+    });
+    site[`${ORIGIN}/about/`] = { body: page("/about/", { jsonLd: [extra] }) };
+    const { findings } = await verify(site);
+    expect(failed(findings, "jsonld.facts", "organization.telephone is not declared")).toBe(true);
+    expect(failed(findings, "jsonld.facts", 'organization.email is "old@site.example"')).toBe(true);
+    expect(failed(findings, "jsonld.facts", "organization.email differs across pages")).toBe(true);
+  });
+
+  it("login wall on a public page → page.no_login_wall", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/about/`] = {
+      body: page("/about/", {
+        body: '<h1>Sign in</h1><form><input type="password"></form><a href="/">x</a>',
+      }),
+      headers: { "www-authenticate": 'Basic realm="staging"' },
+    };
+    expect(details((await verify(site)).findings, "page.no_login_wall")).toEqual([
+      'WWW-Authenticate: Basic realm="staging"',
+      "HTML has a password field",
+    ]);
+  });
+
+  it("login wall by redirect to SSO → page.public_200, dependent checks NOT_RUN", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/about/`] = {
+      status: 302,
+      body: "",
+      headers: { location: "https://vercel.com/sso?next=%2Fabout%2F" },
+    };
+    const { findings } = await verify(site);
+    expect(failed(findings, "page.public_200", "302 → https://vercel.com/sso")).toBe(true);
+    const notRun = findings.filter((f) => f.status === "not_run" && f.url === `${ORIGIN}/about/`);
+    expect(notRun).toHaveLength(7);
+  });
+
+  it("canonical origin that serves different content → page.canonical evidence", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/about/`] = {
+      body: page("/about/", { canonical: ["https://legacy.example/about/"] }),
+    };
+    site["https://legacy.example/about/"] = { body: "<title>Legacy</title><h1>Old site</h1>" };
+    const { findings } = await verify(site);
+    const evidence = findings.find((f) =>
+      f.detail.startsWith("canonical origin serves different content"),
+    );
+    expect(evidence?.checkId).toBe("page.canonical");
+    expect(evidence?.detail).toContain('"Legacy" / "Old site"');
+  });
+});
+
+describe("discoverability verifier — protected routes (protected.kept)", () => {
+  const spec = siteSpec({
+    pages: [
+      { path: "/", indexable: true },
+      { path: "/about/", indexable: true },
+      { path: "/account/", indexable: false, protected: true },
+    ],
+  });
+
+  it("accepts a protected route answering 401, and one answering 200 with noindex", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/account/`] = { status: 401, body: "unauthorized" };
+    expect((await verify(site, spec)).findings).toEqual([]);
+    site[`${ORIGIN}/account/`] = {
+      body: page("/account/"),
+      headers: { "x-robots-tag": "noindex" },
+    };
+    expect((await verify(site, spec)).findings).toEqual([]);
+  });
+
+  it("rejects a protected route in the sitemap, or exposed without noindex", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about/", "/account/"]) };
+    site[`${ORIGIN}/account/`] = { body: page("/account/") };
+    const { findings } = await verify(site, spec);
+    expect(failed(findings, "protected.kept", "listed in the sitemap")).toBe(true);
+    expect(failed(findings, "protected.kept", "answered 200")).toBe(true);
+  });
+
+  it("rejects a protected route that redirects (not a protected status) without noindex", async () => {
+    const site = goodSite();
+    site[`${ORIGIN}/account/`] = {
+      status: 302,
+      body: "",
+      headers: { location: `${ORIGIN}/login` },
+    };
+    expect(failed((await verify(site, spec)).findings, "protected.kept", "answered 302")).toBe(
+      true,
+    );
+  });
+
+  it("requests a protected route once, anonymously, without following its redirect", async () => {
     const requests: RecordedRequest[] = [];
     const site = goodSite();
-    site[`${ORIGIN}/admin`] = { status: 302, body: "", finalUrl: `${ORIGIN}/login` };
-    await verifyDiscoverability(contract, declared, { fetchImpl: fakeFetch(site, requests) });
-    expect(requests.filter((r) => r.url === `${ORIGIN}/admin`)).toHaveLength(1);
+    site[`${ORIGIN}/account/`] = { status: 403, body: "" };
+    await verifyDiscoverability(contract, spec, { fetchImpl: fakeFetch(site, requests) });
+    const account = requests.filter((r) => r.url === `${ORIGIN}/account/`);
+    expect(account).toHaveLength(1);
+    expect(account[0]?.init?.redirect).toBe("manual");
+    expect(account[0]?.init?.credentials).toBe("omit");
+  });
+});
+
+describe("discoverability verifier — contract evolution", () => {
+  it("reports a contract check it does not implement as NOT_RUN, never as a pass", async () => {
+    const first = contract.checks[0];
+    if (!first) throw new Error("vendored contract has no checks");
+    const extended = { ...contract, checks: [...contract.checks, { ...first, id: "page.future" }] };
+    const report = await verifyDiscoverability(extended, siteSpec(), {
+      fetchImpl: fakeFetch(goodSite()),
+    });
+    expect(report.findings).toEqual([
+      expect.objectContaining({ checkId: "page.future", status: "not_run" }),
+    ]);
+    expect(report.status).toBe("fail");
   });
 });

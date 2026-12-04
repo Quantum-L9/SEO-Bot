@@ -7,77 +7,111 @@
 /**
  * Typed loader for the shared discoverability check contract (campaign 10).
  *
- * Website-Bot owns the contract: rule ids, severities and parameters. SEO-Bot
- * owns only the check logic per obligation and never keeps a private copy of the
- * rules. The loader reads the contract from the configured source and validates
- * it against this schema. Any failure (unconfigured, unreachable, unparseable,
- * schema-invalid, or not covering every obligation the verifier checks) raises
- * `DiscoverabilityContractUnavailableError`: the verifier fails closed and never
- * runs on a guessed rule set.
+ * Website-Bot owns the contract (`contracts/discoverability_check_contract.json`,
+ * schema `l9.discoverability-check-contract/v1`): check ids, requirements, the
+ * crawler set, JSON-LD types and thresholds. SEO-Bot owns only the check logic
+ * per id and never keeps a private copy of the rules at runtime. The loader
+ * reads the contract from configuration and validates it. Every defect
+ * (unconfigured, unreachable, unparseable, wrong schema id, unsupported major
+ * version, schema-invalid, or missing a check this verifier implements) raises
+ * `DiscoverabilityContractUnavailableError`: the verifier fails closed.
  */
 
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 
-export const DISCOVERABILITY_OBLIGATIONS = [
-  "robots",
-  "sitemap",
-  "canonical",
-  "no_js_html",
-  "json_ld",
-  "robots_directives",
-  "anonymous_access",
-  "private_routes",
-  "canonical_origin_content",
+export const CONTRACT_SCHEMA_ID = "l9.discoverability-check-contract/v1";
+export const SUPPORTED_CONTRACT_MAJOR = 1;
+
+/** Check ids this verifier implements, in `url` mode. */
+export const IMPLEMENTED_CHECK_IDS = [
+  "robots.present",
+  "robots.allows_crawlers",
+  "robots.names_sitemap",
+  "sitemap.present",
+  "sitemap.urls_on_origin",
+  "sitemap.exact_indexable_set",
+  "page.public_200",
+  "page.no_login_wall",
+  "page.canonical",
+  "page.indexing_directives",
+  "page.no_js_content",
+  "jsonld.valid",
+  "jsonld.required_types",
+  "jsonld.facts",
+  "protected.kept",
 ] as const;
 
-export type DiscoverabilityObligation = (typeof DISCOVERABILITY_OBLIGATIONS)[number];
+export type CheckId = (typeof IMPLEMENTED_CHECK_IDS)[number];
 
-const ruleSchema = z.object({
-  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
-  obligation: z.enum(DISCOVERABILITY_OBLIGATIONS),
-  severity: z.enum(["blocking", "warning"]),
-  description: z.string().min(1),
+const checkSchema = z.object({
+  id: z.string().min(1),
+  class: z.string().min(1),
+  scope: z.enum(["site", "page"]),
+  modes: z.array(z.string().min(1)).min(1),
+  requirement: z.string().min(1),
+  rejects: z.array(z.string()),
 });
 
 export const discoverabilityContractSchema = z
   .object({
-    contract: z.literal("discoverability_contract"),
+    schema: z.literal(CONTRACT_SCHEMA_ID),
     version: z.string().regex(/^\d+\.\d+\.\d+$/),
-    parameters: z.object({
-      min_text_chars: z.number().int().min(1),
-      max_pages: z.number().int().min(1).max(500).default(50),
-      search_crawler_user_agents: z.array(z.string().min(1)).min(1),
-      ai_crawler_user_agents: z.array(z.string().min(1)).min(1),
-      login_wall_markers: z.array(z.string().min(1)),
+    owner: z.string().min(1),
+    crawlers: z
+      .array(
+        z.object({
+          token: z.string().min(1),
+          operator: z.string().min(1),
+          kind: z.enum(["search", "ai"]),
+        }),
+      )
+      .min(1),
+    jsonld: z.object({
+      required_types: z.array(z.string().min(1)).min(1),
+      organization_types: z.array(z.string().min(1)).min(1),
+      fact_properties: z.array(z.string().min(1)),
     }),
-    rules: z.array(ruleSchema).min(1),
+    thresholds: z.object({ min_body_text_chars: z.number().int().min(1) }),
+    protected_statuses: z.array(z.number().int().min(100).max(599)).min(1),
+    checks: z.array(checkSchema).min(1),
   })
   .superRefine((value, ctx) => {
-    const seen = new Set<string>();
-    for (const rule of value.rules) {
-      if (seen.has(rule.obligation)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["rules"],
-          message: `obligation ${rule.obligation} has more than one rule`,
-        });
-      }
-      seen.add(rule.obligation);
+    const major = Number(value.version.split(".")[0]);
+    if (major !== SUPPORTED_CONTRACT_MAJOR) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["version"],
+        message: `major version ${major} is not supported (expected ${SUPPORTED_CONTRACT_MAJOR})`,
+      });
     }
-    for (const obligation of DISCOVERABILITY_OBLIGATIONS) {
-      if (!seen.has(obligation)) {
+    const byId = new Map(value.checks.map((c) => [c.id, c]));
+    if (byId.size !== value.checks.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["checks"],
+        message: "duplicate check id",
+      });
+    }
+    for (const id of IMPLEMENTED_CHECK_IDS) {
+      const check = byId.get(id);
+      if (!check?.modes.includes("url")) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ["rules"],
-          message: `obligation ${obligation} has no rule; coverage cannot be established`,
+          path: ["checks"],
+          message: `check ${id} is absent or not declared for url mode; coverage cannot be established`,
         });
       }
     }
   });
 
 export type DiscoverabilityContract = z.infer<typeof discoverabilityContractSchema>;
-export type DiscoverabilityRule = DiscoverabilityContract["rules"][number];
+
+/** Contract checks this verifier does not implement: each becomes a NOT_RUN finding. */
+export function unsupportedChecks(contract: DiscoverabilityContract): string[] {
+  const known = new Set<string>(IMPLEMENTED_CHECK_IDS);
+  return contract.checks.map((c) => c.id).filter((id) => !known.has(id));
+}
 
 export class DiscoverabilityContractUnavailableError extends Error {
   readonly code = "DISCOVERABILITY_CONTRACT_UNAVAILABLE";
@@ -140,7 +174,7 @@ async function readSource(source: string, deps: ContractLoaderDeps): Promise<str
 
 /**
  * Loads the contract from `source` (DISCOVERABILITY_CONTRACT_SOURCE). An https
- * source should be pinned to a commit of Website-Bot's contract file.
+ * source should be pinned to a Website-Bot commit, not a branch.
  */
 export async function loadDiscoverabilityContract(
   source: string | undefined,
@@ -160,16 +194,4 @@ export async function loadDiscoverabilityContract(
     );
   }
   return parseDiscoverabilityContract(raw, source);
-}
-
-export function ruleFor(
-  contract: DiscoverabilityContract,
-  obligation: DiscoverabilityObligation,
-): DiscoverabilityRule {
-  const rule = contract.rules.find((r) => r.obligation === obligation);
-  // The schema guarantees coverage; this guards a contract built without it.
-  if (!rule) {
-    throw new DiscoverabilityContractUnavailableError(undefined, `no rule for ${obligation}`);
-  }
-  return rule;
 }
