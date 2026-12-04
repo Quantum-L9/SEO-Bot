@@ -34,6 +34,7 @@ import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
+import { registerDiscoverabilityAeoHandlers } from "./discoverability-citations.js";
 
 // Route-owned FAQ optimization and citation classification (campaign 10).
 import {
@@ -342,5 +343,6 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
 export function registerAeoHandlers(scheduler: Scheduler): void {
   scheduler.registerHandler("aeo:check-citations", checkCitations);
   scheduler.registerHandler("aeo:optimize-faqs", optimizeFaqs);
+  registerDiscoverabilityAeoHandlers(scheduler);
   logger.info("AEO/GEO handlers registered");
 }

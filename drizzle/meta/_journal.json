@@ -43,6 +43,13 @@
       "when": 1788145200000,
       "tag": "0005_intelligence_reporting_views",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796410874118,
+      "tag": "0006_search_submission_receipts",
+      "breakpoints": true
     }
   ]
 }

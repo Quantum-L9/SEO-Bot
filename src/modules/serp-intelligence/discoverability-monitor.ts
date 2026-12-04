@@ -1,0 +1,205 @@
+/* L9_META
+ * layer: module
+ * role: seo_bot_engine
+ * status: active
+ */
+
+/**
+ * Discoverability extensions of SERP intelligence (campaign 10, lane 2).
+ *
+ * - `serp:submit-for-indexing` submits a site to search engines only after the
+ *   live origin passes the discoverability verifier. Disabled by default, and
+ *   every adapter is dry-run by default (src/services/search-submission.ts).
+ * - `serp:discoverability-rank-monitor` checks, through the existing
+ *   DataForSeoClient, whether the ranking URL for each tracked keyword sits on
+ *   the production origin. A ranking URL on another host (a stale site, an
+ *   old domain) is the search-side symptom of a canonical-origin mismatch.
+ *   Disabled by default; keyword count is capped and DataForSeoClient keeps
+ *   its own per-query call cap.
+ */
+
+import type { Job } from "bullmq";
+import { getConfig } from "../../core/config.js";
+import { createModuleLogger } from "../../core/logger.js";
+import { DataForSeoClient } from "../../services/dataforseo.js";
+import { getNotificationService } from "../../services/notifications.js";
+import {
+  createSubmissionAdapters,
+  type SearchSubmissionAdapter,
+} from "../../services/search-submission.js";
+import {
+  type SubmissionReceipt,
+  type SubmissionReceiptStore,
+  submitChangedPages,
+} from "../../services/submission-ledger.js";
+import { productionSubmissionReceiptStore } from "../../services/submission-receipt-store.js";
+import {
+  capabilityGate,
+  notifyVerificationOutcome,
+  runDiscoverabilityVerification,
+} from "../web-vitals/discoverability-job.js";
+import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
+import type { VerifierDeps } from "../web-vitals/discoverability-verifier.js";
+
+const logger = createModuleLogger("discoverability-serp");
+
+export const SUBMIT_FOR_INDEXING_JOB = "serp:submit-for-indexing";
+export const RANK_MONITOR_JOB = "serp:discoverability-rank-monitor";
+
+export interface RankObservation {
+  keyword: string;
+  position: number | null;
+  url: string | null;
+  onProductionOrigin: boolean | null;
+}
+
+export interface RankMonitorResult {
+  origin: string;
+  observations: RankObservation[];
+  offOriginRankings: RankObservation[];
+}
+
+type RankingSource = Pick<DataForSeoClient, "getRankings">;
+
+/** Bounded: at most `maxKeywords` keywords, each one DataForSEO query. */
+export async function monitorProductionOriginRankings(
+  productionOrigin: string,
+  keywords: string[],
+  maxKeywords: number,
+  source: RankingSource,
+): Promise<RankMonitorResult> {
+  const origin = new URL(productionOrigin);
+  const observations: RankObservation[] = [];
+  for (const keyword of keywords.slice(0, maxKeywords)) {
+    const ranking = await source.getRankings(keyword, origin.hostname);
+    const onProductionOrigin = ranking.url ? new URL(ranking.url).origin === origin.origin : null;
+    observations.push({
+      keyword,
+      position: ranking.position,
+      url: ranking.url,
+      onProductionOrigin,
+    });
+  }
+  return {
+    origin: origin.origin,
+    observations,
+    offOriginRankings: observations.filter((o) => o.onProductionOrigin === false),
+  };
+}
+
+function trackedKeywords(clientConfig: unknown): string[] {
+  const list = (clientConfig as { targetKeywords?: Array<{ keyword?: unknown }> } | null)
+    ?.targetKeywords;
+  return Array.isArray(list)
+    ? list.map((k) => k.keyword).filter((k): k is string => typeof k === "string")
+    : [];
+}
+
+async function rankMonitor(job: Job): Promise<void> {
+  const { clientId, clientDomain, clientConfig } = job.data;
+  if (!clientId || !capabilityGate(job.data, "rank_monitor")) return;
+  const target = monitoringTargetFromClient(clientDomain, clientConfig);
+  const result = await monitorProductionOriginRankings(
+    target.productionOrigin,
+    trackedKeywords(clientConfig),
+    getConfig().DISCOVERABILITY_MAX_KEYWORDS,
+    new DataForSeoClient(),
+  );
+  logger.info(
+    { clientId, origin: result.origin, observations: result.observations.length },
+    "Rank origin check",
+  );
+  if (result.offOriginRankings.length > 0) {
+    await getNotificationService().sendAlert({
+      title: `Rankings point off the production origin: ${clientDomain}`,
+      message: result.offOriginRankings
+        .map((o) => `${o.keyword}: #${o.position} ${o.url}`)
+        .join("\n"),
+      severity: "warning",
+      clientDomain,
+      module: "serp-intelligence",
+      data: { result },
+    });
+  }
+}
+
+export interface SubmitDeps {
+  /** Defaults to the durable store; null means none is available. */
+  store?: SubmissionReceiptStore | null;
+  adapters?: SearchSubmissionAdapter[];
+  verifier?: VerifierDeps;
+  now?: () => Date;
+}
+
+/**
+ * Verifies first and submits only a site that passes, then only its new or
+ * changed URLs (src/services/submission-ledger.ts). Without a durable receipt
+ * store nothing is submitted.
+ */
+export async function submitVerifiedSite(
+  job: Job,
+  deps: SubmitDeps = {},
+): Promise<SubmissionReceipt[] | null> {
+  const { clientId, clientDomain, clientConfig } = job.data;
+  if (!clientId || !capabilityGate(job.data, "submit")) return null;
+  const store = deps.store === undefined ? productionSubmissionReceiptStore() : deps.store;
+  if (!store) {
+    logger.warn(
+      { clientId, outcome: "skipped", reason: "no_durable_receipt_store" },
+      "Submission skipped",
+    );
+    return null;
+  }
+  const config = getConfig();
+  const outcome = await runDiscoverabilityVerification(
+    clientConfig,
+    config.DISCOVERABILITY_CONTRACT_SOURCE,
+    deps.verifier,
+  );
+  if (outcome.status !== "verified" || outcome.report.status !== "pass") {
+    await notifyVerificationOutcome(clientDomain, outcome);
+    logger.warn(
+      { clientId, status: outcome.status },
+      "Submission skipped: site is not verified discoverable",
+    );
+    return null;
+  }
+  const { report } = outcome;
+  const pages = report.indexableUrls.flatMap((url) => {
+    const signature = report.pageSignatures[url];
+    return signature ? [{ url, signature }] : [];
+  });
+  const receipts = await submitChangedPages(
+    {
+      clientId,
+      siteUrl: report.origin,
+      sitemapUrl: report.sitemapFiles[0] ?? null,
+      searchConsoleProperty: outcome.spec.search_console_property,
+      pages,
+      verification: {
+        contractVersion: report.contractVersion,
+        checkedAt: report.checkedAt,
+        reportStatus: "pass",
+      },
+      maxUrls: config.SEARCH_SUBMISSION_MAX_URLS,
+      dryRun: process.env.NODE_ENV === "test" || config.SEARCH_SUBMISSION_DRY_RUN,
+    },
+    deps.adapters ?? createSubmissionAdapters({ ...config, NODE_ENV: process.env.NODE_ENV }),
+    store,
+    deps.now,
+  );
+  logger.info(
+    { clientId, receipts: receipts.map((r) => `${r.engine}:${r.outcome}:${r.urls.length}`) },
+    "Search submission",
+  );
+  return receipts;
+}
+
+export function registerDiscoverabilitySerpHandlers(scheduler: {
+  registerHandler: (name: string, handler: (job: Job) => Promise<void>) => void;
+}): void {
+  scheduler.registerHandler(SUBMIT_FOR_INDEXING_JOB, async (job) => {
+    await submitVerifiedSite(job);
+  });
+  scheduler.registerHandler(RANK_MONITOR_JOB, rankMonitor);
+}

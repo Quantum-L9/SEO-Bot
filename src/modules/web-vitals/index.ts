@@ -29,6 +29,7 @@ import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
 import { safeErrorMessage } from "../../core/redact.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { getNotificationService } from "../../services/notifications.js";
+import { registerDiscoverabilityHandlers } from "./discoverability-job.js";
 
 const logger = createModuleLogger("web-vitals");
 
@@ -411,5 +412,6 @@ async function checkAllSources(job: Job): Promise<void> {
 
 export function registerVitalsHandlers(scheduler: Scheduler): void {
   scheduler.registerHandler("vitals:check-all-sources", checkAllSources);
+  registerDiscoverabilityHandlers(scheduler);
   logger.info("Web Vitals handlers registered");
 }
