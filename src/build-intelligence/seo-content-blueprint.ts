@@ -168,7 +168,7 @@ function normalizeQuery(value: string): string {
  * no subject term keys on its normalized text.
  */
 export function informationNeedKey(primaryQuery: string): string {
-  const terms = [...queryTerms(primaryQuery)].sort();
+  const terms = [...queryTerms(primaryQuery)].sort((a, b) => a.localeCompare(b));
   return terms.length > 0 ? terms.join(" ") : normalizeQuery(primaryQuery);
 }
 
