@@ -42,6 +42,7 @@ import {
   directiveTokens,
   extractPageSignals,
   isPathAllowed,
+  normalizedPath,
   type PageSignals,
   type ParsedRobots,
   parseRobots,
@@ -594,17 +595,25 @@ async function checkPublicPage(
   else checkNoindexRespected(run, url, res, signals);
 }
 
-/** A redirect protects a page only when it leads somewhere other than the page itself. */
-function redirectsAway(res: Fetched, url: string): string | null {
-  if (res.status < 300 || res.status >= 400) return null;
+/**
+ * A redirect protects a page only when it leads somewhere other than the page
+ * itself. "Itself" is judged as a page, not as a string: the same path (with or
+ * without a trailing slash, ignoring query and fragment) on any declared host
+ * (the origin or an alias), whatever the scheme, is the same page.
+ */
+function redirectsAway(run: VerifierRun, res: Fetched, url: string): boolean {
+  if (res.status < 300 || res.status >= 400) return false;
   const location = res.headers.get("location");
-  if (!location) return null;
+  if (!location) return false;
+  let target: URL;
   try {
-    const target = new URL(location, url).href;
-    return target === url ? null : target;
+    target = new URL(location, url);
   } catch {
-    return null;
+    return false;
   }
+  const page = new URL(url);
+  const samePath = normalizedPath(target) === normalizedPath(page);
+  return !(samePath && run.declaredHosts.has(target.hostname.toLowerCase()));
 }
 
 /**
@@ -624,7 +633,7 @@ async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls:
     return;
   }
   if (run.contract.protected_statuses.includes(res.status)) return;
-  if (redirectsAway(res, url)) return;
+  if (redirectsAway(run, res, url)) return;
   const header = res.headers.get("x-robots-tag");
   const meta = res.status === 200 ? extractPageSignals(res.body).metaRobots : [];
   const noindex = noindexIn([...meta, ...(header ? [header] : [])]);

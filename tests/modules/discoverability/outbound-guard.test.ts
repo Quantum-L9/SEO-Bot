@@ -52,16 +52,33 @@ describe("outbound guard — address and scheme rules (ported from Website-Bot U
     "fc00::1",
     "fd12:3456::1",
     "::ffff:10.0.0.1",
+    // Judged on the parsed address, not its spelling.
+    "0:0:0:0:0:0:0:1",
+    "::0001",
+    "fe90::1",
+    "febf:ffff::1",
+    "fec0::1",
+    "ff02::1",
+    "::ffff:a9fe:a9fe",
+    "0:0:0:0:0:ffff:7f00:1",
+    "::127.0.0.1",
+    "64:ff9b::a9fe:a9fe",
+    "fe80::1%eth0",
   ])("forbids %s", (address) => {
     expect(isForbiddenAddress(address)).toBe(true);
   });
 
-  it.each(["93.184.216.34", "172.32.0.1", "100.128.0.1", "2606:4700::1111"])(
-    "allows %s",
-    (address) => {
-      expect(isForbiddenAddress(address)).toBe(false);
-    },
-  );
+  it.each([
+    "93.184.216.34",
+    "172.32.0.1",
+    "100.128.0.1",
+    "2606:4700::1111",
+    "fec0.example",
+    "::ffff:5db8:d822",
+    "64:ff9b::5db8:d822",
+  ])("allows %s", (address) => {
+    expect(isForbiddenAddress(address)).toBe(false);
+  });
 
   const policy = { allowedHosts: hostSet([SITE_HOST]), lookup: publicLookup };
 

@@ -84,7 +84,9 @@ export const discoverabilityContractSchema = z
       fact_properties: z.array(z.string().min(1)),
     }),
     thresholds: z.object({ min_body_text_chars: z.number().int().min(1) }),
-    protected_statuses: z.array(z.number().int().min(100).max(599)).min(1),
+    // Only a 4xx refusal can count as access protection. A 2xx serves the page
+    // and a 3xx is judged by where it leads, so neither may be declared here.
+    protected_statuses: z.array(z.number().int().min(400).max(499)).min(1),
     checks: z.array(checkSchema).min(1),
   })
   .superRefine((value, ctx) => {

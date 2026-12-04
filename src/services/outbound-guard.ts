@@ -80,15 +80,72 @@ export function isForbiddenIpv4(value: string): boolean {
   return a === 100 && b >= 64 && b <= 127;
 }
 
-/** IPv6 loopback, unspecified, unique-local (fc00::/7), link-local, and IPv4-mapped forbidden v4. */
+/** Hextet values of a dotted IPv4 tail, or null. */
+function ipv4Hextets(dotted: string): number[] | null {
+  const octets = ipv4Octets(dotted);
+  if (!octets) return null;
+  const [a = 0, b = 0, c = 0, d = 0] = octets;
+  return [(a << 8) | b, (c << 8) | d];
+}
+
+function parseHextets(part: string): number[] | null {
+  if (part === "") return [];
+  const out: number[] = [];
+  const groups = part.split(":");
+  for (const [i, group] of groups.entries()) {
+    const dotted = i === groups.length - 1 && group.includes(".") ? ipv4Hextets(group) : null;
+    if (dotted) {
+      out.push(...dotted);
+      continue;
+    }
+    if (!/^[0-9a-f]{1,4}$/i.test(group)) return null;
+    out.push(Number.parseInt(group, 16));
+  }
+  return out;
+}
+
+/** Parses any textual IPv6 form (compressed, hex or dotted IPv4 tail, zone id) to 8 hextets. */
+export function parseIpv6(value: string): number[] | null {
+  const raw = (value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value)
+    .split("%")[0]
+    ?.toLowerCase();
+  if (!raw?.includes(":")) return null;
+  const halves = raw.split("::");
+  if (halves.length > 2) return null;
+  const head = parseHextets(halves[0] ?? "");
+  const tail = halves.length === 2 ? parseHextets(halves[1] ?? "") : [];
+  if (!head || !tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  return [...head, ...new Array<number>(missing).fill(0), ...tail];
+}
+
+function embeddedIpv4(h: number[]): string {
+  const [x = 0, y = 0] = h.slice(6);
+  return `${x >> 8}.${x & 0xff}.${y >> 8}.${y & 0xff}`;
+}
+
+/**
+ * IPv6 unspecified, loopback, unique-local fc00::/7, link-local fe80::/10,
+ * site-local fec0::/10, multicast ff00::/8, and any forbidden IPv4 embedded as
+ * IPv4-mapped (::ffff:0:0/96, dotted or hex), IPv4-compatible (::/96) or
+ * NAT64 (64:ff9b::/96). Judged on the parsed address, not on its spelling.
+ */
 export function isForbiddenIpv6(value: string): boolean {
-  const raw = value.startsWith("[") && value.endsWith("]") ? value.slice(1, -1) : value;
-  if (!raw.includes(":")) return false;
-  const lower = raw.toLowerCase();
-  if (lower === "::1" || lower === "::") return true;
-  if (lower.startsWith("fe80") || lower.startsWith("fc") || lower.startsWith("fd")) return true;
-  const mapped = /::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(lower);
-  return mapped?.[1] ? isForbiddenIpv4(mapped[1]) : false;
+  const h = parseIpv6(value);
+  if (!h) return false;
+  const first = h[0] ?? 0;
+  if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7
+  if ((first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0) return true; // fe80::/10, fec0::/10
+  if ((first & 0xff00) === 0xff00) return true; // multicast
+  const prefixZero = h.slice(0, 5).every((x) => x === 0);
+  if (prefixZero && h[5] === 0xffff) return isForbiddenIpv4(embeddedIpv4(h)); // ::ffff:a.b.c.d
+  // ::/96 holds ::, ::1 and the deprecated IPv4-compatible block; none is a public host.
+  if (prefixZero && h[5] === 0) return true;
+  if (first === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) {
+    return isForbiddenIpv4(embeddedIpv4(h));
+  }
+  return false;
 }
 
 export function isForbiddenAddress(address: string): boolean {
