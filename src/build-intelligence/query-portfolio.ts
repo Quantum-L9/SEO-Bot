@@ -213,60 +213,76 @@ export function buildResearchSeedPortfolio(
   context: CompetitiveLandscapeResearchContext,
   callerSeeds: SeedQueryInput[] = [],
 ): ResearchSeedPortfolio {
-  const labels = new Map<string, string>();
-  for (const route of context.routes) {
-    const label = normalizeQueryText(route.label ?? "");
-    if (label && !labels.has(label)) labels.set(label, route.route_id);
-  }
-
-  const derived: RuledSeed[] = [];
-  const offers = context.offers.map(normalizeQueryText).filter(Boolean);
-  for (const offer of offers) {
-    derived.push({
-      seed: { query: offer, intent: "commercial", weight: 1 },
-      rule: "offer",
-      related_route_ids: routesForOffer(offer, context.routes),
-    });
-  }
-  const audience = context.audience.map(normalizeQueryText).filter(Boolean);
-  for (const offer of offers) {
-    for (const who of audience) {
-      derived.push({
-        seed: { query: `${offer} for ${who}`, intent: "commercial", weight: OFFER_AUDIENCE_WEIGHT },
-        rule: "offer_audience",
-        related_route_ids: routesForOffer(offer, context.routes),
-      });
-    }
-  }
-
   // Derived seeds are the client's declared offers: kept even when a page is
   // labelled with the same words. Caller seeds are checked against the labels.
   const seen = new Set<string>();
   const accepted: RuledSeed[] = [];
-  for (const entry of derived) {
+  for (const entry of deriveContextSeeds(context)) {
     if (accepted.length >= MAX_RESEARCH_SEEDS) break;
     const query = normalizeQueryText(entry.seed.query);
     if (seen.has(query)) continue;
     seen.add(query);
     accepted.push(entry);
   }
+  const callers = acceptCallerSeeds(callerSeeds, seen, navigationLabels(context.routes));
+  return {
+    portfolio: buildPortfolioFromSeeds([...accepted, ...callers.accepted]),
+    dropped_seeds: callers.dropped,
+  };
+}
 
+/** Normalised navigation label → the first route carrying it. */
+function navigationLabels(
+  routes: CompetitiveLandscapeResearchContext["routes"],
+): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const route of routes) {
+    const label = normalizeQueryText(route.label ?? "");
+    if (label && !labels.has(label)) labels.set(label, route.route_id);
+  }
+  return labels;
+}
+
+/** Offers in declaration order, then every offer × audience pair. */
+function deriveContextSeeds(context: CompetitiveLandscapeResearchContext): RuledSeed[] {
+  const offers = context.offers.map(normalizeQueryText).filter(Boolean);
+  const audience = context.audience.map(normalizeQueryText).filter(Boolean);
+  const offerSeeds: RuledSeed[] = offers.map((offer) => ({
+    seed: { query: offer, intent: "commercial", weight: 1 },
+    rule: "offer",
+    related_route_ids: routesForOffer(offer, context.routes),
+  }));
+  const pairSeeds: RuledSeed[] = offers.flatMap((offer) =>
+    audience.map((who) => ({
+      seed: {
+        query: `${offer} for ${who}`,
+        intent: "commercial" as const,
+        weight: OFFER_AUDIENCE_WEIGHT,
+      },
+      rule: "offer_audience",
+      related_route_ids: routesForOffer(offer, context.routes),
+    })),
+  );
+  return [...offerSeeds, ...pairSeeds];
+}
+
+/** Caller seeds not already searched; a navigation label is dropped and recorded. */
+function acceptCallerSeeds(
+  callerSeeds: SeedQueryInput[],
+  seen: Set<string>,
+  labels: Map<string, string>,
+): { accepted: RuledSeed[]; dropped: DroppedSeedRecord[] } {
+  const accepted: RuledSeed[] = [];
   const dropped: DroppedSeedRecord[] = [];
   for (const seed of callerSeeds) {
     const query = normalizeQueryText(seed.query);
     if (!query || seen.has(query)) continue;
-    const routeId = labels.get(query);
-    if (routeId !== undefined) {
-      if (!dropped.some((record) => record.query === query)) {
-        dropped.push({ query, reason: "navigation_label", route_id: routeId });
-      }
-      continue;
-    }
     seen.add(query);
-    accepted.push({ seed, rule: "seed" });
+    const routeId = labels.get(query);
+    if (routeId === undefined) accepted.push({ seed, rule: "seed" });
+    else dropped.push({ query, reason: "navigation_label", route_id: routeId });
   }
-
-  return { portfolio: buildPortfolioFromSeeds(accepted), dropped_seeds: dropped };
+  return { accepted, dropped };
 }
 
 interface ExpansionRule {
@@ -326,6 +342,32 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
 ];
 
 /**
+ * The next round with at least one rule the policy allows. A round whose every
+ * rule the policy refuses is skipped, not treated as exhausted, so the later
+ * intent-neutral round still runs. Under the legacy policy no round is ever
+ * empty, so legacy behaviour is unchanged.
+ */
+function nextAllowedRound(
+  currentRound: number,
+  policy: ExpansionPolicy,
+): { round: number; rules: readonly ExpansionRule[] } | null {
+  const allowMarketIntent = marketIntentRulesAllowed(policy);
+  for (let round = currentRound + 1; round <= MAX_EXPANSION_ROUNDS; round += 1) {
+    const rules = (EXPANSION_ROUNDS[round - 1] ?? []).filter(
+      (rule) => allowMarketIntent || !rule.marketIntent,
+    );
+    if (rules.length > 0) return { round, rules };
+  }
+  return null;
+}
+
+function gatingProvenance(policy: ExpansionPolicy): Pick<QueryProvenance, "service_area_model"> {
+  return policy.mode === "research_context"
+    ? { service_area_model: policy.service_area_model }
+    : {};
+}
+
+/**
  * Expand the portfolio by exactly one round. Returns the same portfolio object
  * shape with the round's queries appended, capped at MAX_PORTFOLIO_QUERIES.
  * Returns `null` when no further expansion is possible (round ceiling reached,
@@ -338,19 +380,9 @@ export function expandPortfolio(
 ): QueryPortfolio | null {
   if (portfolio.queries.length >= MAX_PORTFOLIO_QUERIES) return null;
 
-  // A round whose every rule the policy refuses is skipped, not treated as
-  // exhausted, so the later intent-neutral round still runs. Under the legacy
-  // policy no round is ever empty, so legacy behaviour is unchanged.
-  const allowMarketIntent = marketIntentRulesAllowed(policy);
-  let nextRound = portfolio.round + 1;
-  let rules: readonly ExpansionRule[] = [];
-  for (; nextRound <= MAX_EXPANSION_ROUNDS; nextRound += 1) {
-    rules = (EXPANSION_ROUNDS[nextRound - 1] ?? []).filter(
-      (rule) => allowMarketIntent || !rule.marketIntent,
-    );
-    if (rules.length > 0) break;
-  }
-  if (nextRound > MAX_EXPANSION_ROUNDS || rules.length === 0) return null;
+  const next = nextAllowedRound(portfolio.round, policy);
+  if (!next) return null;
+  const { round: nextRound, rules } = next;
 
   // Only SEED queries parent an expansion — expansions never compound, which is
   // what keeps the growth linear and the ceiling meaningful.
@@ -384,9 +416,7 @@ export function expandPortfolio(
         expansion_round: nextRound,
         rule: rule.rule,
         derived_from: parent.query,
-        ...(policy.mode === "research_context"
-          ? { service_area_model: policy.service_area_model }
-          : {}),
+        ...gatingProvenance(policy),
       });
       added += 1;
     }
