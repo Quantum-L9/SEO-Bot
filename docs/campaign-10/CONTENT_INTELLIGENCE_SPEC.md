@@ -34,6 +34,18 @@ No QAP-specific content or keyword lists.
   fixture until it lands.
 - "Provider unavailable" must never masquerade as observed questions.
 
+### F-005 partial provider failure (CTO ruling, 2026-12-04, AUDIT-211-1)
+
+- Under `question_evidence_status: provider_unavailable`, the blueprint's `observed_questions` came
+  only from the queries that succeeded. They are genuine observations: keep them, and keep each
+  item's observed provenance (query, source, captured_at).
+- Record the incompleteness: the route's FAQ evidence is marked partial (`evidence_partial`, with the
+  `provider_unavailable` status carried through) and is never treated as complete coverage.
+- Never synthesize observed items for the failed queries, and never relabel inferred questions as
+  observed.
+- Generation continues: a partial provider failure never aborts the site. Only a REQUIRED FAQ ending
+  up empty fails, per F-008.
+
 ### F-009, semantic duplication
 
 - Different wording is not different information. Extend the existing `content-duplication.ts` and

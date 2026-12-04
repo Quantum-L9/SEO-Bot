@@ -29,8 +29,11 @@
  * SEOContentBlueprint the request already supplies, in the @quantum-l9/bot-interop
  * 1.8.0 fields: `observed_questions` on each route requirement (kept apart from
  * the inferred `questions`) and `question_evidence_status` on the blueprint.
- * `provider_unavailable` and `none_observed` never yield an `observed` item;
- * evidence that contradicts its status is refused.
+ * `none_observed` never yields an `observed` item. Under `provider_unavailable`
+ * the questions the succeeding queries returned are genuine observations and
+ * keep their provenance, the evidence is marked partial, and nothing is
+ * synthesized for the failed queries. Evidence that contradicts its status is
+ * refused.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -104,8 +107,9 @@ function validObservedQuestion(value: unknown, where: string): ObservedQuestion 
 
 /**
  * Read the question evidence off the request's blueprint, before any spend.
- * Under `provider_unavailable`, questions read before the outage are accepted
- * but withheld: none is used as observed. Throws when observed questions appear
+ * Under `provider_unavailable`, the questions the succeeding queries returned
+ * are kept as observations and the evidence stays partial; generation goes on.
+ * Throws when observed questions appear
  * under `none_observed` or under no status, when `observed` carries none, or
  * when any item is malformed: an unobserved question never passes as observed.
  */
@@ -132,10 +136,12 @@ export function questionEvidenceFromBlueprint(
     route.requirements.forEach((requirement, index) => {
       inferred.push(...requirement.questions);
       const items = requirement.observed_questions ?? [];
-      // provider_unavailable may carry the questions read before a query
-      // failed (bot-interop 1.8.0, AUDIT-211-1): they are validated, then
-      // withheld, so nothing is labelled observed under that status. Items
-      // under none_observed, or under no status, contradict it and are refused.
+      // provider_unavailable may carry the questions read from the queries that
+      // succeeded (bot-interop 1.8.0, AUDIT-211-1). They are genuine
+      // observations and keep their provenance; the evidence stays partial (its
+      // status is carried through, never upgraded), and nothing is synthesized
+      // for the queries that failed (CTO ruling 2026-12-04). Items under
+      // none_observed, or under no status, contradict it and are refused.
       if (items.length > 0 && status !== "observed" && status !== "provider_unavailable") {
         throw new QuestionEvidenceInvalidError(
           `route "${route.route_id}" requirement ${index} carries observed_questions under question_evidence_status ${JSON.stringify(status ?? null)}`,
@@ -146,7 +152,7 @@ export function questionEvidenceFromBlueprint(
           item,
           `route "${route.route_id}" observed question ${at}`,
         );
-        if (status === "observed") observed.push(valid);
+        observed.push(valid);
       });
     });
     observedCount += observed.length;
@@ -188,7 +194,18 @@ export interface FaqItemRecord {
 
 export interface RouteFaqProvenance {
   route_id: string;
+  /**
+   * Whether the question evidence behind these items is partial: the research
+   * provider failed for some queries (`provider_unavailable`), so observed items
+   * cover only the queries that succeeded and are never complete coverage.
+   */
+  evidence_partial: boolean;
   items: FaqItemRecord[];
+}
+
+/** Statuses under which a blueprint's observed questions are genuine observations. */
+function carriesObservations(status: QuestionEvidence["status"]): boolean {
+  return status === "observed" || status === "provider_unavailable";
 }
 
 /** Question words a match ignores: phrasing, not subject. */
@@ -226,22 +243,27 @@ export function asksSameQuestion(faqQuestion: string, other: string): boolean {
 
 /**
  * Label each FAQ item of an accepted route. An item that asks an observed
- * question is `observed` (only possible under status `observed`); any other is
- * `inferred`, from a blueprint question or the writer's own choice.
+ * question is `observed`, with that observation's provenance; any other is
+ * `inferred`, from a blueprint question or the writer's own choice, and is
+ * never relabelled. Under `provider_unavailable` the observed questions are
+ * those the succeeding queries returned, and the route is marked
+ * `evidence_partial`.
  */
 export function faqProvenance(
   route: StructuredContentRoute,
   evidence: QuestionEvidence,
   contractRoute?: PageContentContractRoute,
 ): RouteFaqProvenance {
-  const observed =
-    evidence.status === "observed" ? (evidence.observed.get(route.route_id) ?? []) : [];
+  const observed = carriesObservations(evidence.status)
+    ? (evidence.observed.get(route.route_id) ?? [])
+    : [];
   const inferred = [
     ...(evidence.inferred.get(route.route_id) ?? []),
     ...(contractRoute?.sections.flatMap((section) => section.content_requirements.questions) ?? []),
   ];
   return {
     route_id: route.route_id,
+    evidence_partial: evidence.status === "provider_unavailable",
     items: route.faqs.map((faq, index) => {
       const match = observed.find((candidate) => asksSameQuestion(faq.question, candidate.text));
       const provenance: FaqItemProvenance = match
@@ -335,7 +357,7 @@ export function observedQuestionsPromptBlock(
   evidence: QuestionEvidence,
   routeId: string,
 ): Record<string, unknown> {
-  if (evidence.status !== "observed") return {};
+  if (!carriesObservations(evidence.status)) return {};
   const observed = evidence.observed.get(routeId) ?? [];
   if (observed.length === 0) return {};
   return {

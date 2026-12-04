@@ -100,11 +100,13 @@ with no new judge framework:
   the shared `StructuredContentRoute` FAQ shape is unchanged. Observed
   questions come from the research lane (F-005) on the SEOContentBlueprint the
   request carries: requirement `observed_questions` and blueprint
-  `question_evidence_status` (`@quantum-l9/bot-interop` 1.8.0 types). `provider_unavailable` and
-  `none_observed` never yield an observed item. Questions read before a
-  provider outage (`provider_unavailable` with items) are accepted and
-  withheld; items under `none_observed` or under no status are refused before
-  any spend.
+  `question_evidence_status` (`@quantum-l9/bot-interop` 1.8.0 types).
+  `none_observed` never yields an observed item. Under `provider_unavailable`
+  the questions the succeeding queries returned keep their observed
+  provenance, the route's evidence is marked partial (`evidence_partial`), and
+  nothing is synthesized; generation continues (CTO ruling 2026-12-04, see
+  docs/campaign-10). Items under `none_observed` or under no status are
+  refused before any spend.
 - **Semantic duplication (F-009).** A reworded cross-route repeat and a
   cross-route FAQ answer fail; only a repeat between two functional sections
   warns. Information-term overlap (subject words, stemmed, verified-fact words
