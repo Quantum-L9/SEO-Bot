@@ -24,6 +24,8 @@ import {
   loadDiscoverabilityContract,
 } from "./discoverability-contract.js";
 import {
+  capabilityEnabled,
+  type DiscoverabilityCapability,
   type SiteSpec,
   SiteSpecUnavailableError,
   siteSpecFromClient,
@@ -41,6 +43,25 @@ export const VERIFY_DISCOVERABILITY_JOB = "vitals:verify-discoverability";
 /** SEO-Bot's own ids for the fail-closed outcomes; they are not contract checks. */
 export const CONTRACT_UNAVAILABLE_ID = "seo-bot.discoverability.contract_unavailable";
 export const SITE_SPEC_UNAVAILABLE_ID = "seo-bot.discoverability.site_spec_unavailable";
+
+/**
+ * Per-client activation gate. The scheduler fans every enabled job out to every
+ * active client; each discoverability handler runs only for a client whose
+ * `clientConfig.discoverability.capabilities[capability]` is true, and records
+ * the skip otherwise.
+ */
+export function capabilityGate(
+  data: { clientId?: string; clientConfig?: unknown },
+  capability: DiscoverabilityCapability,
+  log: { info: (obj: object, msg: string) => void } = logger,
+): boolean {
+  if (capabilityEnabled(data.clientConfig, capability)) return true;
+  log.info(
+    { clientId: data.clientId, capability, outcome: "skipped", reason: "capability_disabled" },
+    "Discoverability capability not enabled for this client; skipped",
+  );
+  return false;
+}
 
 export type VerificationOutcome =
   | { status: "contract_unavailable"; reason: string }
@@ -124,7 +145,7 @@ export async function notifyVerificationOutcome(
 
 async function verifyClientDiscoverability(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return;
+  if (!clientId || !capabilityGate(job.data, "verify")) return;
   const outcome = await runDiscoverabilityVerification(
     clientConfig,
     getConfig().DISCOVERABILITY_CONTRACT_SOURCE,

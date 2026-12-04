@@ -27,6 +27,7 @@
 
 import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { guardedFetch, type HostLookup, hostSet } from "./outbound-guard.js";
 
 export type SubmissionMechanism = "indexnow" | "bing_webmaster" | "google_search_console_sitemaps";
 
@@ -70,6 +71,7 @@ export interface SubmissionConfig {
 
 export interface SubmissionDeps {
   fetchImpl?: typeof fetch;
+  lookup?: HostLookup;
   now?: () => Date;
   readFileImpl?: (path: string) => Promise<string>;
 }
@@ -86,16 +88,33 @@ function isDryRun(config: SubmissionConfig): boolean {
 
 abstract class BaseAdapter implements SearchSubmissionAdapter {
   abstract readonly mechanism: SubmissionMechanism;
-  protected readonly fetchImpl: typeof fetch;
+  protected readonly fetchImpl: typeof fetch | undefined;
+  protected readonly lookup: HostLookup | undefined;
 
   constructor(
     protected readonly config: SubmissionConfig,
     deps: SubmissionDeps = {},
   ) {
-    this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.fetchImpl = deps.fetchImpl;
+    this.lookup = deps.lookup;
   }
 
   abstract missingConfiguration(): string[];
+  /** The only hosts this adapter may reach (outbound guard allow-list). */
+  protected abstract destinationHosts(): string[];
+
+  /** Every request goes through the outbound guard; redirects are never followed. */
+  protected send(url: string, init: RequestInit): Promise<Response> {
+    return guardedFetch(
+      url,
+      { ...init, redirect: "manual" },
+      {
+        allowedHosts: hostSet(this.destinationHosts()),
+        fetchImpl: this.fetchImpl,
+        lookup: this.lookup,
+      },
+    );
+  }
   protected abstract plan(request: SubmissionRequest): PlannedCall[];
 
   protected headers(): Promise<Record<string, string>> {
@@ -111,7 +130,7 @@ abstract class BaseAdapter implements SearchSubmissionAdapter {
     try {
       const headers = await this.headers();
       for (const call of planned) {
-        const res = await this.fetchImpl(call.url, {
+        const res = await this.send(call.url, {
           method: call.method,
           headers,
           body: call.body === undefined ? undefined : JSON.stringify(call.body),
@@ -145,6 +164,11 @@ abstract class BaseAdapter implements SearchSubmissionAdapter {
 export class IndexNowAdapter extends BaseAdapter {
   readonly mechanism = "indexnow" as const;
 
+  protected destinationHosts(): string[] {
+    const endpoint = this.config.INDEXNOW_ENDPOINT;
+    return endpoint ? [new URL(endpoint).hostname] : [];
+  }
+
   missingConfiguration(): string[] {
     const missing: string[] = [];
     if (!this.config.INDEXNOW_ENDPOINT?.startsWith("https://")) missing.push("INDEXNOW_ENDPOINT");
@@ -169,6 +193,10 @@ export class IndexNowAdapter extends BaseAdapter {
 
 export class BingWebmasterAdapter extends BaseAdapter {
   readonly mechanism = "bing_webmaster" as const;
+
+  protected destinationHosts(): string[] {
+    return [new URL(BING_SUBMIT_URL).hostname];
+  }
 
   missingConfiguration(): string[] {
     return this.config.BING_WEBMASTER_API_KEY ? [] : ["BING_WEBMASTER_API_KEY"];
@@ -230,6 +258,10 @@ export function signServiceAccountAssertion(account: ServiceAccount, nowSeconds:
 
 export class GoogleSearchConsoleSitemapAdapter extends BaseAdapter {
   readonly mechanism = "google_search_console_sitemaps" as const;
+
+  protected destinationHosts(): string[] {
+    return [new URL(GSC_API).hostname, new URL(GOOGLE_TOKEN_URL).hostname];
+  }
   private readonly now: () => Date;
   private readonly readFileImpl: (path: string) => Promise<string>;
 
@@ -256,7 +288,7 @@ export class GoogleSearchConsoleSitemapAdapter extends BaseAdapter {
       this.readFileImpl,
     );
     const assertion = signServiceAccountAssertion(account, Math.floor(this.now().getTime() / 1000));
-    const res = await this.fetchImpl(GOOGLE_TOKEN_URL, {
+    const res = await this.send(GOOGLE_TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({

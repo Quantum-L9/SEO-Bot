@@ -35,6 +35,7 @@ export const siteSpecSchema = z
     // SEO-Bot extensions (ignored by the check contract)
     search_console_property: z.string().min(1).optional(),
     host_aliases: z.array(z.string().min(1)).optional().default([]),
+    capabilities: z.record(z.string(), z.boolean()).optional().default({}),
   })
   .superRefine((spec, ctx) => {
     const origin = new URL(spec.origin);
@@ -114,4 +115,30 @@ export function monitoringTargetFromClient(
   } catch {
     return { productionOrigin: `https://${clientDomain}`, hostAliases: [] };
   }
+}
+
+/** The four discoverability capabilities, each enabled per client and off by default. */
+export const DISCOVERABILITY_CAPABILITIES = [
+  "verify",
+  "submit",
+  "rank_monitor",
+  "citation_monitor",
+] as const;
+
+export type DiscoverabilityCapability = (typeof DISCOVERABILITY_CAPABILITIES)[number];
+
+/**
+ * True only when `clientConfig.discoverability.capabilities[capability] === true`.
+ * Read from the raw block, so a client with an incomplete site spec can still
+ * be gated (and a monitor that needs no full spec can run). Anything else is off.
+ */
+export function capabilityEnabled(
+  clientConfig: unknown,
+  capability: DiscoverabilityCapability,
+): boolean {
+  const block = discoverabilityBlock(clientConfig);
+  if (typeof block !== "object" || block === null) return false;
+  const capabilities = (block as Record<string, unknown>).capabilities;
+  if (typeof capabilities !== "object" || capabilities === null) return false;
+  return (capabilities as Record<string, unknown>)[capability] === true;
 }

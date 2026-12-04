@@ -25,14 +25,21 @@ import { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import {
   createSubmissionAdapters,
-  type SubmissionResult,
-  submitForIndexing,
+  type SearchSubmissionAdapter,
 } from "../../services/search-submission.js";
 import {
+  getSubmissionReceiptStore,
+  type SubmissionReceipt,
+  type SubmissionReceiptStore,
+  submitChangedPages,
+} from "../../services/submission-ledger.js";
+import {
+  capabilityGate,
   notifyVerificationOutcome,
   runDiscoverabilityVerification,
 } from "../web-vitals/discoverability-job.js";
 import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
+import type { VerifierDeps } from "../web-vitals/discoverability-verifier.js";
 
 const logger = createModuleLogger("discoverability-serp");
 
@@ -90,7 +97,7 @@ function trackedKeywords(clientConfig: unknown): string[] {
 
 async function rankMonitor(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return;
+  if (!clientId || !capabilityGate(job.data, "rank_monitor")) return;
   const target = monitoringTargetFromClient(clientDomain, clientConfig);
   const result = await monitorProductionOriginRankings(
     target.productionOrigin,
@@ -116,14 +123,38 @@ async function rankMonitor(job: Job): Promise<void> {
   }
 }
 
-/** Verifies first; submits only a site that passes, so an undiscoverable site is never pushed. */
-export async function submitVerifiedSite(job: Job): Promise<SubmissionResult[] | null> {
+export interface SubmitDeps {
+  /** Defaults to the durable store; null means none is available. */
+  store?: SubmissionReceiptStore | null;
+  adapters?: SearchSubmissionAdapter[];
+  verifier?: VerifierDeps;
+  now?: () => Date;
+}
+
+/**
+ * Verifies first and submits only a site that passes, then only its new or
+ * changed URLs (src/services/submission-ledger.ts). Without a durable receipt
+ * store nothing is submitted.
+ */
+export async function submitVerifiedSite(
+  job: Job,
+  deps: SubmitDeps = {},
+): Promise<SubmissionReceipt[] | null> {
   const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return null;
+  if (!clientId || !capabilityGate(job.data, "submit")) return null;
+  const store = deps.store === undefined ? getSubmissionReceiptStore() : deps.store;
+  if (!store) {
+    logger.warn(
+      { clientId, outcome: "skipped", reason: "no_durable_receipt_store" },
+      "Submission skipped",
+    );
+    return null;
+  }
   const config = getConfig();
   const outcome = await runDiscoverabilityVerification(
     clientConfig,
     config.DISCOVERABILITY_CONTRACT_SOURCE,
+    deps.verifier,
   );
   if (outcome.status !== "verified" || outcome.report.status !== "pass") {
     await notifyVerificationOutcome(clientDomain, outcome);
@@ -133,20 +164,35 @@ export async function submitVerifiedSite(job: Job): Promise<SubmissionResult[] |
     );
     return null;
   }
-  const results = await submitForIndexing(
+  const { report } = outcome;
+  const pages = report.indexableUrls.flatMap((url) => {
+    const signature = report.pageSignatures[url];
+    return signature ? [{ url, signature }] : [];
+  });
+  const receipts = await submitChangedPages(
     {
-      siteUrl: outcome.report.origin,
-      sitemapUrl: outcome.report.sitemapFiles[0] ?? null,
-      urls: outcome.report.indexableUrls,
+      clientId,
+      siteUrl: report.origin,
+      sitemapUrl: report.sitemapFiles[0] ?? null,
       searchConsoleProperty: outcome.spec.search_console_property,
+      pages,
+      verification: {
+        contractVersion: report.contractVersion,
+        checkedAt: report.checkedAt,
+        reportStatus: "pass",
+      },
+      maxUrls: config.SEARCH_SUBMISSION_MAX_URLS,
+      dryRun: process.env.NODE_ENV === "test" || config.SEARCH_SUBMISSION_DRY_RUN,
     },
-    createSubmissionAdapters(config),
+    deps.adapters ?? createSubmissionAdapters({ ...config, NODE_ENV: process.env.NODE_ENV }),
+    store,
+    deps.now,
   );
   logger.info(
-    { clientId, results: results.map((r) => `${r.mechanism}:${r.status}`) },
+    { clientId, receipts: receipts.map((r) => `${r.engine}:${r.outcome}:${r.urls.length}`) },
     "Search submission",
   );
-  return results;
+  return receipts;
 }
 
 export function registerDiscoverabilitySerpHandlers(scheduler: {

@@ -19,6 +19,7 @@ import type { Job } from "bullmq";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { getNotificationService } from "../../services/notifications.js";
+import { capabilityGate } from "../web-vitals/discoverability-job.js";
 import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
 import { type AnswerEngineObservationPort, getAnswerEnginePort } from "./answer-engine-port.js";
 
@@ -101,7 +102,7 @@ function citationQueries(clientConfig: unknown): string[] {
 
 async function citationMonitor(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return;
+  if (!clientId || !capabilityGate(job.data, "citation_monitor")) return;
   const site = monitoringTargetFromClient(clientDomain, clientConfig);
   const result = await monitorAiCitations(
     site.productionOrigin,

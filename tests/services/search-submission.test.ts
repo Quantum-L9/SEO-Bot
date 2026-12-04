@@ -25,7 +25,11 @@ import {
   SecretReferenceError,
   siteCredentialAllowList,
 } from "../../src/services/secret-ref.js";
-import { fakeFetch, type RecordedRequest } from "../modules/discoverability/fake-site.js";
+import {
+  fakeFetch,
+  publicLookup,
+  type RecordedRequest,
+} from "../modules/discoverability/fake-site.js";
 
 const REQUEST = {
   siteUrl: "https://www.site.example",
@@ -94,7 +98,7 @@ describe("submission adapters — defaults", () => {
       REQUEST,
       createSubmissionAdapters(
         { ...configured, SEARCH_SUBMISSION_DRY_RUN: true },
-        { fetchImpl: fakeFetch({}, requests) },
+        { lookup: publicLookup, fetchImpl: fakeFetch({}, requests) },
       ),
     );
     expect(requests).toHaveLength(0);
@@ -131,7 +135,7 @@ describe("submission adapters — defaults", () => {
     const [result] = await submitForIndexing(REQUEST, [
       new BingWebmasterAdapter(
         { ...configured, NODE_ENV: "test" },
-        { fetchImpl: fakeFetch({}, requests) },
+        { lookup: publicLookup, fetchImpl: fakeFetch({}, requests) },
       ),
     ]);
     expect(result?.status).toBe("dry_run");
@@ -155,7 +159,10 @@ describe("submission adapters — live mode against recorded fixtures", () => {
     const requests: RecordedRequest[] = [];
     const site = { "https://indexnow.engine.example/indexnow": { status: 202, body: "" } };
     const [result] = await submitForIndexing(REQUEST, [
-      new IndexNowAdapter(configured, { fetchImpl: fakeFetch(site, requests) }),
+      new IndexNowAdapter(configured, {
+        lookup: publicLookup,
+        fetchImpl: fakeFetch(site, requests),
+      }),
     ]);
     expect(result).toEqual({ mechanism: "indexnow", status: "submitted", responses: [202] });
     expect(new Headers(requests[0]?.init?.headers).get("content-type")).toBe(
@@ -167,7 +174,7 @@ describe("submission adapters — live mode against recorded fixtures", () => {
     const endpoint = "https://ssl.bing.com/webmaster/api.svc/json/SubmitUrl?apikey=bing-test-key";
     const site = { [endpoint]: { status: 400, body: '{"ErrorCode":3,"Message":"InvalidApiKey"}' } };
     const [result] = await submitForIndexing(REQUEST, [
-      new BingWebmasterAdapter(configured, { fetchImpl: fakeFetch(site) }),
+      new BingWebmasterAdapter(configured, { lookup: publicLookup, fetchImpl: fakeFetch(site) }),
     ]);
     expect(result).toEqual({
       mechanism: "bing_webmaster",
@@ -189,6 +196,7 @@ describe("submission adapters — live mode against recorded fixtures", () => {
       [putUrl]: { status: 200, body: "" },
     };
     const adapter = new GoogleSearchConsoleSitemapAdapter(configured, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(site, requests),
       now: () => new Date("2026-12-04T00:00:00Z"),
     });
@@ -223,7 +231,11 @@ describe("submission adapters — live mode against recorded fixtures", () => {
   it("Search Console: reads GOOGLE_SERVICE_ACCOUNT_JSON from a path and never echoes a bad credential", async () => {
     const adapter = new GoogleSearchConsoleSitemapAdapter(
       { ...configured, GOOGLE_SERVICE_ACCOUNT_JSON: "/secrets/sa.json" },
-      { fetchImpl: fakeFetch({}), readFileImpl: async () => "not-json-secret-material" },
+      {
+        lookup: publicLookup,
+        fetchImpl: fakeFetch({}),
+        readFileImpl: async () => "not-json-secret-material",
+      },
     );
     const [result] = await submitForIndexing(REQUEST, [adapter]);
     expect(result).toMatchObject({

@@ -42,6 +42,7 @@ import {
   goodSite,
   ORIGIN,
   page,
+  publicLookup,
   type SiteMap,
   sitemap,
 } from "./fake-site.js";
@@ -78,6 +79,7 @@ describe("vendored contract fixture", () => {
 describe("contract loader — fails closed", () => {
   it("loads and validates the contract from a pinned https source", async () => {
     const contract = await loadDiscoverabilityContract(CONTRACT_URL, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch({ [CONTRACT_URL]: { body: contractJson } }),
     });
     expect(contract.schema).toBe("l9.discoverability-check-contract/v1");
@@ -144,7 +146,7 @@ describe("contract loader — fails closed", () => {
   for (const [name, source, site] of failures) {
     it(`rejects a contract that is ${name}`, async () => {
       await expect(
-        loadDiscoverabilityContract(source, { fetchImpl: fakeFetch(site) }),
+        loadDiscoverabilityContract(source, { lookup: publicLookup, fetchImpl: fakeFetch(site) }),
       ).rejects.toBeInstanceOf(DiscoverabilityContractUnavailableError);
     });
   }
@@ -152,6 +154,7 @@ describe("contract loader — fails closed", () => {
   it("never runs the checks when the contract is unavailable, and alerts critically", async () => {
     const requests: Array<{ url: string }> = [];
     const outcome = await runDiscoverabilityVerification(clientConfig(), undefined, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(goodSite(), requests as never),
     });
     expect(outcome.status).toBe("contract_unavailable");
@@ -169,6 +172,7 @@ describe("contract loader — fails closed", () => {
 describe("site spec — fails closed", () => {
   it("refuses to verify a client that declares no site spec, and alerts critically", async () => {
     const outcome = await runDiscoverabilityVerification({ targetKeywords: [] }, contractPath, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(goodSite()),
     });
     expect(outcome.status).toBe("site_spec_unavailable");
@@ -231,9 +235,12 @@ describe("QAP fixture — canonical origin serving a different site", () => {
   it("rejects the served origin: canonicals and sitemap point at a host serving other content", async () => {
     const config = clientConfig({
       origin: qap.servedOrigin,
+      // The canonical host is declared, so its content may be fetched and compared.
+      host_aliases: [new URL(qap.canonicalOrigin).hostname],
       pages: qap.routes.map((path) => ({ path, indexable: true })),
     });
     const outcome = await runDiscoverabilityVerification(config, contractPath, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(qapSite()),
     });
     if (outcome.status !== "verified") throw new Error(`expected verified, got ${outcome.status}`);
@@ -260,6 +267,7 @@ describe("QAP fixture — canonical origin serving a different site", () => {
 describe("notification path", () => {
   it("stays silent on a clean pass", async () => {
     const outcome = await runDiscoverabilityVerification(clientConfig(), contractPath, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(goodSite()),
     });
     expect(outcome).toMatchObject({ status: "verified", report: { status: "pass" } });
@@ -271,6 +279,7 @@ describe("notification path", () => {
     const site = goodSite();
     delete site[`${ORIGIN}/robots.txt`];
     const outcome = await runDiscoverabilityVerification(clientConfig(), contractPath, {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(site),
     });
     await notifyVerificationOutcome("site.example", outcome);
@@ -279,7 +288,7 @@ describe("notification path", () => {
       data: { report: { findings: unknown[] } };
     };
     expect(alert.message).toContain(
-      `[robots.present FAIL] ${ORIGIN}/robots.txt: robots.txt returned 404`,
+      `[robots.present FAIL] ${ORIGIN}/robots.txt: robots.txt: HTTP 404`,
     );
     expect(alert.data.report.findings.length).toBeGreaterThan(0);
   });

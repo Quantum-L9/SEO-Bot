@@ -23,6 +23,14 @@
  * which the cross-origin canonical already violates; it adds no rule.
  */
 
+import { createHash } from "node:crypto";
+import {
+  guardedFetch,
+  type HostLookup,
+  hostSet,
+  OutboundBlockedError,
+  type OutboundPolicy,
+} from "../../services/outbound-guard.js";
 import {
   type CheckId,
   type DiscoverabilityContract,
@@ -58,12 +66,17 @@ export interface DiscoverabilityReport {
   /** <loc> URLs the sitemaps list. */
   sitemapUrls: string[];
   indexableUrls: string[];
+  /** sha256 of each indexable page body as verified: the submission content signature. */
+  pageSignatures: Record<string, string>;
   findings: DiscoverabilityFinding[];
   status: "pass" | "fail";
 }
 
 export interface VerifierDeps {
   fetchImpl?: typeof fetch;
+  lookup?: HostLookup;
+  /** Tests only: permit loopback destinations. */
+  allowLoopback?: boolean;
   now?: () => Date;
 }
 
@@ -81,8 +94,12 @@ class VerifierRun {
   readonly findings: DiscoverabilityFinding[] = [];
   readonly origin: URL;
   robots: ParsedRobots | null = null;
-  private readonly fetchImpl: typeof fetch;
+  readonly signatures: Record<string, string> = {};
+  /** The production host and the client's declared host_aliases: all this run may reach. */
+  readonly declaredHosts: ReadonlySet<string>;
+  private readonly policy: OutboundPolicy;
   private readonly cache = new Map<string, Promise<Fetched | null>>();
+  private readonly failures = new Map<string, string>();
 
   constructor(
     readonly contract: DiscoverabilityContract,
@@ -90,7 +107,19 @@ class VerifierRun {
     deps: VerifierDeps,
   ) {
     this.origin = new URL(spec.origin);
-    this.fetchImpl = deps.fetchImpl ?? fetch;
+    this.declaredHosts = hostSet([this.origin.hostname, ...spec.host_aliases]);
+    this.policy = {
+      allowedHosts: this.declaredHosts,
+      fetchImpl: deps.fetchImpl,
+      lookup: deps.lookup,
+      allowLoopback: deps.allowLoopback,
+    };
+  }
+
+  /** "HTTP <status>", or why there was no response (including a guard refusal). */
+  outcome(url: string, res: Fetched | null): string {
+    if (res) return `HTTP ${res.status}`;
+    return this.failures.get(url) ?? "no response";
   }
 
   fail(checkId: CheckId, url: string, detail: string) {
@@ -125,15 +154,21 @@ class VerifierRun {
     redirect: "follow" | "manual",
   ): Promise<Fetched | null> {
     try {
-      const response = await this.fetchImpl(url, {
+      const init = {
         redirect,
-        credentials: "omit",
+        credentials: "omit" as const,
         headers: { "user-agent": USER_AGENT, accept: "text/html,application/xml,text/plain,*/*" },
         signal: AbortSignal.timeout(15_000),
-      });
+      };
+      const response = await guardedFetch(url, init, this.policy);
       const body = (await response.text()).slice(0, MAX_BODY_CHARS);
       return { status: response.status, headers: response.headers, body };
-    } catch {
+    } catch (error) {
+      const reason =
+        error instanceof OutboundBlockedError
+          ? error.message
+          : `no response (${error instanceof Error ? error.message : String(error)})`;
+      this.failures.set(url, reason);
       return null;
     }
   }
@@ -194,7 +229,7 @@ async function checkRobots(run: VerifierRun): Promise<void> {
   const url = run.pageUrl("/robots.txt");
   const res = await run.get(url, "follow");
   if (res?.status !== 200) {
-    run.fail("robots.present", url, `robots.txt returned ${res?.status ?? "no response"}`);
+    run.fail("robots.present", url, `robots.txt: ${run.outcome(url, res)}`);
     run.notRun("robots.allows_crawlers", url, "robots.txt unavailable");
     run.notRun("robots.names_sitemap", url, "robots.txt unavailable");
     return;
@@ -209,7 +244,7 @@ async function checkRobots(run: VerifierRun): Promise<void> {
 async function readSitemap(run: VerifierRun, url: string, depth: number, locs: string[]) {
   const res = await run.get(url, "follow");
   if (res?.status !== 200) {
-    run.fail("sitemap.present", url, `sitemap returned ${res?.status ?? "no response"}`);
+    run.fail("sitemap.present", url, `sitemap: ${run.outcome(url, res)}`);
     return;
   }
   const parsed = parseSitemap(res.body);
@@ -282,7 +317,7 @@ function noindexIn(values: string[]): boolean {
 
 function checkPublic200(run: VerifierRun, url: string, res: Fetched | null): res is Fetched {
   if (!res) {
-    run.notRun("page.public_200", url, "no response from the production origin");
+    run.notRun("page.public_200", url, run.outcome(url, res));
     return false;
   }
   if (res.status !== 200) {
@@ -360,8 +395,7 @@ async function checkCanonicalOrigin(
 ) {
   const res = await run.get(canonical, "manual");
   if (res?.status !== 200) {
-    const status = res?.status ?? "no response";
-    run.fail("page.canonical", url, `canonical ${canonical} answered ${status}`);
+    run.fail("page.canonical", url, `canonical ${canonical}: ${run.outcome(canonical, res)}`);
     return;
   }
   const remote = extractPageSignals(res.body);
@@ -518,7 +552,11 @@ async function checkIndexablePage(
   const nodes = parseJsonLd(run, url, signals);
   checkRequiredTypes(run, url, nodes);
   checkFacts(run, url, nodes, ledger);
-  if (crossOrigin) await checkCanonicalOrigin(run, url, signals, crossOrigin);
+  // Fetch a cross-origin canonical only when it is a host the client declared;
+  // an undeclared one already fails page.canonical and is never requested.
+  if (crossOrigin && run.declaredHosts.has(new URL(crossOrigin).hostname.toLowerCase())) {
+    await checkCanonicalOrigin(run, url, signals, crossOrigin);
+  }
 }
 
 async function checkPublicPage(run: VerifierRun, page: SitePage, ledger: FactLedger) {
@@ -532,31 +570,52 @@ async function checkPublicPage(run: VerifierRun, page: SitePage, ledger: FactLed
     return;
   }
   const signals = extractPageSignals(res.body);
+  if (page.indexable) run.signatures[url] = createHash("sha256").update(res.body).digest("hex");
   checkLoginWall(run, url, res, signals);
   checkDirectives(run, page, url, res, signals);
   if (page.indexable) await checkIndexablePage(run, url, signals, ledger);
 }
 
+/** A redirect protects a page only when it leads somewhere other than the page itself. */
+function redirectsAway(res: Fetched, url: string): string | null {
+  if (res.status < 300 || res.status >= 400) return null;
+  const location = res.headers.get("location");
+  if (!location) return null;
+  try {
+    const target = new URL(location, url).href;
+    return target === url ? null : target;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A declared protected page passes only when an anonymous request answers one
+ * of the contract's protected_statuses, or redirects to a different URL (a
+ * login page). A 200 always fails: noindex is not access protection.
+ */
 async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls: Set<string>) {
   const url = run.pageUrl(page.path);
-  if (sitemapUrls.has(url))
+  if (sitemapUrls.has(url)) {
     run.fail("protected.kept", url, "protected page is listed in the sitemap");
+  }
   const res = await run.get(url, "manual");
   if (!res) {
-    run.notRun("protected.kept", url, "no response from the production origin");
+    run.notRun("protected.kept", url, run.outcome(url, res));
     return;
   }
   if (run.contract.protected_statuses.includes(res.status)) return;
+  if (redirectsAway(res, url)) return;
   const header = res.headers.get("x-robots-tag");
   const meta = res.status === 200 ? extractPageSignals(res.body).metaRobots : [];
-  if (!noindexIn([...meta, ...(header ? [header] : [])])) {
-    const allowed = run.contract.protected_statuses.join("/");
-    run.fail(
-      "protected.kept",
-      url,
-      `anonymous request answered ${res.status}, not one of ${allowed}, without noindex`,
-    );
-  }
+  const noindex = noindexIn([...meta, ...(header ? [header] : [])]);
+  const allowed = run.contract.protected_statuses.join("/");
+  const note = noindex ? "; noindex is not access protection" : "";
+  run.fail(
+    "protected.kept",
+    url,
+    `anonymous request answered ${res.status}, not one of ${allowed} or a redirect away${note}`,
+  );
 }
 
 // ─── entry point ─────────────────────────────────────────────────────────────
@@ -594,6 +653,7 @@ export async function verifyDiscoverability(
       .indexablePages()
       .map((p) => run.pageUrl(p.path))
       .filter((u) => !failedUrls.has(u)),
+    pageSignatures: run.signatures,
     findings: run.findings,
     status: run.findings.length === 0 ? "pass" : "fail",
   };

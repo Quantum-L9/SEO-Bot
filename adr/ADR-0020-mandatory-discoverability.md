@@ -49,7 +49,27 @@ SEO-Bot treats discoverability as a mandatory acceptance obligation for every cl
    - AI-citation monitoring (`aeo:discoverability-citation-monitor`) uses `AnswerEngineObservationPort` (ADR-0014). It flags citations of another host the client owns: the apex/www twin of the production host, or a host declared in `clientConfig.discoverability.host_aliases`. Ownership is declared, never inferred from domain labels.
    - Both cap keywords and queries at `DISCOVERABILITY_MAX_KEYWORDS`. Neither spends LLM tokens.
 
-6. **Safe defaults.** All four jobs ship `enabled: false` (ADR-0004 registry). Submission is additionally dry-run unless `SEARCH_SUBMISSION_DRY_RUN=false`, and always dry-run under `NODE_ENV=test`. Each adapter is inert until its credential exists. Credentials come only from validated config hydrated by the Infisical secrets plane (ADR-0009). Only the read-only verifier is on the on-demand trigger allow-list, so a post-deploy hook can call it.
+6. **Safe defaults and per-client activation.** All four jobs ship `enabled: false` in the ADR-0004 registry. Even when a job is enabled, each handler runs only for clients that turn on its capability. The flags live in `clientConfig.discoverability.capabilities` (`verify`, `submit`, `rank_monitor`, `citation_monitor`). Each flag is off unless it is exactly `true`, and a skipped client is logged with `reason: "capability_disabled"`.
+
+   Submission is dry-run unless `SEARCH_SUBMISSION_DRY_RUN=false`, and always dry-run under `NODE_ENV=test`. Each adapter stays inert until its credential exists. Credentials come only from validated config hydrated by the Infisical secrets plane (ADR-0009). Only the read-only verifier is on the on-demand trigger allow-list, so that a post-deploy hook can call it.
+7. **Private means not served.** A declared protected page passes only when an anonymous request gets one of the contract's `protected_statuses` or a redirect to a different URL. A 200 always fails, even with noindex, because noindex is not access protection. The page must also be absent from the sitemap.
+
+   A declared public non-indexable page must answer 200, carry noindex, and stay absent from the sitemap. If lane 1 bumps the contract (for example to 1.1.0 with split check ids), SEO-Bot re-vendors the fixture and implements those ids exactly. It never invents an id locally.
+8. **Outbound guard against server-side request forgery** (`src/services/outbound-guard.ts`). Every verifier, contract-loader and submission request goes through `guardedFetch`. Its address rules port Website-Bot `src/ingestion/UrlPolicy.ts`:
+   - Only https is allowed (plus loopback, and only when a test opts in).
+   - The destination host must be on the caller's allow-list:
+     - verifier: the client's origin and its declared `host_aliases`;
+     - contract loader: the source URL's host;
+     - submission: the engine's documented endpoints.
+   - The host's DNS is resolved, and the request is refused if any resolved address is forbidden: loopback, RFC 1918, link-local including 169.254.169.254, CGNAT, multicast or reserved, and IPv6 loopback, unspecified, unique-local, link-local or IPv4-mapped forbidden addresses.
+   - fetch is never allowed to follow a redirect. Followed hops are re-validated, up to 5.
+
+   A cross-origin canonical is compared only when its host is declared. An undeclared one fails `page.canonical` and is never requested.
+
+   Residual risk: the address check and the connection each resolve DNS separately. Pinning the connection to the checked address would need a custom dispatcher. Rank and citation monitoring call only fixed provider hosts through the existing clients, with no destination taken from user input.
+9. **Change-only submission with receipts** (`src/services/submission-ledger.ts`). A URL is submitted to an engine only when it is new, or when its content signature has changed since the last successful live submission of that URL to that engine for that client. The signature is the sha256 of the verified page body. Every engine call appends one receipt: client, engine, URLs with signatures, outcome, response status, dry-run flag, verification reference and timestamp. Dry runs and skips also get receipts, but a dry-run receipt never counts as a past submission.
+
+   Submission refuses to run without a durable receipt store. Until the operator approves the proposed append-only `search_submission_receipts` table, none is wired, so live submission cannot happen.
 
 ## Relationship to earlier ADRs
 - **ADR-0001:** consistent. Verification, submission and monitoring are SEO operations. SEO-Bot builds nothing, deploys nothing and edits no site. The gated site-deployment path (AGENTS §9) is untouched.

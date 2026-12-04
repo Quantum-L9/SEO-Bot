@@ -19,6 +19,7 @@
 
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import { guardedFetch, type HostLookup, hostSet } from "../../services/outbound-guard.js";
 
 export const CONTRACT_SCHEMA_ID = "l9.discoverability-check-contract/v1";
 export const SUPPORTED_CONTRACT_MAJOR = 1;
@@ -127,6 +128,7 @@ export class DiscoverabilityContractUnavailableError extends Error {
 
 export interface ContractLoaderDeps {
   fetchImpl?: typeof fetch;
+  lookup?: HostLookup;
   readFileImpl?: (path: string) => Promise<string>;
 }
 
@@ -154,8 +156,16 @@ export function parseDiscoverabilityContract(
 
 async function readSource(source: string, deps: ContractLoaderDeps): Promise<string> {
   if (source.startsWith("https://")) {
-    const fetchImpl = deps.fetchImpl ?? fetch;
-    const response = await fetchImpl(source, { signal: AbortSignal.timeout(15_000) });
+    // The configured source host is the only destination; redirects are not followed.
+    const response = await guardedFetch(
+      source,
+      { redirect: "manual", signal: AbortSignal.timeout(15_000) },
+      {
+        allowedHosts: hostSet([new URL(source).hostname]),
+        fetchImpl: deps.fetchImpl,
+        lookup: deps.lookup,
+      },
+    );
     if (!response.ok) {
       throw new DiscoverabilityContractUnavailableError(source, `HTTP ${response.status}`);
     }

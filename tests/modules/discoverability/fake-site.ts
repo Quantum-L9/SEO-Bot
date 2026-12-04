@@ -137,3 +137,6 @@ export function goodSite(): SiteMap {
     [`${ORIGIN}/about/`]: { body: page("/about/") },
   };
 }
+
+/** Resolves every hostname to a public documentation address, so no DNS is used. */
+export const publicLookup = async (_hostname: string) => [{ address: "93.184.216.34" }];

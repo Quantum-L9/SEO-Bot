@@ -24,6 +24,7 @@ import {
   ORGANIZATION,
   ORIGIN,
   page,
+  publicLookup,
   type RecordedRequest,
   type SiteMap,
   sitemap,
@@ -35,7 +36,10 @@ import {
 const contract = vendoredContract();
 
 async function verify(site: SiteMap, spec: SiteSpec = siteSpec()) {
-  return verifyDiscoverability(contract, spec, { fetchImpl: fakeFetch(site) });
+  return verifyDiscoverability(contract, spec, {
+    lookup: publicLookup,
+    fetchImpl: fakeFetch(site),
+  });
 }
 
 function failed(findings: DiscoverabilityFinding[], checkId: string, detail?: string) {
@@ -61,6 +65,7 @@ describe("discoverability verifier — baseline", () => {
   it("requests anonymously and does not follow redirects for pages", async () => {
     const requests: RecordedRequest[] = [];
     await verifyDiscoverability(contract, siteSpec(), {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(goodSite(), requests),
     });
     expect(requests.length).toBeGreaterThan(0);
@@ -304,7 +309,7 @@ describe("discoverability verifier — rejects each regression class", () => {
       body: page("/about/", { canonical: ["https://legacy.example/about/"] }),
     };
     site["https://legacy.example/about/"] = { body: "<title>Legacy</title><h1>Old site</h1>" };
-    const { findings } = await verify(site);
+    const { findings } = await verify(site, siteSpec({ host_aliases: ["legacy.example"] }));
     const evidence = findings.find((f) =>
       f.detail.startsWith("canonical origin serves different content"),
     );
@@ -313,56 +318,95 @@ describe("discoverability verifier — rejects each regression class", () => {
   });
 });
 
-describe("discoverability verifier — protected routes (protected.kept)", () => {
+describe("discoverability verifier — private and non-indexable routes", () => {
   const spec = siteSpec({
     pages: [
       { path: "/", indexable: true },
       { path: "/about/", indexable: true },
       { path: "/account/", indexable: false, protected: true },
+      { path: "/thank-you/", indexable: false },
     ],
   });
+  const NOINDEX_THANKS = {
+    body: page("/thank-you/", { head: '<meta name="robots" content="noindex">' }),
+    headers: { "x-robots-tag": "noindex" },
+  };
 
-  it("accepts a protected route answering 401, and one answering 200 with noindex", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/account/`] = { status: 401, body: "unauthorized" };
-    expect((await verify(site, spec)).findings).toEqual([]);
-    site[`${ORIGIN}/account/`] = {
-      body: page("/account/"),
-      headers: { "x-robots-tag": "noindex" },
+  function site(account: SiteMap[string]): SiteMap {
+    return {
+      ...goodSite(),
+      [`${ORIGIN}/account/`]: account,
+      [`${ORIGIN}/thank-you/`]: NOINDEX_THANKS,
     };
-    expect((await verify(site, spec)).findings).toEqual([]);
+  }
+
+  it("private page answering 200 WITH noindex fails: noindex is not access protection", async () => {
+    const { findings } = await verify(
+      site({ body: page("/account/"), headers: { "x-robots-tag": "noindex" } }),
+      spec,
+    );
+    expect(details(findings, "protected.kept")).toEqual([
+      "anonymous request answered 200, not one of 401/403/404 or a redirect away; noindex is not access protection",
+    ]);
   });
 
-  it("rejects a protected route in the sitemap, or exposed without noindex", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about/", "/account/"]) };
-    site[`${ORIGIN}/account/`] = { body: page("/account/") };
-    const { findings } = await verify(site, spec);
-    expect(failed(findings, "protected.kept", "listed in the sitemap")).toBe(true);
+  it("private page answering 200 without noindex fails", async () => {
+    const { findings } = await verify(site({ body: page("/account/") }), spec);
     expect(failed(findings, "protected.kept", "answered 200")).toBe(true);
   });
 
-  it("rejects a protected route that redirects (not a protected status) without noindex", async () => {
-    const site = goodSite();
-    site[`${ORIGIN}/account/`] = {
+  for (const status of [401, 403, 404]) {
+    it(`private page answering ${status} passes`, async () => {
+      expect((await verify(site({ status, body: "" }), spec)).findings).toEqual([]);
+    });
+  }
+
+  it("private page redirecting to a login page passes; redirecting to itself fails", async () => {
+    const away = site({
       status: 302,
       body: "",
-      headers: { location: `${ORIGIN}/login` },
-    };
-    expect(failed((await verify(site, spec)).findings, "protected.kept", "answered 302")).toBe(
+      headers: { location: "/login?next=%2Faccount%2F" },
+    });
+    expect((await verify(away, spec)).findings).toEqual([]);
+    const loop = site({ status: 302, body: "", headers: { location: `${ORIGIN}/account/` } });
+    expect(failed((await verify(loop, spec)).findings, "protected.kept", "answered 302")).toBe(
       true,
     );
   });
 
-  it("requests a protected route once, anonymously, without following its redirect", async () => {
+  it("private page listed in the sitemap fails even when it answers 401", async () => {
+    const listed = site({ status: 401, body: "" });
+    listed[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about/", "/account/"]) };
+    const { findings } = await verify(listed, spec);
+    expect(failed(findings, "protected.kept", "listed in the sitemap")).toBe(true);
+  });
+
+  it("public non-indexable page answering 200 with noindex passes", async () => {
+    expect((await verify(site({ status: 404, body: "" }), spec)).findings).toEqual([]);
+  });
+
+  it("public non-indexable page fails when it is listed in the sitemap", async () => {
+    const listed = site({ status: 404, body: "" });
+    listed[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about/", "/thank-you/"]) };
+    const { findings } = await verify(listed, spec);
+    expect(failed(findings, "sitemap.exact_indexable_set", "not a declared indexable")).toBe(true);
+    expect(findings.every((f) => f.url === `${ORIGIN}/thank-you/`)).toBe(true);
+  });
+
+  it("requests a private page once, anonymously, without following its redirect", async () => {
     const requests: RecordedRequest[] = [];
-    const site = goodSite();
-    site[`${ORIGIN}/account/`] = { status: 403, body: "" };
-    await verifyDiscoverability(contract, spec, { fetchImpl: fakeFetch(site, requests) });
+    await verifyDiscoverability(contract, spec, {
+      lookup: publicLookup,
+      fetchImpl: fakeFetch(
+        site({ status: 302, body: "", headers: { location: "/login" } }),
+        requests,
+      ),
+    });
     const account = requests.filter((r) => r.url === `${ORIGIN}/account/`);
     expect(account).toHaveLength(1);
     expect(account[0]?.init?.redirect).toBe("manual");
     expect(account[0]?.init?.credentials).toBe("omit");
+    expect(requests.some((r) => r.url.endsWith("/login"))).toBe(false);
   });
 });
 
@@ -372,6 +416,7 @@ describe("discoverability verifier — contract evolution", () => {
     if (!first) throw new Error("vendored contract has no checks");
     const extended = { ...contract, checks: [...contract.checks, { ...first, id: "page.future" }] };
     const report = await verifyDiscoverability(extended, siteSpec(), {
+      lookup: publicLookup,
       fetchImpl: fakeFetch(goodSite()),
     });
     expect(report.findings).toEqual([
