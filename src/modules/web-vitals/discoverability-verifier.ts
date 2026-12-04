@@ -95,7 +95,7 @@ class VerifierRun {
   readonly origin: URL;
   robots: ParsedRobots | null = null;
   readonly signatures: Record<string, string> = {};
-  /** The production host and the client's declared host_aliases: all this run may reach. */
+  /** The production host and the client's declared aliases: all this run may reach. */
   readonly declaredHosts: ReadonlySet<string>;
   private readonly policy: OutboundPolicy;
   private readonly cache = new Map<string, Promise<Fetched | null>>();
@@ -107,7 +107,7 @@ class VerifierRun {
     deps: VerifierDeps,
   ) {
     this.origin = new URL(spec.origin);
-    this.declaredHosts = hostSet([this.origin.hostname, ...spec.host_aliases]);
+    this.declaredHosts = hostSet([this.origin.hostname, ...spec.aliases]);
     this.policy = {
       allowedHosts: this.declaredHosts,
       fetchImpl: deps.fetchImpl,
@@ -359,9 +359,6 @@ function checkDirectives(
   if (page.indexable && head) {
     run.fail("page.indexing_directives", url, "indexable page has noindex in X-Robots-Tag");
   }
-  if (!page.indexable && !meta && !head) {
-    run.fail("page.indexing_directives", url, "declared non-indexable page carries no noindex");
-  }
 }
 
 /** Returns a cross-origin absolute canonical, for the origin-content evidence. */
@@ -559,13 +556,33 @@ async function checkIndexablePage(
   }
 }
 
-async function checkPublicPage(run: VerifierRun, page: SitePage, ledger: FactLedger) {
+/** noindex.respected: a public non-indexable page carries noindex and is not in the sitemap. */
+function checkNoindexRespected(run: VerifierRun, url: string, res: Fetched, signals: PageSignals) {
+  const header = res.headers.get("x-robots-tag");
+  if (!noindexIn([...signals.metaRobots, ...(header ? [header] : [])])) {
+    run.fail(
+      "noindex.respected",
+      url,
+      "public non-indexable page carries no noindex in meta robots or X-Robots-Tag",
+    );
+  }
+}
+
+async function checkPublicPage(
+  run: VerifierRun,
+  page: SitePage,
+  ledger: FactLedger,
+  sitemapUrls: Set<string>,
+) {
   const url = run.pageUrl(page.path);
+  if (!page.indexable && sitemapUrls.has(url)) {
+    run.fail("noindex.respected", url, "public non-indexable page is listed in the sitemap");
+  }
   const res = await run.get(url, "manual");
   if (!checkPublic200(run, url, res)) {
     const skipped = page.indexable
       ? [...PUBLIC_PAGE_CHECKS, ...INDEXABLE_PAGE_CHECKS]
-      : PUBLIC_PAGE_CHECKS;
+      : [...PUBLIC_PAGE_CHECKS, "noindex.respected"];
     for (const id of skipped) run.notRun(id, url, "page did not answer 200 anonymously");
     return;
   }
@@ -574,6 +591,7 @@ async function checkPublicPage(run: VerifierRun, page: SitePage, ledger: FactLed
   checkLoginWall(run, url, res, signals);
   checkDirectives(run, page, url, res, signals);
   if (page.indexable) await checkIndexablePage(run, url, signals, ledger);
+  else checkNoindexRespected(run, url, res, signals);
 }
 
 /** A redirect protects a page only when it leads somewhere other than the page itself. */
@@ -590,18 +608,19 @@ function redirectsAway(res: Fetched, url: string): string | null {
 }
 
 /**
- * A declared protected page passes only when an anonymous request answers one
- * of the contract's protected_statuses, or redirects to a different URL (a
- * login page). A 200 always fails: noindex is not access protection.
+ * protected.not_listed: a declared private page is not in the sitemap.
+ * protected.access_denied (URL mode): an anonymous request answers one of the
+ * contract's protected_statuses, or a redirect to a different URL. A 200
+ * always fails: noindex is never access protection.
  */
 async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls: Set<string>) {
   const url = run.pageUrl(page.path);
   if (sitemapUrls.has(url)) {
-    run.fail("protected.kept", url, "protected page is listed in the sitemap");
+    run.fail("protected.not_listed", url, "private page is listed in the sitemap");
   }
   const res = await run.get(url, "manual");
   if (!res) {
-    run.notRun("protected.kept", url, run.outcome(url, res));
+    run.notRun("protected.access_denied", url, run.outcome(url, res));
     return;
   }
   if (run.contract.protected_statuses.includes(res.status)) return;
@@ -612,7 +631,7 @@ async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls:
   const allowed = run.contract.protected_statuses.join("/");
   const note = noindex ? "; noindex is not access protection" : "";
   run.fail(
-    "protected.kept",
+    "protected.access_denied",
     url,
     `anonymous request answered ${res.status}, not one of ${allowed} or a redirect away${note}`,
   );
@@ -635,7 +654,7 @@ export async function verifyDiscoverability(
   const sitemapUrls = new Set((locs ?? []).map(canonicalHref));
   const ledger: FactLedger = new Map();
   for (const page of spec.pages.filter((p) => !p.protected)) {
-    await checkPublicPage(run, page, ledger);
+    await checkPublicPage(run, page, ledger, sitemapUrls);
   }
   checkFactConsistency(run, ledger);
   for (const page of spec.pages.filter((p) => p.protected)) {

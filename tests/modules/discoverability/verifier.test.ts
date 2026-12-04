@@ -57,7 +57,7 @@ describe("discoverability verifier — baseline", () => {
     const report = await verify(goodSite());
     expect(report.findings).toEqual([]);
     expect(report.status).toBe("pass");
-    expect(report.contractVersion).toBe("1.0.0");
+    expect(report.contractVersion).toBe("1.1.0");
     expect(report.indexableUrls).toEqual([`${ORIGIN}/`, `${ORIGIN}/about/`]);
     expect(report.sitemapFiles).toEqual([`${ORIGIN}/sitemap.xml`]);
   });
@@ -182,7 +182,7 @@ describe("discoverability verifier — rejects each regression class", () => {
     const site = goodSite();
     site[`${ORIGIN}/thank-you/`] = { body: page("/thank-you/") };
     const { findings } = await verify(site, spec);
-    expect(failed(findings, "page.indexing_directives", "carries no noindex")).toBe(true);
+    expect(failed(findings, "noindex.respected", "carries no noindex")).toBe(true);
     site[`${ORIGIN}/thank-you/`] = {
       body: page("/thank-you/", { head: '<meta name="robots" content="noindex">' }),
       headers: { "x-robots-tag": "noindex" },
@@ -309,7 +309,7 @@ describe("discoverability verifier — rejects each regression class", () => {
       body: page("/about/", { canonical: ["https://legacy.example/about/"] }),
     };
     site["https://legacy.example/about/"] = { body: "<title>Legacy</title><h1>Old site</h1>" };
-    const { findings } = await verify(site, siteSpec({ host_aliases: ["legacy.example"] }));
+    const { findings } = await verify(site, siteSpec({ aliases: ["legacy.example"] }));
     const evidence = findings.find((f) =>
       f.detail.startsWith("canonical origin serves different content"),
     );
@@ -345,17 +345,17 @@ describe("discoverability verifier — private and non-indexable routes", () => 
       site({ body: page("/account/"), headers: { "x-robots-tag": "noindex" } }),
       spec,
     );
-    expect(details(findings, "protected.kept")).toEqual([
-      "anonymous request answered 200, not one of 401/403/404 or a redirect away; noindex is not access protection",
+    expect(details(findings, "protected.access_denied")).toEqual([
+      "anonymous request answered 200, not one of 401/403/404/410 or a redirect away; noindex is not access protection",
     ]);
   });
 
   it("private page answering 200 without noindex fails", async () => {
     const { findings } = await verify(site({ body: page("/account/") }), spec);
-    expect(failed(findings, "protected.kept", "answered 200")).toBe(true);
+    expect(failed(findings, "protected.access_denied", "answered 200")).toBe(true);
   });
 
-  for (const status of [401, 403, 404]) {
+  for (const status of [401, 403, 404, 410]) {
     it(`private page answering ${status} passes`, async () => {
       expect((await verify(site({ status, body: "" }), spec)).findings).toEqual([]);
     });
@@ -369,16 +369,16 @@ describe("discoverability verifier — private and non-indexable routes", () => 
     });
     expect((await verify(away, spec)).findings).toEqual([]);
     const loop = site({ status: 302, body: "", headers: { location: `${ORIGIN}/account/` } });
-    expect(failed((await verify(loop, spec)).findings, "protected.kept", "answered 302")).toBe(
-      true,
-    );
+    expect(
+      failed((await verify(loop, spec)).findings, "protected.access_denied", "answered 302"),
+    ).toBe(true);
   });
 
   it("private page listed in the sitemap fails even when it answers 401", async () => {
     const listed = site({ status: 401, body: "" });
     listed[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about/", "/account/"]) };
     const { findings } = await verify(listed, spec);
-    expect(failed(findings, "protected.kept", "listed in the sitemap")).toBe(true);
+    expect(failed(findings, "protected.not_listed", "listed in the sitemap")).toBe(true);
   });
 
   it("public non-indexable page answering 200 with noindex passes", async () => {
@@ -390,6 +390,7 @@ describe("discoverability verifier — private and non-indexable routes", () => 
     listed[`${ORIGIN}/sitemap.xml`] = { body: sitemap(["/", "/about/", "/thank-you/"]) };
     const { findings } = await verify(listed, spec);
     expect(failed(findings, "sitemap.exact_indexable_set", "not a declared indexable")).toBe(true);
+    expect(failed(findings, "noindex.respected", "listed in the sitemap")).toBe(true);
     expect(findings.every((f) => f.url === `${ORIGIN}/thank-you/`)).toBe(true);
   });
 

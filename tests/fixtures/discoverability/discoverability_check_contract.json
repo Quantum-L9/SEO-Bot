@@ -1,24 +1,80 @@
 {
   "schema": "l9.discoverability-check-contract/v1",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "owner": "Quantum-L9/Website-Bot",
   "spec": "docs/campaigns/campaign-10/DISCOVERABILITY_SPEC.md",
   "consumers": ["Quantum-L9/Website-Bot", "Quantum-L9/SEO-Bot"],
   "crawlers": [
-    { "token": "Googlebot", "operator": "Google", "kind": "search" },
-    { "token": "Bingbot", "operator": "Microsoft", "kind": "search" },
-    { "token": "DuckDuckBot", "operator": "DuckDuckGo", "kind": "search" },
-    { "token": "Applebot", "operator": "Apple", "kind": "search" },
-    { "token": "Google-Extended", "operator": "Google", "kind": "ai" },
-    { "token": "Applebot-Extended", "operator": "Apple", "kind": "ai" },
-    { "token": "GPTBot", "operator": "OpenAI", "kind": "ai" },
-    { "token": "OAI-SearchBot", "operator": "OpenAI", "kind": "ai" },
-    { "token": "ChatGPT-User", "operator": "OpenAI", "kind": "ai" },
-    { "token": "ClaudeBot", "operator": "Anthropic", "kind": "ai" },
-    { "token": "Claude-SearchBot", "operator": "Anthropic", "kind": "ai" },
-    { "token": "Claude-User", "operator": "Anthropic", "kind": "ai" },
-    { "token": "PerplexityBot", "operator": "Perplexity", "kind": "ai" },
-    { "token": "CCBot", "operator": "Common Crawl", "kind": "ai" }
+    {
+      "token": "Googlebot",
+      "operator": "Google",
+      "kind": "search"
+    },
+    {
+      "token": "Bingbot",
+      "operator": "Microsoft",
+      "kind": "search"
+    },
+    {
+      "token": "DuckDuckBot",
+      "operator": "DuckDuckGo",
+      "kind": "search"
+    },
+    {
+      "token": "Applebot",
+      "operator": "Apple",
+      "kind": "search"
+    },
+    {
+      "token": "Google-Extended",
+      "operator": "Google",
+      "kind": "ai"
+    },
+    {
+      "token": "Applebot-Extended",
+      "operator": "Apple",
+      "kind": "ai"
+    },
+    {
+      "token": "GPTBot",
+      "operator": "OpenAI",
+      "kind": "ai"
+    },
+    {
+      "token": "OAI-SearchBot",
+      "operator": "OpenAI",
+      "kind": "ai"
+    },
+    {
+      "token": "ChatGPT-User",
+      "operator": "OpenAI",
+      "kind": "ai"
+    },
+    {
+      "token": "ClaudeBot",
+      "operator": "Anthropic",
+      "kind": "ai"
+    },
+    {
+      "token": "Claude-SearchBot",
+      "operator": "Anthropic",
+      "kind": "ai"
+    },
+    {
+      "token": "Claude-User",
+      "operator": "Anthropic",
+      "kind": "ai"
+    },
+    {
+      "token": "PerplexityBot",
+      "operator": "Perplexity",
+      "kind": "ai"
+    },
+    {
+      "token": "CCBot",
+      "operator": "Common Crawl",
+      "kind": "ai"
+    }
   ],
   "jsonld": {
     "required_types": ["Organization", "WebSite"],
@@ -31,8 +87,10 @@
     ],
     "fact_properties": ["name", "url", "email", "telephone", "sameAs"]
   },
-  "thresholds": { "min_body_text_chars": 200 },
-  "protected_statuses": [401, 403, 404],
+  "thresholds": {
+    "min_body_text_chars": 200
+  },
+  "protected_statuses": [401, 403, 404, 410],
   "checks": [
     {
       "id": "robots.present",
@@ -117,7 +175,7 @@
       "class": "indexing",
       "scope": "page",
       "modes": ["directory", "url"],
-      "requirement": "meta robots and X-Robots-Tag agree on noindex; an indexable page carries noindex in neither; a declared non-indexable public page carries noindex in at least one.",
+      "requirement": "meta robots and X-Robots-Tag agree on noindex, and an indexable page carries noindex in neither.",
       "rejects": [
         "accidental noindex in meta",
         "accidental noindex in header",
@@ -157,12 +215,35 @@
       "rejects": ["fact absent from the site spec", "inconsistent JSON-LD across pages"]
     },
     {
-      "id": "protected.kept",
+      "id": "noindex.respected",
+      "class": "indexing",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "A declared public non-indexable page may answer 200; it carries noindex in meta robots or X-Robots-Tag, and it is not in the sitemap.",
+      "rejects": [
+        "public non-indexable page without noindex",
+        "non-indexable page listed in the sitemap"
+      ]
+    },
+    {
+      "id": "protected.access_denied",
       "class": "access",
       "scope": "page",
       "modes": ["directory", "url"],
-      "requirement": "A declared protected page answers an anonymous request with one of protected_statuses, or answers with noindex in meta or header. It is never in the sitemap.",
-      "rejects": ["exposed private route"]
+      "requirement": "A declared private page never answers an anonymous request with 200. URL mode: the status is one of protected_statuses, or a redirect whose target is not the page itself; noindex never satisfies this. Directory mode: the route must not be in the artifact, unless the site spec names the access mechanism that enforces it, in which case access is NOT_RUN and URL mode is the proof.",
+      "rejects": [
+        "private page served anonymously",
+        "private page protected only by noindex",
+        "private route shipped in the artifact with no declared access mechanism"
+      ]
+    },
+    {
+      "id": "protected.not_listed",
+      "class": "access",
+      "scope": "page",
+      "modes": ["directory", "url"],
+      "requirement": "A declared private page is not in the sitemap.",
+      "rejects": ["private page listed in the sitemap"]
     }
   ]
 }

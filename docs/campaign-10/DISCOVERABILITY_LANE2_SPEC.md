@@ -61,3 +61,24 @@ Website-Bot.
 
 Untouched: `src/services/site-deployment.ts`, `src/services/plan-executor.ts`,
 `src/core/execution-policy.ts`, DB migrations, Docker/compose/infra/deploy files.
+
+## Contract built against
+
+Website-Bot `contracts/discoverability_check_contract.json`, schema `l9.discoverability-check-contract/v1`,
+version 1.1.0, blob `c6a087eaa1a15b12f49a61907fc79c8171bedf05` (Website-Bot PR #401 head `1149be4`).
+
+The loader accepts 1.x with x ≥ 1. It refuses 1.0.0, because that version's `protected.kept` counted noindex
+as access protection.
+
+## Known residual risk
+
+**DNS rebinding.** The outbound guard (`src/services/outbound-guard.ts`) resolves the destination host and
+refuses the request if any resolved address is forbidden. The connection that fetch then opens resolves the
+host again, so a rebinding resolver could return a different address between the two lookups. Pinning the
+connection to the checked address would need a custom dispatcher, which SEO-Bot does not have.
+
+The CTO accepted this risk for PR #210, and it is not closed there. Mitigations already in place:
+- every hop is re-checked;
+- hosts must be on an explicit allow-list: the client origin and its declared `aliases`, or the engine's
+  endpoints;
+- every job ships disabled and is enabled per client.

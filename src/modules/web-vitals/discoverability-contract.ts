@@ -23,6 +23,14 @@ import { guardedFetch, type HostLookup, hostSet } from "../../services/outbound-
 
 export const CONTRACT_SCHEMA_ID = "l9.discoverability-check-contract/v1";
 export const SUPPORTED_CONTRACT_MAJOR = 1;
+/**
+ * Lowest accepted version. 1.0.0 is refused: its `protected.kept` let noindex
+ * count as access protection, which operator acceptance rejected; 1.1.0 splits
+ * it into `protected.access_denied` and `protected.not_listed` and adds
+ * `noindex.respected`. Reporting 1.1.0 semantics under 1.0.0 ids would misstate
+ * which criteria were applied, so the loader fails closed instead.
+ */
+export const MIN_CONTRACT_MINOR = 1;
 
 /** Check ids this verifier implements, in `url` mode. */
 export const IMPLEMENTED_CHECK_IDS = [
@@ -40,7 +48,9 @@ export const IMPLEMENTED_CHECK_IDS = [
   "jsonld.valid",
   "jsonld.required_types",
   "jsonld.facts",
-  "protected.kept",
+  "noindex.respected",
+  "protected.access_denied",
+  "protected.not_listed",
 ] as const;
 
 export type CheckId = (typeof IMPLEMENTED_CHECK_IDS)[number];
@@ -78,12 +88,12 @@ export const discoverabilityContractSchema = z
     checks: z.array(checkSchema).min(1),
   })
   .superRefine((value, ctx) => {
-    const major = Number(value.version.split(".")[0]);
-    if (major !== SUPPORTED_CONTRACT_MAJOR) {
+    const [major, minor] = value.version.split(".").map(Number);
+    if (major !== SUPPORTED_CONTRACT_MAJOR || (minor ?? 0) < MIN_CONTRACT_MINOR) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["version"],
-        message: `major version ${major} is not supported (expected ${SUPPORTED_CONTRACT_MAJOR})`,
+        message: `version ${value.version} is not supported (need ${SUPPORTED_CONTRACT_MAJOR}.x with x >= ${MIN_CONTRACT_MINOR})`,
       });
     }
     const byId = new Map(value.checks.map((c) => [c.id, c]));

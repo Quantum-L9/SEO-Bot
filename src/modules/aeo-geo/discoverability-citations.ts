@@ -39,7 +39,7 @@ export type CitationMonitorResult =
 
 /**
  * Hosts that are the client's but not its production origin: the apex/www twin of
- * the production host plus the client's declared `host_aliases`. Ownership is
+ * the production host plus the client's declared `aliases`. Ownership is
  * declared, never inferred from domain labels (a label heuristic misreads public
  * suffixes such as co.uk and shared hosts such as vercel.app).
  */

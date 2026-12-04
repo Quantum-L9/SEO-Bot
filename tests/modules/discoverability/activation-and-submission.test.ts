@@ -278,7 +278,7 @@ describe("change-only submission with durable receipts", () => {
     expect(store.receipts[0]).toMatchObject({
       clientId: "client-1",
       responseStatus: null,
-      verification: { contractVersion: "1.0.0", reportStatus: "pass" },
+      verification: { contractVersion: "1.1.0", reportStatus: "pass" },
       createdAt: "2026-12-04T12:00:00.000Z",
     });
   });

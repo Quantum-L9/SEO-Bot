@@ -83,11 +83,12 @@ describe("contract loader — fails closed", () => {
       fetchImpl: fakeFetch({ [CONTRACT_URL]: { body: contractJson } }),
     });
     expect(contract.schema).toBe("l9.discoverability-check-contract/v1");
-    expect(contract.checks).toHaveLength(15);
+    expect(contract.checks).toHaveLength(17);
+    expect(contract.protected_statuses).toEqual([401, 403, 404, 410]);
   });
 
   it("loads from an absolute file path", async () => {
-    expect((await loadDiscoverabilityContract(contractPath)).version).toBe("1.0.0");
+    expect((await loadDiscoverabilityContract(contractPath)).version).toBe("1.1.0");
   });
 
   const failures: Array<[string, string | undefined, SiteMap]> = [
@@ -101,6 +102,17 @@ describe("contract loader — fails closed", () => {
         [CONTRACT_URL]: {
           body: mutated((d) => {
             d.schema = "l9.discoverability-check-contract/v2";
+          }),
+        },
+      },
+    ],
+    [
+      "version 1.0.0 (noindex counted as protection; superseded by 1.1.0)",
+      CONTRACT_URL,
+      {
+        [CONTRACT_URL]: {
+          body: mutated((d) => {
+            d.version = "1.0.0";
           }),
         },
       },
@@ -201,7 +213,7 @@ describe("site spec — fails closed", () => {
       hostAliases: [],
     });
     expect(
-      monitoringTargetFromClient("site.example", clientConfig({ host_aliases: ["Old.Example"] })),
+      monitoringTargetFromClient("site.example", clientConfig({ aliases: ["Old.Example"] })),
     ).toEqual({ productionOrigin: ORIGIN, hostAliases: ["old.example"] });
   });
 });
@@ -236,7 +248,7 @@ describe("QAP fixture — canonical origin serving a different site", () => {
     const config = clientConfig({
       origin: qap.servedOrigin,
       // The canonical host is declared, so its content may be fetched and compared.
-      host_aliases: [new URL(qap.canonicalOrigin).hostname],
+      aliases: [new URL(qap.canonicalOrigin).hostname],
       pages: qap.routes.map((path) => ({ path, indexable: true })),
     });
     const outcome = await runDiscoverabilityVerification(config, contractPath, {

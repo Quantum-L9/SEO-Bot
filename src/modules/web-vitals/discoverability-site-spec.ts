@@ -8,7 +8,7 @@
  * What a client site declares for discoverability: Website-Bot's site spec
  * format (`l9.discoverability-site-spec/v1`, DISCOVERABILITY_SPEC.md), stored
  * per client in `clients.config.discoverability`. SEO-Bot adds two optional
- * fields of its own, `search_console_property` and `host_aliases`, which the
+ * fields of its own, `search_console_property` and `capabilities`, which the
  * check contract does not read.
  */
 
@@ -20,6 +20,8 @@ const pageSchema = z.object({
   path: z.string().startsWith("/"),
   indexable: z.boolean(),
   protected: z.boolean().optional().default(false),
+  /** Access mechanism a private page relies on (site spec 1.1.0); informational in URL mode. */
+  access: z.string().min(1).optional(),
 });
 
 const factsSchema = z.record(z.string(), z.unknown());
@@ -34,7 +36,8 @@ export const siteSpecSchema = z
     blocked_crawlers: z.array(z.string().min(1)).optional().default([]),
     // SEO-Bot extensions (ignored by the check contract)
     search_console_property: z.string().min(1).optional(),
-    host_aliases: z.array(z.string().min(1)).optional().default([]),
+    /** Other hosts the client owns (site spec `aliases`). */
+    aliases: z.array(z.string().min(1)).optional().default([]),
     capabilities: z.record(z.string(), z.boolean()).optional().default({}),
   })
   .superRefine((spec, ctx) => {
@@ -110,7 +113,7 @@ export function monitoringTargetFromClient(
     const spec = siteSpecFromClient(clientConfig);
     return {
       productionOrigin: new URL(spec.origin).origin,
-      hostAliases: spec.host_aliases.map((h) => h.toLowerCase()),
+      hostAliases: spec.aliases.map((h) => h.toLowerCase()),
     };
   } catch {
     return { productionOrigin: `https://${clientDomain}`, hostAliases: [] };

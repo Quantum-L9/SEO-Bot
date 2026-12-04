@@ -4,9 +4,9 @@
   "source_repository": "Quantum-L9/Website-Bot",
   "source_path": "contracts/discoverability_check_contract.json",
   "source_ref": "claude/campaign-10-discoverability (PR #401)",
-  "source_head_commit": "0a24fca93431c5073dbfccc92c4008c5c56f8718",
-  "blob_sha": "014067fdba317598eb0f0667439424954de82df4",
+  "source_head_commit": "1149be4823aa57bf833c6bdd3ea4d7d45dafce47",
+  "blob_sha": "c6a087eaa1a15b12f49a61907fc79c8171bedf05",
   "schema": "l9.discoverability-check-contract/v1",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "vendored_at": "2026-12-04"
 }
