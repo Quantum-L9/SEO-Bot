@@ -34,6 +34,8 @@ import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
+
+// Route-owned FAQ optimization and citation classification (campaign 10).
 import {
   acceptFaqDrafts,
   assignQueriesToRoutes,
