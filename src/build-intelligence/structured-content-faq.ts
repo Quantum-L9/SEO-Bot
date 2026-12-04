@@ -26,53 +26,24 @@
  *      it: the shared StructuredContentRoute FAQ shape is a bot-interop contract.
  *
  * Observed-question evidence is the research lane's (F-005), carried on the
- * SEOContentBlueprint the request already supplies, in the CTO-approved shape
- * that @quantum-l9/bot-interop 1.8.0 adds: `observed_questions` on each route
- * requirement and `question_evidence_status` on the blueprint. Until 1.8.0 is
- * on main both are read through the local, optional BlueprintQuestionEvidence
- * type below. `provider_unavailable` and `none_observed` never yield an
- * `observed` item; evidence that contradicts its status is refused.
+ * SEOContentBlueprint the request already supplies, in the @quantum-l9/bot-interop
+ * 1.8.0 fields: `observed_questions` on each route requirement (kept apart from
+ * the inferred `questions`) and `question_evidence_status` on the blueprint.
+ * `provider_unavailable` and `none_observed` never yield an `observed` item;
+ * evidence that contradicts its status is refused.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import type {
+  ObservedQuestion,
   PageContentContractRoute,
+  QuestionEvidenceStatus,
   SEOContentBlueprintV1,
   StructuredContentRoute,
 } from "@quantum-l9/bot-interop";
 import { isFaqContractSection } from "./claim-grounding.js";
 
 /* ── F-005 interface (research lane → content intelligence) ─────────────────── */
-
-/**
- * One question the research lane observed in search results. Local copy of the
- * @quantum-l9/bot-interop 1.8.0 shape (CTO directive); switch to the import when
- * 1.8.0 lands on main.
- */
-export interface ObservedQuestion {
-  question_id: string;
-  text: string;
-  kind: "people_also_ask" | "related_question" | "related_search";
-  query: string;
-  source: "dataforseo";
-  captured_at: string;
-}
-
-/** Whether the research lane observed questions, saw none, or could not look. */
-export type QuestionEvidenceStatus = "observed" | "none_observed" | "provider_unavailable";
-
-/**
- * The 1.8.0 fields as they appear on the blueprint the request carries,
- * optional until then: the status on the blueprint, observed questions on each
- * route requirement (beside the inferred LLM `questions`).
- */
-export interface BlueprintQuestionEvidence {
-  question_evidence_status?: QuestionEvidenceStatus;
-  routes: Array<{
-    route_id: string;
-    requirements: Array<{ questions: string[]; observed_questions?: ObservedQuestion[] }>;
-  }>;
-}
 
 /**
  * The question evidence a run is written under. `not_supplied` means the request
@@ -146,8 +117,7 @@ export function questionEvidenceFromBlueprint(
     inferred: new Map(),
   };
   if (!blueprint) return evidence;
-  const payload = blueprint as unknown as BlueprintQuestionEvidence;
-  const status = payload.question_evidence_status;
+  const status = blueprint.question_evidence_status;
   if (status !== undefined && !STATUSES.has(status)) {
     throw new QuestionEvidenceInvalidError(
       `unknown question_evidence_status: ${JSON.stringify(status)}`,
@@ -155,7 +125,7 @@ export function questionEvidenceFromBlueprint(
   }
   evidence.status = status ?? "not_supplied";
   let observedCount = 0;
-  for (const route of payload.routes) {
+  for (const route of blueprint.routes) {
     const observed: ObservedQuestion[] = [];
     const inferred: string[] = [];
     route.requirements.forEach((requirement, index) => {
