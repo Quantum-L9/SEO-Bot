@@ -181,3 +181,35 @@ export const buildIntelligenceArtifacts = pgTable(
     typeIdx: index("idx_build_intel_type").on(table.artifactType),
   }),
 );
+
+// ─── Search Submission Receipts (campaign 10, ADR-0020) ────────────────────────
+// Append-only: one row per search-engine call (live, dry run, skipped or failed).
+// Nothing in the codebase updates or deletes a row; deduplication reads the
+// latest live `submitted` row per (client, engine, url).
+
+export const searchSubmissionReceipts = pgTable(
+  "search_submission_receipts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    engine: varchar("engine", { length: 40 }).notNull(),
+    outcome: varchar("outcome", { length: 20 }).notNull(),
+    dryRun: boolean("dry_run").notNull(),
+    // [{ url, signature }] actually sent (or planned, in a dry run)
+    urls: jsonb("urls").notNull(),
+    responseStatus: integer("response_status"),
+    error: text("error"),
+    // { contractVersion, checkedAt, reportStatus }
+    verification: jsonb("verification").notNull(),
+    createdAt: timestamp("created_at").notNull(),
+  },
+  (table) => ({
+    clientEngineCreatedIdx: index("idx_search_submission_receipts_client_engine_created").on(
+      table.clientId,
+      table.engine,
+      table.createdAt,
+    ),
+  }),
+);

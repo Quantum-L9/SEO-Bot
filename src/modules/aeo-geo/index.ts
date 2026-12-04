@@ -31,6 +31,7 @@ import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
+import { registerDiscoverabilityAeoHandlers } from "./discoverability-citations.js";
 
 /**
  * What one citation-check run did. `not_configured` is the typed result when
@@ -313,5 +314,6 @@ Generate 5-8 optimized FAQ entries targeting the uncited queries:`,
 export function registerAeoHandlers(scheduler: Scheduler): void {
   scheduler.registerHandler("aeo:check-citations", checkCitations);
   scheduler.registerHandler("aeo:optimize-faqs", optimizeFaqs);
+  registerDiscoverabilityAeoHandlers(scheduler);
   logger.info("AEO/GEO handlers registered");
 }

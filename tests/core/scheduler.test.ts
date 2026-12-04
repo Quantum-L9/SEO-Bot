@@ -73,6 +73,7 @@ import { deterministicJobId, isBullMqSafeJobId } from "../../src/core/job-id.js"
 import {
   fanoutChildJobId,
   getScheduler,
+  isTriggerableJob,
   jobDefinitions,
   Scheduler,
 } from "../../src/core/scheduler.js";
@@ -303,5 +304,50 @@ describe("Scheduler.addJob — deduplication key", () => {
     const add = bull.queueAdds.at(-1);
     expect(add?.opts?.removeOnComplete).toEqual({ count: 100 });
     expect(add?.opts?.removeOnFail).toEqual({ count: 50 });
+  });
+});
+
+// ── Campaign 10: discoverability jobs (ADR-0020) ─────────────────────────────
+// The read-only verifier is enabled globally and gated per client
+// (capabilities.verify); the jobs that reach a paid or external engine stay off.
+describe("discoverability jobs — verifier enabled, external-call jobs disabled", () => {
+  const VERIFIER = "vitals:verify-discoverability";
+  const DISABLED_JOBS = [
+    "serp:submit-for-indexing",
+    "serp:discoverability-rank-monitor",
+    "aeo:discoverability-citation-monitor",
+  ];
+
+  it("registers each job client-scoped; only the verifier is enabled", () => {
+    const verifier = jobDefinitions.find((j) => j.name === VERIFIER);
+    expect(verifier?.enabled).toBe(true);
+    expect(verifier?.clientScoped).toBe(true);
+    expect(verifier?.tokenBudget).toEqual({
+      maxFastTokensPerRun: 0,
+      maxStrategicTokensPerRun: 0,
+      cooldownMinutes: 0,
+    });
+    for (const name of DISABLED_JOBS) {
+      const def = jobDefinitions.find((j) => j.name === name);
+      expect(def, name).toBeDefined();
+      expect(def?.enabled, name).toBe(false);
+      expect(def?.clientScoped, name).toBe(true);
+    }
+  });
+
+  it("schedules the verifier on its cron and none of the disabled jobs", async () => {
+    bull.queueAdds.length = 0;
+    await new Scheduler().start();
+    const repeats = bull.queueAdds.filter((a) => a.opts?.repeat);
+    expect(repeats.find((a) => a.name === VERIFIER)?.opts.repeat.pattern).toBe("30 */12 * * *");
+    const scheduled = repeats.map((a) => a.name);
+    for (const name of DISABLED_JOBS) expect(scheduled).not.toContain(name);
+  });
+
+  it("allows on-demand triggering only of the read-only verifier", () => {
+    expect(isTriggerableJob("vitals:verify-discoverability")).toBe(true);
+    expect(isTriggerableJob("serp:submit-for-indexing")).toBe(false);
+    expect(isTriggerableJob("serp:discoverability-rank-monitor")).toBe(false);
+    expect(isTriggerableJob("aeo:discoverability-citation-monitor")).toBe(false);
   });
 });

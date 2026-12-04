@@ -273,6 +273,26 @@ const envSchema = z.object({
   // VERCEL_DEPLOY_HOOK (src/services/secret-ref.ts). This bot's own secrets are
   // never resolvable, whatever is listed here.
   SITE_CREDENTIAL_ENV_NAMES: z.string().optional(),
+
+  // Discoverability (campaign 10, ADR-0020). The shared check contract lives in
+  // Website-Bot; this is an https URL pinned to a commit, or an absolute path.
+  // Unset ⇒ the verifier fails closed with a critical finding.
+  DISCOVERABILITY_CONTRACT_SOURCE: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  // Cap on keywords/queries per client run for rank and AI-citation monitoring.
+  DISCOVERABILITY_MAX_KEYWORDS: z.coerce.number().int().min(1).max(20).default(5),
+  // Search submission is dry-run unless this is exactly "false" (fail safe:
+  // a typo keeps it dry). NODE_ENV=test always forces dry-run.
+  SEARCH_SUBMISSION_DRY_RUN: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false"),
+  SEARCH_SUBMISSION_MAX_URLS: z.coerce.number().int().min(1).max(10000).default(100),
+  // IndexNow: endpoint of a participating engine (https://<searchengine>/indexnow)
+  // and the site key (8–128 chars [A-Za-z0-9-]) hosted on the client origin.
+  INDEXNOW_ENDPOINT: z.preprocess(blankToUndefined, z.string().url().optional()),
+  INDEXNOW_KEY: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  INDEXNOW_KEY_LOCATION: z.preprocess(blankToUndefined, z.string().url().optional()),
+  BING_WEBMASTER_API_KEY: z.preprocess(blankToUndefined, z.string().min(1).optional()),
 });
 
 /**

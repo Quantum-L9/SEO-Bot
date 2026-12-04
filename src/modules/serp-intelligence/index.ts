@@ -31,6 +31,7 @@ import { extractJson, generateText } from "../../llm/module-calls.js";
 import { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
+import { registerDiscoverabilitySerpHandlers } from "./discoverability-monitor.js";
 
 const logger = createModuleLogger("serp-intelligence");
 
@@ -335,5 +336,6 @@ export function registerSerpHandlers(scheduler: Scheduler): void {
   scheduler.registerHandler("serp:competitor-analysis", analyzeCompetitors);
   scheduler.registerHandler("serp:generate-surpass-plan", generateSurpassPlan);
   scheduler.registerHandler("reports:weekly-summary", generateWeeklyReport);
+  registerDiscoverabilitySerpHandlers(scheduler);
   logger.info("SERP Intelligence handlers registered");
 }

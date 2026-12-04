@@ -175,6 +175,50 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     },
     enabled: true,
   },
+  // ── Campaign 10: mandatory universal discoverability (ADR-0020) ──────────
+  // The read-only verifier is ENABLED (operator acceptance decision): it fans out
+  // to every active client, and each run proceeds only for a client whose
+  // clientConfig.discoverability.capabilities.verify is true (off when absent).
+  // It reads only the client's own declared hosts, anonymously, through the
+  // outbound guard, and spends nothing. Submission and the paid rank and
+  // citation monitors stay DISABLED; submission is also dry-run unless
+  // SEARCH_SUBMISSION_DRY_RUN=false.
+  {
+    name: "vitals:verify-discoverability",
+    module: "web-vitals",
+    cron: "30 */12 * * *",
+    handler: "verifyClientDiscoverability",
+    clientScoped: true,
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 0 },
+    enabled: true,
+  },
+  {
+    name: "serp:submit-for-indexing",
+    module: "serp-intelligence",
+    cron: "0 13 * * *",
+    handler: "submitVerifiedSite",
+    clientScoped: true,
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 60 },
+    enabled: false,
+  },
+  {
+    name: "serp:discoverability-rank-monitor",
+    module: "serp-intelligence",
+    cron: "0 14 * * 2",
+    handler: "rankMonitor",
+    clientScoped: true,
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 60 },
+    enabled: false,
+  },
+  {
+    name: "aeo:discoverability-citation-monitor",
+    module: "aeo-geo",
+    cron: "0 14 * * 4",
+    handler: "citationMonitor",
+    clientScoped: true,
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 60 },
+    enabled: false,
+  },
   {
     name: "reports:weekly-summary",
     module: "serp-intelligence",
@@ -468,6 +512,8 @@ export const TRIGGERABLE_JOBS: readonly string[] = [
   "links:process-outreach",
   "behavior:pull-engagement",
   "behavior:generate-insights",
+  // Read-only and anonymous: a post-deploy hook may trigger it on demand.
+  "vitals:verify-discoverability",
 ] as const;
 
 export function isTriggerableJob(jobName: string): boolean {
