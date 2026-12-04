@@ -6,8 +6,8 @@
 
 /**
  * research_context on POST /api/build-intelligence/competitive-landscape
- * (bot-interop 1.8.0, campaign 10 F-003). The producer is mocked; this file
- * covers request validation and what reaches the producer.
+ * (bot-interop 1.8.0, campaign 10 F-003): request validation, and what the
+ * real producer searches for a validated request.
  */
 
 import Fastify, { type FastifyInstance } from "fastify";
@@ -26,66 +26,37 @@ vi.mock("../../src/core/config.js", () => ({
   }),
 }));
 
-vi.mock("../../src/build-intelligence/competitive-landscape.js", async () => {
-  const actual =
-    await vi.importActual<typeof import("@quantum-l9/bot-interop")>("@quantum-l9/bot-interop");
-  const artifact = actual.sealIntelligenceArtifact({
-    artifact_type: "competitive_landscape",
-    client_id: "client-1",
-    build_id: "build-1",
-    producer: { repo: "SEO-Bot", version: "2.1.0" },
-    payload: {
-      schema: actual.WEBSITE_INTELLIGENCE_SCHEMAS.competitiveLandscape,
-      market: {
-        niche: "crm consulting",
-        country: "United States",
-        language: "English",
+// The real producer runs; only the DataForSEO client is replaced by a recorded
+// SERP shape (three operating companies per keyword), so no provider is called.
+const searched = vi.hoisted(() => ({ keywords: [] as string[] }));
+vi.mock("../../src/services/dataforseo.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/services/dataforseo.js")>(
+    "../../src/services/dataforseo.js",
+  );
+  class RecordedSerpClient {
+    providerAttempts = 0;
+    async getOrganicSerp(params: { keyword: string }) {
+      searched.keywords.push(params.keyword);
+      return {
+        keyword: params.keyword,
+        locationName: "United States",
+        languageName: "English",
         device: "desktop",
-      },
-      query_portfolio: [],
-      observations: [],
-      domains: [],
-      selected_donors: [{ domain: "a.com", aggregate_visibility: 1, observation_ids: ["o1"] }],
-      exclusions: [],
-      evidence_complete: true,
-      ranking_llm_calls: 0,
-    },
-  });
-  return {
-    createCompetitiveLandscape: vi.fn(async () => ({
-      artifact,
-      evidence: {
-        seed_query_count: 1,
-        final_query_count: 1,
-        expansion_rounds_used: 0,
-        expansion_round_ceiling: 3,
-        expansion_query_ceiling: 24,
-        expansion_ceiling_reached: false,
-        query_provenance: [],
-        serp_observation_count: 1,
-        candidate_domain_count: 1,
-        qualified_candidate_count: 1,
-        unknown_candidate_count: 0,
-        excluded_candidate_count: 0,
-        selected_donor_count: 1,
-        qualification_ledger: [],
-        ranking_llm_calls: 0,
-        provider_attempts: 0,
-        unavailable_queries: [],
-        expansion_policy: { mode: "research_context", service_area_model: "remote_first" },
-        dropped_seeds: [],
-      },
-    })),
-    CompetitiveEvidenceIncompleteError: class extends Error {
-      code = "COMPETITIVE_EVIDENCE_INCOMPLETE";
-    },
-    CompetitiveDonorQualificationError: class extends Error {
-      code = "COMPETITIVE_DONOR_QUALIFICATION_FAILED";
-    },
-    CompetitiveLandscapeInvalidError: class extends Error {
-      code = "COMPETITIVE_LANDSCAPE_INVALID";
-    },
-  };
+        observedAt: "2026-11-20T14:05:00.000Z",
+        serpFeatures: [],
+        questions: [],
+        items: ["co-01.com", "co-02.com", "co-03.com"].map((domain, i) => ({
+          rankAbsolute: i + 1,
+          rankGroup: i + 1,
+          url: `https://${domain}/`,
+          domain,
+          title: "",
+          snippet: "",
+        })),
+      };
+    }
+  }
+  return { ...actual, DataForSeoClient: RecordedSerpClient };
 });
 vi.mock("../../src/build-intelligence/store.js", () => ({
   persistIntelligenceArtifact: vi.fn(async () => ({ persisted: true, idempotent: false })),
@@ -97,7 +68,7 @@ vi.mock("../../src/build-intelligence/store.js", () => ({
 import { RESEARCH_CONTEXT_SCHEMA } from "@quantum-l9/bot-interop";
 import { registerBuildIntelligenceRoutes } from "../../src/api/build-intelligence.js";
 import { _resetRateLimiter, registerApiSecurity } from "../../src/api/security.js";
-import { createCompetitiveLandscape } from "../../src/build-intelligence/competitive-landscape.js";
+import { resetFailedSerpFingerprints } from "../../src/build-intelligence/competitive-landscape.js";
 
 const AUTH = { authorization: "Bearer machine-key" };
 
@@ -123,7 +94,8 @@ const researchContext = {
 let app: FastifyInstance;
 beforeEach(async () => {
   _resetRateLimiter();
-  vi.mocked(createCompetitiveLandscape).mockClear();
+  searched.keywords = [];
+  resetFailedSerpFingerprints();
   app = Fastify({ logger: false });
   registerApiSecurity(app);
   await registerBuildIntelligenceRoutes(app);
@@ -143,25 +115,29 @@ async function post(payload: Record<string, unknown>) {
 }
 
 describe("POST /api/build-intelligence/competitive-landscape — research_context (bot-interop 1.8.0)", () => {
-  it("accepts research_context without seed_queries and forwards it to the producer", async () => {
+  it("accepts research_context without seed_queries and researches the client's offers", async () => {
     const res = await post({ ...baseBody, research_context: researchContext });
     expect(res.statusCode).toBe(201);
-    const request = vi.mocked(createCompetitiveLandscape).mock.calls[0]?.[0];
-    expect(request?.research_context).toEqual(researchContext);
-    expect(request && "seed_queries" in request).toBe(false);
+    expect(searched.keywords).toEqual([
+      "crm transformation",
+      "ai revops",
+      "crm transformation for b2b saas companies",
+      "ai revops for b2b saas companies",
+    ]);
+    expect(res.json().payload.question_evidence).toEqual({ status: "none_observed", items: [] });
   });
 
   it("forwards caller seeds beside a research context", async () => {
     const seeds = [{ query: "salesforce migration partner", intent: "commercial" }];
     const res = await post({ ...baseBody, research_context: researchContext, seed_queries: seeds });
     expect(res.statusCode).toBe(201);
-    expect(vi.mocked(createCompetitiveLandscape).mock.calls[0]?.[0]?.seed_queries).toEqual(seeds);
+    expect(searched.keywords).toContain("salesforce migration partner");
   });
 
   it("still requires seed_queries when research_context is absent", async () => {
     const res = await post(baseBody);
     expect(res.statusCode).toBe(400);
-    expect(createCompetitiveLandscape).not.toHaveBeenCalled();
+    expect(searched.keywords).toEqual([]);
   });
 
   it("rejects an unknown service_area_model, a wrong schema, an offer count out of range and unknown keys", async () => {
@@ -175,6 +151,6 @@ describe("POST /api/build-intelligence/competitive-landscape — research_contex
       const res = await post({ ...baseBody, research_context: bad });
       expect(res.statusCode).toBe(400);
     }
-    expect(createCompetitiveLandscape).not.toHaveBeenCalled();
+    expect(searched.keywords).toEqual([]);
   });
 });

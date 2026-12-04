@@ -89,43 +89,52 @@ function thinPort(count: number): RecordingPort {
 
 const MARKET = { niche: "crm consulting", country: "United States", language: "English" };
 
-function nationalB2b(
-  overrides: Partial<CompetitiveLandscapeResearchContext> = {},
-): CompetitiveLandscapeResearchContext {
-  return {
-    schema: RESEARCH_CONTEXT_SCHEMA,
-    offers: ["CRM Transformation", "AI RevOps"],
-    audience: ["B2B SaaS companies"],
-    business_facts: [{ key: "delivery", value: "remote engagements" }],
-    routes: [
-      { route_id: "home", purpose: "primary landing", label: "Home" },
-      { route_id: "about", purpose: "company background", label: "About" },
-      { route_id: "contact", purpose: "contact form", label: "Contact" },
-      { route_id: "crm", purpose: "CRM transformation programmes", label: "CRM Transformation" },
-      { route_id: "revops", purpose: "AI RevOps services", label: "AI RevOps" },
-    ],
-    service_area_model: "national",
-    ...overrides,
-  };
+type Route = CompetitiveLandscapeResearchContext["routes"][number];
+
+function route(route_id: string, purpose: string, label: string): Route {
+  return { route_id, purpose, label };
 }
 
-function localService(
-  overrides: Partial<CompetitiveLandscapeResearchContext> = {},
+function researchContext(
+  base: Omit<CompetitiveLandscapeResearchContext, "schema">,
+  overrides: Partial<CompetitiveLandscapeResearchContext>,
 ): CompetitiveLandscapeResearchContext {
-  return {
-    schema: RESEARCH_CONTEXT_SCHEMA,
-    offers: ["Roof Repair", "Metal Roofing"],
-    audience: ["homeowners"],
-    business_facts: [{ key: "service_area", value: "Travis County" }],
-    routes: [
-      { route_id: "home", purpose: "primary landing", label: "Home" },
-      { route_id: "services", purpose: "roof repair and metal roofing", label: "Services" },
-      { route_id: "contact", purpose: "request a quote", label: "Contact Us" },
-    ],
-    service_area_model: "local",
-    ...overrides,
-  };
+  return { schema: RESEARCH_CONTEXT_SCHEMA, ...base, ...overrides };
 }
+
+const nationalB2b = (overrides: Partial<CompetitiveLandscapeResearchContext> = {}) =>
+  researchContext(
+    {
+      offers: ["CRM Transformation", "AI RevOps"],
+      audience: ["B2B SaaS companies"],
+      business_facts: [{ key: "delivery", value: "remote engagements" }],
+      routes: [
+        route("home", "primary landing", "Home"),
+        route("about", "company background", "About"),
+        route("contact", "contact form", "Contact"),
+        route("crm", "CRM transformation programmes", "CRM Transformation"),
+        route("revops", "AI RevOps services", "AI RevOps"),
+      ],
+      service_area_model: "national",
+    },
+    overrides,
+  );
+
+const localService = (overrides: Partial<CompetitiveLandscapeResearchContext> = {}) =>
+  researchContext(
+    {
+      offers: ["Roof Repair", "Metal Roofing"],
+      audience: ["homeowners"],
+      business_facts: [{ key: "service_area", value: "Travis County" }],
+      routes: [
+        route("home", "primary landing", "Home"),
+        route("services", "roof repair and metal roofing", "Services"),
+        route("contact", "request a quote", "Contact Us"),
+      ],
+      service_area_model: "local",
+    },
+    overrides,
+  );
 
 function request(
   context: CompetitiveLandscapeResearchContext,
@@ -453,11 +462,12 @@ describe("F-005: observed SERP questions carry through landscape and blueprint",
     },
   };
 
-  it("a mocked SERP with organic plus PAA items reaches the consuming route plan", async () => {
+  /** Landscape from the PAA SERP, then a blueprint whose route targets `primaryQuery`. */
+  async function blueprintFor(primaryQuery: string) {
     const { artifact: landscape } = await createCompetitiveLandscape(request(nationalB2b()), {
       dataForSeo: questionPort(),
     });
-    const blueprint = await createSEOContentBlueprint(
+    return createSEOContentBlueprint(
       {
         client_id: "client-1",
         build_id: "build-1",
@@ -465,8 +475,12 @@ describe("F-005: observed SERP questions carry through landscape and blueprint",
         routes: [{ route_id: "crm", path: "/crm-transformation/", purpose: "CRM programmes" }],
         business_facts: [],
       },
-      { llm: fakeLlm(blueprintRoute("crm transformation")), dataForSeo: pages },
+      { llm: fakeLlm(blueprintRoute(primaryQuery)), dataForSeo: pages },
     );
+  }
+
+  it("a mocked SERP with organic plus PAA items reaches the consuming route plan", async () => {
+    const blueprint = await blueprintFor("crm transformation");
     expect(blueprint.payload.question_evidence_status).toBe("observed");
     const [first, second] = blueprint.payload.routes[0]?.requirements ?? [];
     // Carried on the requirement that holds inferred questions, never merged into them.
@@ -485,19 +499,7 @@ describe("F-005: observed SERP questions carry through landscape and blueprint",
   });
 
   it("a route whose queries carried no question gets none; the status still reports coverage", async () => {
-    const { artifact: landscape } = await createCompetitiveLandscape(request(nationalB2b()), {
-      dataForSeo: questionPort(),
-    });
-    const blueprint = await createSEOContentBlueprint(
-      {
-        client_id: "client-1",
-        build_id: "build-1",
-        competitive_landscape: landscape,
-        routes: [{ route_id: "crm", path: "/crm-transformation/", purpose: "CRM programmes" }],
-        business_facts: [],
-      },
-      { llm: fakeLlm(blueprintRoute("ai revops")), dataForSeo: pages },
-    );
+    const blueprint = await blueprintFor("ai revops");
     expect(blueprint.payload.question_evidence_status).toBe("observed");
     for (const requirement of blueprint.payload.routes[0]?.requirements ?? []) {
       expect(requirement.observed_questions).toBeUndefined();
