@@ -43,8 +43,8 @@ const configured: SubmissionConfig = {
   SEARCH_SUBMISSION_DRY_RUN: false,
   SEARCH_SUBMISSION_MAX_URLS: 100,
   INDEXNOW_ENDPOINT: "https://indexnow.engine.example/indexnow",
-  INDEXNOW_KEY: "a1b2c3d4e5f60718",
-  INDEXNOW_KEY_LOCATION: "https://www.site.example/a1b2c3d4e5f60718.txt",
+  INDEXNOW_KEY: "fixture-indexnow-key",
+  INDEXNOW_KEY_LOCATION: "https://www.site.example/fixture-indexnow-key.txt",
   BING_WEBMASTER_API_KEY: "bing-test-key",
   GOOGLE_SERVICE_ACCOUNT_JSON: SERVICE_ACCOUNT,
 };
@@ -101,8 +101,8 @@ describe("submission adapters — defaults", () => {
         url: "https://indexnow.engine.example/indexnow",
         body: {
           host: "www.site.example",
-          key: "a1b2c3d4e5f60718",
-          keyLocation: "https://www.site.example/a1b2c3d4e5f60718.txt",
+          key: "fixture-indexnow-key",
+          keyLocation: "https://www.site.example/fixture-indexnow-key.txt",
           urlList: ["https://www.site.example/", "https://www.site.example/about"],
         },
       },
@@ -178,7 +178,7 @@ describe("submission adapters — live mode against recorded fixtures", () => {
       "https://www.googleapis.com/webmasters/v3/sites/https%3A%2F%2Fwww.site.example%2F/sitemaps/https%3A%2F%2Fwww.site.example%2Fsitemap.xml";
     const site = {
       "https://oauth2.googleapis.com/token": {
-        body: '{"access_token":"ya29.fixture","token_type":"Bearer","expires_in":3600}',
+        body: '{"access_token":"fixture-access-token","token_type":"Bearer","expires_in":3600}',
         headers: { "content-type": "application/json" },
       },
       [putUrl]: { status: 200, body: "" },
@@ -211,7 +211,7 @@ describe("submission adapters — live mode against recorded fixtures", () => {
     expect(requests[1]?.init?.method).toBe("PUT");
     expect(requests[1]?.init?.body).toBeUndefined();
     expect(new Headers(requests[1]?.init?.headers).get("authorization")).toBe(
-      "Bearer ya29.fixture",
+      "Bearer fixture-access-token",
     );
   });
 
