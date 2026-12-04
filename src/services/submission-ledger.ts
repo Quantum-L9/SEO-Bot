@@ -152,19 +152,3 @@ export async function submitChangedPages(
   }
   return receipts;
 }
-
-/**
- * The durable store submission uses in production. None is wired until the
- * receipt table is approved (CTO-QUESTION 6), so `serp:submit-for-indexing`
- * refuses to submit and records why: a submission without a durable receipt
- * is not allowed. Tests and a future Drizzle adapter set it here.
- */
-let durableStore: SubmissionReceiptStore | null = null;
-
-export function getSubmissionReceiptStore(): SubmissionReceiptStore | null {
-  return durableStore;
-}
-
-export function setSubmissionReceiptStore(store: SubmissionReceiptStore | null): void {
-  durableStore = store;
-}

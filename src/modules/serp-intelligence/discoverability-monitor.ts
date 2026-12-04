@@ -28,11 +28,11 @@ import {
   type SearchSubmissionAdapter,
 } from "../../services/search-submission.js";
 import {
-  getSubmissionReceiptStore,
   type SubmissionReceipt,
   type SubmissionReceiptStore,
   submitChangedPages,
 } from "../../services/submission-ledger.js";
+import { productionSubmissionReceiptStore } from "../../services/submission-receipt-store.js";
 import {
   capabilityGate,
   notifyVerificationOutcome,
@@ -142,7 +142,7 @@ export async function submitVerifiedSite(
 ): Promise<SubmissionReceipt[] | null> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId || !capabilityGate(job.data, "submit")) return null;
-  const store = deps.store === undefined ? getSubmissionReceiptStore() : deps.store;
+  const store = deps.store === undefined ? productionSubmissionReceiptStore() : deps.store;
   if (!store) {
     logger.warn(
       { clientId, outcome: "skipped", reason: "no_durable_receipt_store" },
