@@ -1638,7 +1638,7 @@ export function renderRequirementChecklist(
       "a list item), say it in other words.",
     "An eyebrow is optional. Never set sections[].eyebrow, or a short line of body copy, to the " +
       "section's component_class or section_id written as words (component_class " +
-      '"revops_activation" never becomes the eyebrow "RevOps Activation"): the rendered checker ' +
+      '"service_overview" never becomes the eyebrow "Service Overview"): the rendered checker ' +
       "fails a section that prints its own internal name. Omit the eyebrow instead.",
     "A quote block needs an attribution naming an external person or publication that appears " +
       "in the verified business facts. Never attribute a quote to the business itself or to its " +
