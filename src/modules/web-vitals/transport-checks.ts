@@ -398,35 +398,42 @@ async function checkCertificateChange(run: TransportRun): Promise<void> {
 
 type ChainResult = { ok: true; hops: string[] } | { ok: false; detail: string; hops: string[] };
 
-/** Follow manual redirects from `start` until `target`, requiring 301/308 and ≤ maxHops. */
+/** One hop: the permanent redirect target of `current`, or why there is none. */
+async function nextHop(
+  run: TransportRun,
+  current: string,
+): Promise<{ next: string; status: number } | { error: string }> {
+  const res = await run.probe(current);
+  if (typeof res === "string") return { error: `${current}: ${res}` };
+  const redirected = res.status >= 300 && res.status < 400 && res.location;
+  if (!redirected) return { error: `${current} answered HTTP ${res.status}, not a redirect` };
+  if (!PERMANENT.has(res.status)) {
+    return { error: `${current} answered HTTP ${res.status}, not 301 or 308` };
+  }
+  try {
+    return { next: new URL(res.location ?? "", current).href, status: res.status };
+  } catch {
+    return { error: `${current} redirects to an invalid location` };
+  }
+}
+
+/** Follow manual redirects from `start` until `target`, requiring 301/308 and at most MAX hops. */
 async function followTo(run: TransportRun, start: string, target: string): Promise<ChainResult> {
   const visited = new Set([start]);
   const hops: string[] = [];
   let current = start;
-  for (;;) {
-    if (current === target) return { ok: true, hops };
-    const res = await run.probe(current);
-    if (typeof res === "string") return { ok: false, detail: `${current}: ${res}`, hops };
-    if (!res.location || res.status < 300 || res.status >= 400) {
-      return { ok: false, detail: `${current} answered HTTP ${res.status}, not a redirect`, hops };
-    }
-    if (!PERMANENT.has(res.status)) {
-      return { ok: false, detail: `${current} answered HTTP ${res.status}, not 301 or 308`, hops };
-    }
-    let next: string;
-    try {
-      next = new URL(res.location, current).href;
-    } catch {
-      return { ok: false, detail: `${current} redirects to an invalid location`, hops };
-    }
-    hops.push(`${res.status} ${next}`);
-    if (visited.has(next)) return { ok: false, detail: `redirect loop at ${next}`, hops };
+  while (current !== target) {
+    const hop = await nextHop(run, current);
+    if ("error" in hop) return { ok: false, detail: hop.error, hops };
+    hops.push(`${hop.status} ${hop.next}`);
+    if (visited.has(hop.next)) return { ok: false, detail: `redirect loop at ${hop.next}`, hops };
     if (hops.length > MAX_ENFORCEMENT_HOPS) {
       return { ok: false, detail: `more than ${MAX_ENFORCEMENT_HOPS} hops`, hops };
     }
-    visited.add(next);
-    current = next;
+    visited.add(hop.next);
+    current = hop.next;
   }
+  return { ok: true, hops };
 }
 
 async function checkHttpsEnforced(run: TransportRun, host: string): Promise<void> {
