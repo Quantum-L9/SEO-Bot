@@ -89,7 +89,7 @@ export function sealedHandoff(options: HandoffOptions) {
 /** GitHub answers for the handoff's repository: present, on the handoff's commit. */
 export function githubFetch(repo: string, options: { repoStatus?: number } = {}): typeof fetch {
   return async (input) => {
-    const url = String(input);
+    const url = input instanceof Request ? input.url : input.toString();
     if (url.endsWith(`/repos/${repo}`)) {
       return Response.json({ id: 123, full_name: repo }, { status: options.repoStatus ?? 200 });
     }

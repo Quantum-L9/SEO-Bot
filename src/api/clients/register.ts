@@ -152,15 +152,21 @@ async function existingDiscoverability(domain: string): Promise<unknown> {
   return config?.discoverability;
 }
 
+/** The discoverability config for a handoff, or why its site spec was refused. */
 async function discoverabilityForHandoff(
   contract: HandoffWithSiteSpec,
   domain: string,
-): Promise<DiscoverabilityConfig> {
+): Promise<DiscoverabilityConfig | { invalid_site_spec: string }> {
   if (contract.discoverability_site_spec === undefined) {
     return { discoverability_site_spec_status: "site_spec_unavailable" };
   }
   // Validate before reading anything: an invalid spec touches no table.
-  validateHandoffSiteSpec(contract.discoverability_site_spec);
+  try {
+    validateHandoffSiteSpec(contract.discoverability_site_spec);
+  } catch (error) {
+    if (!(error instanceof SiteSpecUnavailableError)) throw error;
+    return { invalid_site_spec: error.message };
+  }
   const merged = discoverabilityFromHandoff(
     contract.discoverability_site_spec,
     await existingDiscoverability(domain),
@@ -206,15 +212,15 @@ export async function registerClientRoutes(
 
     const domain = normalizeDomain(contract.client.domain);
     // Validated before any write: an invalid site spec refuses the whole registration.
-    let discoverability: DiscoverabilityConfig;
-    try {
-      discoverability = await discoverabilityForHandoff(contract as HandoffWithSiteSpec, domain);
-    } catch (error) {
-      if (!(error instanceof SiteSpecUnavailableError)) throw error;
+    const discoverability = await discoverabilityForHandoff(
+      contract as HandoffWithSiteSpec,
+      domain,
+    );
+    if ("invalid_site_spec" in discoverability) {
       return reply.status(400).send({
         registered: false,
         error: "invalid discoverability_site_spec",
-        detail: error.message,
+        detail: discoverability.invalid_site_spec,
       });
     }
     let readiness: MaintenanceReadinessResult;
