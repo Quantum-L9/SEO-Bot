@@ -11,12 +11,18 @@ import {
   buildSeoBotRegistrationAck,
   type WebsiteFactoryHandoffV3,
 } from "@quantum-l9/bot-interop";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { getScheduler } from "../../core/scheduler.js";
 import { getLlmPort } from "../../llm/index.js";
+import {
+  discoverabilityFromHandoff,
+  type HandoffDiscoverabilitySiteSpec,
+  SiteSpecUnavailableError,
+  validateHandoffSiteSpec,
+} from "../../modules/web-vitals/discoverability-site-spec.js";
 import {
   type MaintenanceReadinessDeps,
   MaintenanceReadinessError,
@@ -61,13 +67,34 @@ function normalizeDomain(domain: string): string {
     .toLowerCase();
 }
 
+/**
+ * The handoff as bot-interop 1.9.0 will type it: an optional
+ * `discoverability_site_spec` (l9.discoverability-site-spec/v1). Local until
+ * that release; the field is read from the validated handoff body.
+ */
+type HandoffWithSiteSpec = WebsiteFactoryHandoffV3 & {
+  discoverability_site_spec?: HandoffDiscoverabilitySiteSpec;
+};
+
+/**
+ * The discoverability part of the client config. With a site spec the
+ * client's `discoverability` block is replaced by the merged block (verify on);
+ * without one nothing in it changes, verify stays off, and the client is
+ * flagged `site_spec_unavailable`.
+ */
+type DiscoverabilityConfig =
+  | { discoverability_site_spec_status: "provided"; discoverability: Record<string, unknown> }
+  | { discoverability_site_spec_status: "site_spec_unavailable" };
+
 function buildClientConfig(
   contract: WebsiteFactoryHandoffV3,
+  discoverability: DiscoverabilityConfig,
   readiness?: MaintenanceReadinessResult,
 ) {
   const repo = contract.site.repository;
   const deployment = contract.site.deployment;
   return {
+    ...discoverability,
     canonicalClientId: contract.client.id,
     targetKeywords: contract.seo.target_keywords.map((item) => ({
       keyword: item.keyword,
@@ -114,6 +141,40 @@ function buildClientConfig(
   };
 }
 
+/** The client's stored discoverability block, read only when a handoff carries a site spec. */
+async function existingDiscoverability(domain: string): Promise<unknown> {
+  const [row] = await getDb()
+    .select({ config: schema.clients.config })
+    .from(schema.clients)
+    .where(eq(schema.clients.domain, domain))
+    .limit(1);
+  const config = row?.config as Record<string, unknown> | null | undefined;
+  return config?.discoverability;
+}
+
+async function discoverabilityForHandoff(
+  contract: HandoffWithSiteSpec,
+  domain: string,
+): Promise<DiscoverabilityConfig> {
+  if (contract.discoverability_site_spec === undefined) {
+    return { discoverability_site_spec_status: "site_spec_unavailable" };
+  }
+  // Validate before reading anything: an invalid spec touches no table.
+  validateHandoffSiteSpec(contract.discoverability_site_spec);
+  const merged = discoverabilityFromHandoff(
+    contract.discoverability_site_spec,
+    await existingDiscoverability(domain),
+    { contractId: contract.contract_id, emittedAt: contract.emitted_at },
+  );
+  if (merged.change) {
+    logger.info(
+      { domain, contractId: contract.contract_id, ...merged.change },
+      "Discoverability site spec changed by re-handoff",
+    );
+  }
+  return { discoverability_site_spec_status: "provided", discoverability: merged.block };
+}
+
 export async function registerClientRoutes(
   app: FastifyInstance,
   deps: RegisterClientRouteDeps = {},
@@ -144,12 +205,24 @@ export async function registerClientRoutes(
     }
 
     const domain = normalizeDomain(contract.client.domain);
+    // Validated before any write: an invalid site spec refuses the whole registration.
+    let discoverability: DiscoverabilityConfig;
+    try {
+      discoverability = await discoverabilityForHandoff(contract as HandoffWithSiteSpec, domain);
+    } catch (error) {
+      if (!(error instanceof SiteSpecUnavailableError)) throw error;
+      return reply.status(400).send({
+        registered: false,
+        error: "invalid discoverability_site_spec",
+        detail: error.message,
+      });
+    }
     let readiness: MaintenanceReadinessResult;
     try {
       readiness = await verifyMaintenanceReadiness(contract, deps);
     } catch (error) {
       if (!(error instanceof MaintenanceReadinessError)) throw error;
-      const config = buildClientConfig(contract);
+      const config = buildClientConfig(contract, discoverability);
       const [client] = await getDb()
         .insert(schema.clients)
         .values({
@@ -187,7 +260,7 @@ export async function registerClientRoutes(
       });
     }
 
-    const config = buildClientConfig(contract, readiness);
+    const config = buildClientConfig(contract, discoverability, readiness);
     const [client] = await getDb()
       .insert(schema.clients)
       .values({
