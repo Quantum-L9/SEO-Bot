@@ -181,9 +181,9 @@ export function capabilityEnabled(
 }
 
 /**
- * The `l9.discoverability-site-spec/v1` shape the Website-Bot handoff carries
- * as `discoverability_site_spec` (bot-interop 1.9.0). Local until that
- * release; it is exactly the v1 spec, without SEO-Bot's `capabilities`.
+ * A handoff's `discoverability_site_spec` (bot-interop 1.9.0
+ * `DiscoverabilitySiteSpecV1`) as the loader's schema parses it: the v1 spec,
+ * without SEO-Bot's `capabilities`.
  */
 export type HandoffDiscoverabilitySiteSpec = Omit<SiteSpec, "capabilities">;
 

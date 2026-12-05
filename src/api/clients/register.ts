@@ -19,7 +19,6 @@ import { getScheduler } from "../../core/scheduler.js";
 import { getLlmPort } from "../../llm/index.js";
 import {
   discoverabilityFromHandoff,
-  type HandoffDiscoverabilitySiteSpec,
   SiteSpecUnavailableError,
   validateHandoffSiteSpec,
 } from "../../modules/web-vitals/discoverability-site-spec.js";
@@ -68,13 +67,17 @@ function normalizeDomain(domain: string): string {
 }
 
 /**
- * The handoff as bot-interop 1.9.0 will type it: an optional
- * `discoverability_site_spec` (l9.discoverability-site-spec/v1). Local until
- * that release; the field is read from the validated handoff body.
+ * The 400 body for a handoff bot-interop refused. A refusal of its
+ * `discoverability_site_spec` (bot-interop 1.9.0 validates the spec's shape)
+ * is reported as the invalid site spec it is, the same as one the site-spec
+ * loader refuses.
  */
-type HandoffWithSiteSpec = WebsiteFactoryHandoffV3 & {
-  discoverability_site_spec?: HandoffDiscoverabilitySiteSpec;
-};
+function handoffRejection(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith("discoverability_site_spec")
+    ? { registered: false, error: "invalid discoverability_site_spec", detail: message }
+    : { registered: false, error: message };
+}
 
 /**
  * The discoverability part of the client config. With a site spec the
@@ -154,7 +157,7 @@ async function existingDiscoverability(domain: string): Promise<unknown> {
 
 /** The discoverability config for a handoff, or why its site spec was refused. */
 async function discoverabilityForHandoff(
-  contract: HandoffWithSiteSpec,
+  contract: WebsiteFactoryHandoffV3,
   domain: string,
 ): Promise<DiscoverabilityConfig | { invalid_site_spec: string }> {
   if (contract.discoverability_site_spec === undefined) {
@@ -199,9 +202,7 @@ export async function registerClientRoutes(
       assertWebsiteFactoryHandoffV3(request.body);
       contract = request.body;
     } catch (error) {
-      return reply
-        .status(400)
-        .send({ registered: false, error: error instanceof Error ? error.message : String(error) });
+      return reply.status(400).send(handoffRejection(error));
     }
     const idempotencyKey = request.headers["idempotency-key"];
     if (idempotencyKey && idempotencyKey !== contract.contract_id) {
@@ -212,10 +213,7 @@ export async function registerClientRoutes(
 
     const domain = normalizeDomain(contract.client.domain);
     // Validated before any write: an invalid site spec refuses the whole registration.
-    const discoverability = await discoverabilityForHandoff(
-      contract as HandoffWithSiteSpec,
-      domain,
-    );
+    const discoverability = await discoverabilityForHandoff(contract, domain);
     if ("invalid_site_spec" in discoverability) {
       return reply.status(400).send({
         registered: false,

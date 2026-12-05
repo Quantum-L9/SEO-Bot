@@ -84,7 +84,7 @@ function handoffSpec(overrides: Record<string, unknown> = {}) {
 
 const REPO = "Quantum-L9/site-example";
 
-function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z") {
+function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z", unvalidated = false) {
   return sealedHandoff({
     clientId: "site-example",
     domain: "https://www.site.example/",
@@ -95,6 +95,7 @@ function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z") {
     repo: REPO,
     deploymentUrl: "https://www.site.example",
     emittedAt,
+    unvalidated,
     extra: spec !== undefined ? { discoverability_site_spec: spec } : {},
   });
 }
@@ -175,7 +176,8 @@ describe("handoff with discoverability_site_spec", () => {
       handoffSpec({ capabilities: { submit: true } }),
       "not an object",
     ]) {
-      const res = await register(handoff(bad));
+      // Sealed as a sender that skipped bot-interop's own validation would.
+      const res = await register(handoff(bad, undefined, true));
       expect(res.statusCode).toBe(400);
       expect(res.json()).toMatchObject({
         registered: false,

@@ -20,14 +20,44 @@ Lane `c10-handoff-site-spec-sb`. Spec: [`HANDOFF_SITE_SPEC_SB_SPEC.md`](HANDOFF_
 
 ## Bot-interop 1.9.0
 
-Until the Website-Bot fundamentals PR publishes 1.9.0, the field is typed locally
-(`HandoffDiscoverabilitySiteSpec`, the v1 spec without SEO-Bot's `capabilities`) and read
-from the validated handoff body. Parity evidence is added when the CTO relays the 1.9.0
-digest.
+`packages/bot-interop` and `contracts/BOT_INTEROP_PARITY.json` are copied byte for byte from
+Website-Bot PR #407 at head `4543515d520c24924504802a0bceadd4a3e9e406` (package version
+1.9.0). The copy was checked as follows:
+
+- `diff -r` against `git archive` of that head shows no difference outside the untracked
+  `dist/` and `node_modules/`.
+- `node scripts/validate-interop-parity.mjs` prints
+  `{"ok":true,"set_digest":"5dde96283df44bdff9227ee0f5ef2a6c7bc93606c6eafe8653a5044d753e6a25","files":10,"shared_contracts":1}`.
+- `contracts/WEBSITE_INTELLIGENCE_LOCK.json` is unchanged and matches the head (sha256
+  `6e6e1d89…535ef8`).
+- The package's own suite (`npm test` in `packages/bot-interop`) passes 62 of 62.
+
+Registration now reads `discoverability_site_spec` from bot-interop's
+`WebsiteFactoryHandoffV3` (`DiscoverabilitySiteSpecV1`), and the local type is gone.
+
+Bot-interop 1.9.0's `assertWebsiteFactoryHandoffV3` validates the spec's shape. A refusal of
+the spec is answered as `invalid discoverability_site_spec`, the same as a refusal by the
+site-spec loader, which still runs afterwards. The loader alone refuses `capabilities`.
+
+## Registration rate limit (CTO ANSWER, CodeQL `js/missing-rate-limiting`)
+
+`/api/clients/register` is in the strict set of the app's own limiter: `src/api/security.ts`,
+`isStrictRateLimited`, 10 requests per IP per minute. That limiter runs `onRequest`, before
+auth.
+
+`tests/api/register-rate-limit.test.ts` wires the limiter and the real registration route the
+way `src/api/index.ts` does. It proves four things:
+
+- 10 registrations succeed;
+- the 11th gets 429 with `Retry-After`;
+- the 11th never reaches the handler, so no further insert is made;
+- another IP keeps its own budget, and unauthenticated floods are limited too.
+
+CodeQL does not model that hook, so the alert is a false positive.
 
 ## Evidence
 
 Failing before: `tests/api/register-site-spec.test.ts` on `origin/main` (registration is
 unchanged between `60be611` and `51ef2c1`): 5 failed, 1 passed. The test that passes is
 "a legacy hand-written spec stays readable", which is true on main as well. On this branch,
-6 passed.
+7 passed, plus 2 in `tests/api/register-rate-limit.test.ts`.

@@ -1,0 +1,113 @@
+/* L9_META
+ * layer: test
+ * role: api_route_test
+ * status: active
+ */
+
+/**
+ * The registration route is rate-limited by the app's own limiter
+ * (src/api/security.ts, the strict set in `isStrictRateLimited`), wired the way
+ * src/api/index.ts wires it: security first, then the real registration route.
+ * CodeQL's js/missing-rate-limiting does not model that hook; this test is the
+ * evidence that the route is limited. The database is a double. No network.
+ */
+
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const db = vi.hoisted(() => {
+  const returning = vi.fn(async () => [{ id: "client-uuid-1" }]);
+  const onConflictDoUpdate = vi.fn(() => ({ returning }));
+  const values = vi.fn(() => ({ onConflictDoUpdate }));
+  const insert = vi.fn(() => ({ values }));
+  return { insert };
+});
+
+vi.mock("../../src/core/config.js", () => ({ getConfig: () => ({}) }));
+vi.mock("../../src/core/database/index.js", () => ({
+  getDb: () => ({ insert: db.insert }),
+  schema: { clients: { domain: "clients.domain", id: "clients.id", config: "clients.config" } },
+}));
+vi.mock("../../src/core/logger.js", () => ({
+  createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock("../../src/llm/index.js", () => ({
+  getLlmPort: () => ({ initClient: vi.fn(async () => undefined) }),
+}));
+
+import { registerClientRoutes } from "../../src/api/clients/register.js";
+import { _resetRateLimiter, registerApiSecurity } from "../../src/api/security.js";
+import { githubFetch, sealedHandoff } from "./fixtures/website-handoff.js";
+
+const KEY = "registration-key";
+const REPO = "Quantum-L9/limited-site";
+
+const handoff = () =>
+  sealedHandoff({
+    clientId: "limited-site",
+    domain: "https://www.limited.example/",
+    name: "Limited",
+    industry: "services",
+    state: "TX",
+    keyword: "limited services",
+    repo: REPO,
+    deploymentUrl: "https://www.limited.example",
+  });
+
+let app: FastifyInstance;
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  _resetRateLimiter();
+  app = Fastify();
+  registerApiSecurity(app);
+  await registerClientRoutes(app, {
+    fetchImpl: githubFetch(REPO),
+    env: {
+      SEO_BOT_API_KEY: KEY,
+      SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN",
+      CLIENT_GITHUB_TOKEN: "token",
+    } as NodeJS.ProcessEnv,
+    enqueueJob: async () => {},
+  });
+  await app.ready();
+});
+
+afterEach(async () => {
+  await app.close();
+});
+
+const register = (ip: string) =>
+  app.inject({
+    method: "POST",
+    url: "/api/clients/register",
+    payload: handoff(),
+    headers: { authorization: `Bearer ${KEY}` },
+    remoteAddress: ip,
+  });
+
+describe("POST /api/clients/register is rate-limited per IP", () => {
+  it("serves 10 registrations a minute, then refuses with 429 before the handler runs", async () => {
+    for (let i = 1; i <= 10; i++) expect((await register("10.1.0.1")).statusCode).toBe(201);
+    expect(db.insert).toHaveBeenCalledTimes(10);
+    const limited = await register("10.1.0.1");
+    expect(limited.statusCode).toBe(429);
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    // The refused request never reached the handler: nothing more was written.
+    expect(db.insert).toHaveBeenCalledTimes(10);
+    // Another caller has its own budget.
+    expect((await register("10.1.0.2")).statusCode).toBe(201);
+  });
+
+  it("limits unauthenticated floods too", async () => {
+    const unauthenticated = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/clients/register",
+        payload: handoff(),
+        remoteAddress: "10.1.0.3",
+      });
+    for (let i = 1; i <= 10; i++) expect((await unauthenticated()).statusCode).toBe(401);
+    expect((await unauthenticated()).statusCode).toBe(429);
+  });
+});

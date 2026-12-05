@@ -10,7 +10,11 @@
  * tests. Each test names only what it varies.
  */
 
-import { sealWebsiteFactoryHandoff } from "@quantum-l9/bot-interop";
+import {
+  digestHandoffPayload,
+  sealWebsiteFactoryHandoff,
+  type WebsiteFactoryHandoffV3,
+} from "@quantum-l9/bot-interop";
 
 export const HANDOFF_COMMIT = "a".repeat(40);
 const SOURCE_DIGEST = "b".repeat(64);
@@ -27,6 +31,11 @@ export interface HandoffOptions {
   emittedAt?: string;
   /** Extra top-level fields, sealed with the rest (e.g. discoverability_site_spec). */
   extra?: Record<string, unknown>;
+  /**
+   * Seal without bot-interop's sender-side validation, as a sender that skipped
+   * it would: the digest is correct, the content is whatever was given.
+   */
+  unvalidated?: boolean;
 }
 
 export function sealedHandoff(options: HandoffOptions) {
@@ -83,7 +92,13 @@ export function sealedHandoff(options: HandoffOptions) {
     },
     ...options.extra,
   };
-  return sealWebsiteFactoryHandoff(payload as Parameters<typeof sealWebsiteFactoryHandoff>[0]);
+  const typed = payload as Parameters<typeof sealWebsiteFactoryHandoff>[0];
+  if (!options.unvalidated) return sealWebsiteFactoryHandoff(typed);
+  const unchecked: WebsiteFactoryHandoffV3 = {
+    ...typed,
+    integrity: { algorithm: "sha256", payload_digest: digestHandoffPayload(typed) },
+  };
+  return unchecked;
 }
 
 /** GitHub answers for the handoff's repository: present, on the handoff's commit. */
