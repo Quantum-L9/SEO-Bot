@@ -1,4 +1,3 @@
-import { sealWebsiteFactoryHandoff } from "@quantum-l9/bot-interop";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,79 +24,30 @@ vi.mock("../../src/llm/index.js", () => ({
 }));
 
 import { registerClientRoutes } from "../../src/api/clients/register.js";
+import {
+  HANDOFF_COMMIT as commit,
+  githubFetch as repoFetch,
+  sealedHandoff,
+} from "./fixtures/website-handoff.js";
 
 const KEY = "registration-key";
 const AUTH = { authorization: `Bearer ${KEY}` };
-const commit = "a".repeat(40);
-const sourceDigest = "b".repeat(64);
 
 function canonicalPayload() {
-  return sealWebsiteFactoryHandoff({
-    protocol: "l9.website-factory.handoff",
-    schema_version: "3.0",
-    contract_id: `canonical-client:build:${commit}`,
-    emitted_at: "2026-07-20T12:00:00.000Z",
-    client: {
-      id: "canonical-client",
-      domain: "https://www.Client.example.com/",
-      name: "Client",
-      industry: "services",
-      state: "NC",
-    },
-    seo: { target_keywords: [{ keyword: "service nc", priority: "high" }], competitor_urls: [] },
-    site: {
-      repository: {
-        provider: "github",
-        full_name: "Quantum-L9/client-site",
-        repository_id: "123",
-        branch: "main",
-        commit_sha: commit,
-        source_digest: sourceDigest,
-        managed_manifest_path: ".l9/generated-manifest.json",
-        editable_root: "src/pages",
-        page_path_strategy: "directory-index-astro",
-      },
-      deployment: {
-        provider: "vercel",
-        project_id: "prj_1",
-        deployment_id: "dpl_1",
-        deployment_url: "https://client.example.com",
-        state: "READY",
-        requested_commit_sha: commit,
-        observed_commit_sha: commit,
-      },
-      maintenance: {
-        enabled: true,
-        transport: "github-contents-api",
-        github_credential_ref: "env://CLIENT_GITHUB_TOKEN",
-        required_paths: [".l9/generated-manifest.json", "src/pages/index.astro"],
-      },
-    },
-    proof: {
-      receipt_id: "rcpt_1",
-      receipt_status: "succeeded",
-      source_digest: sourceDigest,
-      dist_digest: "c".repeat(64),
-      local_build_status: "passed",
-      publication_status: "passed",
-      deployment_status: "passed",
-    },
+  return sealedHandoff({
+    clientId: "canonical-client",
+    domain: "https://www.Client.example.com/",
+    name: "Client",
+    industry: "services",
+    state: "NC",
+    keyword: "service nc",
+    repo: "Quantum-L9/client-site",
+    deploymentUrl: "https://client.example.com",
   });
 }
 
-function githubFetch(options: { repoStatus?: number } = {}): typeof fetch {
-  return async (input) => {
-    const url = String(input);
-    if (url.endsWith("/repos/Quantum-L9/client-site"))
-      return Response.json(
-        { id: 123, full_name: "Quantum-L9/client-site" },
-        { status: options.repoStatus ?? 200 },
-      );
-    if (url.includes("/git/ref/heads/main")) return Response.json({ object: { sha: commit } });
-    if (url.includes("/contents/")) return Response.json({ sha: "file-sha" });
-    return Response.json({}, { status: 500 });
-  };
-}
+const githubFetch = (options: { repoStatus?: number } = {}) =>
+  repoFetch("Quantum-L9/client-site", options);
 
 let app: FastifyInstance;
 async function build(fetchImpl: typeof fetch) {
