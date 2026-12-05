@@ -10,11 +10,13 @@
  * (Answer Engine Optimization / Generative Engine Optimization)
  *
  * Capabilities:
- * - FAQ content optimization for AI citation (40-60 word extractable blocks)
- * - FAQPage schema markup generation and injection
+ * - FAQ optimization for AI citation on the route that owns each query's
+ *   information need (the client's sealed PageContentContract), answered from
+ *   that route's verified facts only — no invented numbers or data
+ * - FAQPage schema markup generation for that route's URL
  * - Conversational query targeting
- * - Statistical density scoring (19+ data points = 5.4x citations)
- * - Self-query feedback loop (checks if AI platforms cite the client)
+ * - Self-query feedback loop (checks if AI platforms cite the client); a check
+ *   that could not observe the engine is "unobserved", never "not cited"
  * - Monthly freshness updates
  *
  * Token Budget:
@@ -23,8 +25,9 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import type { PageContentContractV1 } from "@quantum-l9/bot-interop";
 import type { Job } from "bullmq";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
@@ -33,6 +36,20 @@ import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
 import { registerDiscoverabilityAeoHandlers } from "./discoverability-citations.js";
 
+// Route-owned FAQ optimization and citation classification (campaign 10).
+import {
+  acceptFaqDrafts,
+  assignQueriesToRoutes,
+  type CitationObservation,
+  citationTotals,
+  classifyCitations,
+  FAQ_OPTIMIZATION_SYSTEM_PROMPT,
+  faqDestination,
+  faqOptimizationUserPrompt,
+  isZeroCitationResult,
+  parseFaqReply,
+} from "./faq-ownership.js";
+
 /**
  * What one citation-check run did. `not_configured` is the typed result when
  * the answer engine's key is absent (ADR-0018, campaign 8 Q4): no query is
@@ -40,65 +57,41 @@ import { registerDiscoverabilityAeoHandlers } from "./discoverability-citations.
  * because nothing was measured.
  */
 export type CitationCheckOutcome =
-  | { status: "checked"; totalChecked: number; citedCount: number }
+  | {
+      status: "checked";
+      /** Checks that observed the engine (cited or not). */
+      totalChecked: number;
+      citedCount: number;
+      /** Checks that could not observe the engine: neither cited nor un-cited. */
+      unobservedCount: number;
+    }
   | { status: "not_configured"; engine: "perplexity"; key: "PERPLEXITY_API_KEY" }
   | { status: "skipped"; reason: "no_client" };
 
 const logger = createModuleLogger("aeo-geo");
 
-// ─── AEO Citation Architecture Constants ────────────────────────────────────
-
-const _AEO_RULES = {
-  answerBlockLength: { min: 40, max: 60 }, // words per extractable answer
-  statisticalDensityTarget: 19, // data points per page for max citations
-  freshnessIntervalDays: 30, // update FAQ content monthly
-  schemaTypes: ["FAQPage", "HowTo", "QAPage"],
-};
-
 // ─── Self-Query: Check if AI Platforms Cite the Client ───────────────────────
-
-interface CitationCheckResult {
-  platform: string;
-  query: string;
-  cited: boolean;
-  citedUrl: string | null;
-  competitorCited: string | null;
-  response: string;
-}
 
 async function checkAiCitation(
   query: string,
   clientDomain: string,
   platform: "perplexity" | "chatgpt_search",
-): Promise<CitationCheckResult> {
-  if (platform === "perplexity") {
-    try {
-      // Provider identity is legitimate here: the answer engine itself is the
-      // measurement subject. The call is confined behind AnswerEngineObservationPort.
-      const observation = await getAnswerEnginePort("perplexity").observe(query);
-
-      const content = observation.content;
-      const citations = observation.citations;
-
-      const cited = citations.some((c: string) => c.includes(clientDomain.replace("www.", "")));
-      const citedUrl =
-        citations.find((c: string) => c.includes(clientDomain.replace("www.", ""))) || null;
-      const competitorCited =
-        citations.find((c: string) => !c.includes(clientDomain.replace("www.", ""))) || null;
-
-      return { platform, query, cited, citedUrl, competitorCited, response: content.slice(0, 500) };
-    } catch (error: unknown) {
-      logger.error(
-        { platform, query, error: error instanceof Error ? error.message : String(error) },
-        "Citation check failed",
-      );
-      return { platform, query, cited: false, citedUrl: null, competitorCited: null, response: "" };
-    }
+): Promise<CitationObservation> {
+  if (platform !== "perplexity") {
+    // No observation API for this platform: nothing was measured.
+    return { status: "unobserved", platform, query, reason: "no observation API for platform" };
   }
-
-  // For platforms without direct API, use the fast LLM to simulate
-  // (In production, you'd use the actual platform's API when available)
-  return { platform, query, cited: false, citedUrl: null, competitorCited: null, response: "" };
+  try {
+    // Provider identity is legitimate here: the answer engine itself is the
+    // measurement subject. The call is confined behind AnswerEngineObservationPort.
+    const observation = await getAnswerEnginePort("perplexity").observe(query);
+    return classifyCitations(platform, query, clientDomain, observation);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error);
+    logger.error({ platform, query, error: reason }, "Citation check failed; result unobserved");
+    // A failed check is not a negative result: it is never stored as "not cited".
+    return { status: "unobserved", platform, query, reason };
+  }
 }
 
 // ─── Handler: Check Citations ────────────────────────────────────────────────
@@ -148,39 +141,47 @@ Generate 3-5 questions.`,
 
   logger.info({ clientDomain, queryCount: queries.length }, "Checking AI citations");
 
-  let citedCount = 0;
-  let totalChecked = 0;
+  const observations: CitationObservation[] = [];
 
   for (const query of queries.slice(0, 10)) {
     // Check Perplexity
     const result = await checkAiCitation(query, clientDomain, "perplexity");
-    totalChecked++;
+    observations.push(result);
 
-    if (result.cited) citedCount++;
-
-    // Store result
-    await db.insert(schema.aeoCitations).values({
-      clientId,
-      query,
-      platform: result.platform,
-      cited: result.cited,
-      citedUrl: result.citedUrl,
-      competitorCited: result.competitorCited,
-    });
+    // Store only what was observed: an unobserved check is not "not cited".
+    if (result.status === "observed") {
+      await db.insert(schema.aeoCitations).values({
+        clientId,
+        query,
+        platform: result.platform,
+        cited: result.cited,
+        citedUrl: result.citedUrl,
+        competitorCited: result.competitorCited,
+      });
+    }
 
     // Rate limit
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
 
+  const totals = citationTotals(observations);
+  const totalChecked = totals.observedCount;
+  const citedCount = totals.citedCount;
   const citationRate = totalChecked > 0 ? ((citedCount / totalChecked) * 100).toFixed(1) : "0";
 
   logger.info(
-    { clientDomain, citedCount, totalChecked, citationRate: `${citationRate}%` },
+    {
+      clientDomain,
+      citedCount,
+      totalChecked,
+      unobservedCount: totals.unobservedCount,
+      citationRate: `${citationRate}%`,
+    },
     "Citation check complete",
   );
 
-  // Alert if citation rate is low
-  if (totalChecked >= 3 && citedCount === 0) {
+  // Alert only on observed negatives: unobserved checks prove nothing.
+  if (isZeroCitationResult(totals)) {
     await notifications.sendAlert({
       title: `Zero AI Citations: ${clientDomain}`,
       message: `Checked ${totalChecked} queries across AI platforms — none cited ${clientDomain}. FAQ optimization recommended.`,
@@ -190,123 +191,151 @@ Generate 3-5 questions.`,
       data: { totalChecked, citedCount, queries: queries.slice(0, 5) },
     });
   }
-  return { status: "checked", totalChecked, citedCount };
+  return { status: "checked", totalChecked, citedCount, unobservedCount: totals.unobservedCount };
 }
 
 // ─── Handler: Optimize FAQs ─────────────────────────────────────────────────
 
+/** Most routes one monthly run writes FAQs for (one strategic call each). */
+const FAQ_OPTIMIZATION_MAX_ROUTES = 3;
+
+/** What one FAQ optimization run did. */
+export type FaqOptimizationOutcome =
+  | { status: "skipped"; reason: "no_client" }
+  /** No sealed PageContentContract for the client: no route owns any FAQ. */
+  | { status: "no_content_plan" }
+  /** No observed un-cited query, or none that a route with an FAQ section owns. */
+  | { status: "nothing_owned"; unowned: string[] }
+  | {
+      status: "optimized";
+      routes: Array<{ route_id: string; page_url: string; accepted: number; rejected: number }>;
+      unowned: string[];
+    };
+
+/** The client's latest sealed PageContentContract: the route-owned content plan. */
+async function loadContentPlan(clientId: string): Promise<PageContentContractV1 | undefined> {
+  const table = schema.buildIntelligenceArtifacts;
+  const rows = await getDb()
+    .select()
+    .from(table)
+    .where(and(eq(table.clientId, clientId), eq(table.artifactType, "page_content_contract")))
+    .orderBy(desc(table.producedAt))
+    .limit(1);
+  const payload = (rows[0] as { payload?: unknown } | undefined)?.payload as
+    | PageContentContractV1
+    | undefined;
+  return Array.isArray(payload?.routes) ? payload : undefined;
+}
+
 async function optimizeFaqs(job: Job): Promise<void> {
-  const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return;
+  await runFaqOptimization(job);
+}
+
+export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutcome> {
+  const { clientId, clientDomain } = job.data;
+  if (!clientId) return { status: "skipped", reason: "no_client" };
 
   const db = getDb();
   const notifications = getNotificationService();
 
-  // Get current citation data to identify gaps
-  const recentCitations = await db
-    .select()
-    .from(schema.aeoCitations)
-    .where(eq(schema.aeoCitations.clientId, clientId))
-    .orderBy(desc(schema.aeoCitations.checkedAt))
-    .limit(20);
-
-  const uncitedQueries = recentCitations.filter((c) => !c.cited).map((c) => c.query);
-
-  const citedQueries = recentCitations.filter((c) => c.cited).map((c) => c.query);
-
-  logger.info(
-    { clientDomain, uncitedCount: uncitedQueries.length, citedCount: citedQueries.length },
-    "Optimizing FAQs",
-  );
-
-  // Generate optimized FAQ content (STRATEGIC LLM - monthly only)
-  const faqContent = await generateText(
-    "aeo-content",
-    `You are an expert in Answer Engine Optimization (AEO). Generate FAQ content optimized for AI citation.
-
-RULES:
-1. Each answer MUST be 40-60 words (the extractable citation window)
-2. Start each answer with a direct, definitive statement (no "Well..." or "It depends...")
-3. Include at least 2 specific data points per answer (statistics, numbers, timeframes)
-4. Use the exact phrasing of the question in the answer (for semantic matching)
-5. End with a concrete, actionable takeaway
-6. Include schema-ready structure (question/answer pairs)
-
-STATISTICAL DENSITY: Target 19+ data points across all answers for maximum citation probability (5.4x improvement).
-
-FORMAT: Return valid JSON array of objects: [{ "question": "...", "answer": "...", "schema_type": "FAQPage" }]`,
-    `Domain: ${clientDomain}
-Industry: ${clientConfig?.industry || "local service"}
-City/State: ${clientConfig?.city || ""}, ${clientConfig?.state || ""}
-Services: ${JSON.stringify(clientConfig?.services || [])}
-
-Queries that are NOT being cited (need optimization):
-${uncitedQueries
-  .slice(0, 5)
-  .map((q) => `- ${q}`)
-  .join("\n")}
-
-Queries that ARE being cited (maintain these patterns):
-${citedQueries
-  .slice(0, 3)
-  .map((q) => `- ${q}`)
-  .join("\n")}
-
-Generate 5-8 optimized FAQ entries targeting the uncited queries:`,
-    { clientId, module: "aeo-geo", purpose: "faq-optimization" },
-  );
-
-  // Parse and store
-  let faqs: Array<{ question: string; answer: string; schema_type: string }>;
-  try {
-    faqs = JSON.parse(faqContent);
-  } catch {
-    logger.warn({ clientDomain }, "FAQ generation returned non-JSON — attempting extraction");
-    faqs = [];
+  const plan = await loadContentPlan(clientId);
+  if (!plan) {
+    logger.info({ clientDomain }, "No content plan for the client; FAQ optimization not run");
+    return { status: "no_content_plan" };
   }
 
-  if (faqs.length > 0) {
-    // Store optimized FAQs
+  // Observed citation results only: rows are written for observed checks.
+  const recentCitations = (
+    await db
+      .select()
+      .from(schema.aeoCitations)
+      .where(eq(schema.aeoCitations.clientId, clientId))
+      .orderBy(desc(schema.aeoCitations.checkedAt))
+      .limit(20)
+  ).filter((row) => typeof (row as { query?: unknown }).query === "string");
+
+  const uncitedQueries = [...new Set(recentCitations.filter((c) => !c.cited).map((c) => c.query))];
+  const citedQueries = [...new Set(recentCitations.filter((c) => c.cited).map((c) => c.query))];
+  const { assignments, unowned } = assignQueriesToRoutes(plan, uncitedQueries);
+
+  logger.info(
+    {
+      clientDomain,
+      uncitedCount: uncitedQueries.length,
+      citedCount: citedQueries.length,
+      ownedRoutes: assignments.map((assignment) => assignment.route.route_id),
+      unowned,
+    },
+    "Optimizing FAQs on their owning routes",
+  );
+  if (assignments.length === 0) return { status: "nothing_owned", unowned };
+
+  const results: Extract<FaqOptimizationOutcome, { status: "optimized" }>["routes"] = [];
+  for (const { route, queries } of assignments.slice(0, FAQ_OPTIMIZATION_MAX_ROUTES)) {
+    // Strategic LLM, monthly only, from this route's verified facts.
+    const reply = await generateText(
+      "aeo-content",
+      FAQ_OPTIMIZATION_SYSTEM_PROMPT,
+      faqOptimizationUserPrompt({
+        clientDomain,
+        route,
+        uncitedQueries: queries,
+        citedQueries,
+      }),
+      { clientId, module: "aeo-geo", purpose: `faq-optimization:${route.route_id}` },
+    );
+    const { accepted, rejected } = acceptFaqDrafts(parseFaqReply(reply), route.business_facts);
+    const pageUrl = faqDestination(clientDomain, route);
+    results.push({
+      route_id: route.route_id,
+      page_url: pageUrl,
+      accepted: accepted.length,
+      rejected: rejected.length,
+    });
+    if (rejected.length > 0) {
+      logger.warn({ clientDomain, routeId: route.route_id, rejected }, "FAQ drafts rejected");
+    }
+    if (accepted.length === 0) continue;
+
     await db.insert(schema.faqOptimizations).values({
       clientId,
-      pageUrl: `https://${clientDomain}/faq/`,
-      questions: faqs,
+      pageUrl,
+      questions: accepted.map((faq) => ({
+        ...faq,
+        route_id: route.route_id,
+        provenance: { kind: "uncited_query", queries },
+      })),
       schemaInjected: false,
     });
 
-    // Generate the FAQPage schema markup
     const schemaMarkup = {
       "@context": "https://schema.org",
       "@type": "FAQPage",
-      mainEntity: faqs.map((faq) => ({
+      mainEntity: accepted.map((faq) => ({
         "@type": "Question",
         name: faq.question,
-        acceptedAnswer: {
-          "@type": "Answer",
-          text: faq.answer,
-        },
+        acceptedAnswer: { "@type": "Answer", text: faq.answer },
       })),
     };
 
-    // Notify operator with the ready-to-inject schema
     await notifications.sendAlert({
-      title: `FAQ Optimization Ready: ${clientDomain}`,
-      message: `Generated ${faqs.length} optimized FAQ entries. Schema markup ready for injection.\n\nNext step: Deploy updated FAQ page with schema.`,
+      title: `FAQ Optimization Ready: ${clientDomain}${route.path}`,
+      message: `Generated ${accepted.length} FAQ entries for ${pageUrl} from its verified facts. Schema markup ready for injection.`,
       severity: "info",
       clientDomain,
       module: "aeo-geo",
       data: {
-        faqCount: faqs.length,
+        routeId: route.route_id,
+        pageUrl,
+        faqCount: accepted.length,
+        rejected,
         schemaMarkup: `${JSON.stringify(schemaMarkup, null, 2).slice(0, 500)}...`,
-        wordCounts: faqs.map((f) => ({
-          q: f.question.slice(0, 50),
-          words: f.answer.split(" ").length,
-        })),
       },
     });
-
-    logger.info({ clientDomain, faqCount: faqs.length }, "FAQ optimization complete");
   }
+
+  logger.info({ clientDomain, results, unowned }, "FAQ optimization complete");
+  return { status: "optimized", routes: results, unowned };
 }
 
 // ─── Register Handlers ───────────────────────────────────────────────────────

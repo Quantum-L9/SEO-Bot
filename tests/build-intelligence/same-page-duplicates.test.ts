@@ -397,7 +397,9 @@ const factValue = (id: string): string => {
 
 describe("AUD2-S1: the FAQ answer restates the existing_crm_policy fact the body already quotes", () => {
   const POLICY = factValue("fact-existing_crm_policy");
-  const RESTATING: Faq = { question: DUPLICATE_FAQ.question, answer: `No. ${POLICY}` };
+  /** What the answer keeps once the restated fact sentence goes: still substantive (F-008). */
+  const KEPT = "No. The engagement reads your records exactly where they already live today.";
+  const RESTATING: Faq = { question: DUPLICATE_FAQ.question, answer: `${KEPT} ${POLICY}` };
 
   it("removes only the fact sentence from the FAQ answer; the body keeps the fact verbatim", () => {
     // The FAQ section requires questions and the body paragraph is its
@@ -415,7 +417,7 @@ describe("AUD2-S1: the FAQ answer restates the existing_crm_policy fact the body
     const resolution = resolveSamePageDuplicates(route, contract, findings);
     if (!resolution.resolved) throw new Error(resolution.reason);
     expect(resolution.route.faqs).toEqual([
-      { question: RESTATING.question, answer: "No." },
+      { question: RESTATING.question, answer: KEPT },
       DEMO_FAQ,
       RECORDS_FAQ,
     ]);

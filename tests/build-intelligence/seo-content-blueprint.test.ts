@@ -789,6 +789,52 @@ describe("SEOContentBlueprint — full-site batching (two-phase)", () => {
     ).rejects.toThrow(/duplicate primary_query/);
   });
 
+  it("fails the whole artifact when two of five routes share one primary information need (reworded query)", async () => {
+    // Campaign 10: one primary information need per route. "payroll compliance
+    // for multi-state employers" and "multi-state employer payroll compliance"
+    // differ as strings and are the same need.
+    const queries = [
+      "payroll compliance advisory",
+      "multi-state employer payroll compliance",
+      "payroll compliance for multi-state employers",
+      "wage garnishment processing",
+      "year-end W-2 filing",
+    ];
+    const routes = routesFor(5);
+    const model = modelRoutesFor(5).map((route, index) => ({
+      ...route,
+      targets: { ...route.targets, primary_query: queries[index] as string },
+    }));
+    const { llm } = fakeLlm(model);
+    await expect(
+      createSEOContentBlueprint(
+        {
+          client_id: "client-1",
+          build_id: "build-1",
+          competitive_landscape: makeLandscape(),
+          routes,
+          business_facts: [],
+        },
+        { llm, dataForSeo: fakePages },
+      ),
+    ).rejects.toThrow(/same primary information need/);
+
+    // Five distinct needs seal.
+    const distinct = model.map((route, index) =>
+      index === 2
+        ? { ...route, targets: { ...route.targets, primary_query: "payroll tax notice response" } }
+        : route,
+    );
+    const { artifact } = await build(routes, distinct);
+    expect(artifact.payload.routes.map((route) => route.targets.primary_query)).toEqual([
+      "payroll compliance advisory",
+      "multi-state employer payroll compliance",
+      "payroll tax notice response",
+      "wage garnishment processing",
+      "year-end W-2 filing",
+    ]);
+  });
+
   it("fails the whole artifact when a batch fails its bounded repair", async () => {
     const routes = routesFor(5);
     let batchCalls = 0;

@@ -622,6 +622,9 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
       );
       assertIntelligenceArtifactIntegrity(artifact);
       await persistBestEffort(artifact);
+      // The contract the package was built from is the route-owned content
+      // plan later jobs read (aeo-geo FAQ optimization, campaign 10).
+      await persistBestEffort(contract);
       recordProviderAttempts({
         client_id: parsed.data.client_id,
         build_id: parsed.data.build_id,

@@ -228,7 +228,7 @@ describe("FAQ section: the contract's renderer decides when present", () => {
   });
 });
 
-describe("duplication: no-repeat scope (exact across routes fails, near across routes warns)", () => {
+describe("duplication: no-repeat scope (exact or reworded across routes fails; campaign 10 F-009)", () => {
   const contract = (id: string) => contractRoute(id, [{ id: "hero", component: "hero" }]);
   const ORIGINAL =
     "We start at the fixture, work out how far the blockage sits, and clear it with a cable sized for that pipe.";
@@ -239,16 +239,15 @@ describe("duplication: no-repeat scope (exact across routes fails, near across r
       { id: "hero", blocks: texts.map((text) => ({ kind: "paragraph" as const, text })) },
     ]);
 
-  it("the reworded pair is a near-duplicate, not an exact repeat", () => {
+  it("the reworded pair is a near-duplicate, and a reworded repeat across routes fails", () => {
     const report = findContentReport(
       one("about", REWORDED),
       contract("about"),
-      contentUnits(one("home", ORIGINAL)),
+      contentUnits(one("home", ORIGINAL), contract("home")),
     );
-    expect(report.findings).toEqual([]);
-    expect(report.warnings).toHaveLength(1);
-    expect(report.warnings[0]).toMatch(
-      /^DUPLICATE_CONTENT: sections\.hero\.blocks\[0\] \(paragraph\) repeats route "home"/,
+    expect(report.warnings).toEqual([]);
+    expect(report.findings[0]).toMatch(
+      /^DUPLICATE_CONTENT: sections\.hero\.blocks\[0\] \(paragraph\) repeats route "home" .*\((?!100%)\d+%/,
     );
   });
 
@@ -271,7 +270,7 @@ describe("duplication: no-repeat scope (exact across routes fails, near across r
   });
 });
 
-describe("duplication: exact cross-route repeats in functional or FAQ sections are warnings", () => {
+describe("duplication: cross-route repeats are warnings only in functional sections", () => {
   const CTA_LINE =
     "Book a visit online or call us and we will confirm a time that suits your schedule.";
   const sections = [
@@ -298,13 +297,13 @@ describe("duplication: exact cross-route repeats in functional or FAQ sections a
     expect(result.warnings.join(" ")).toMatch(/DUPLICATE_CONTENT: sections\.cta\.blocks\[0\]/);
   });
 
-  it("the same FAQ answer on two routes is a warning", () => {
+  it("the same FAQ answer on two routes fails (campaign 10, F-009)", () => {
     const result = report(
       routeWith("home", "none", "", [CTA_LINE]),
       routeWith("about", "none", "", [CTA_LINE]),
     );
-    expect(result.findings).toEqual([]);
-    expect(result.warnings.join(" ")).toMatch(/DUPLICATE_CONTENT: faqs\[0\]\.answer/);
+    expect(result.warnings).toEqual([]);
+    expect(result.findings.join(" ")).toMatch(/DUPLICATE_CONTENT: faqs\[0\]\.answer/);
   });
 
   it("the same line in a prose section of two routes still fails", () => {
