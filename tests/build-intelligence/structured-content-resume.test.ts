@@ -89,15 +89,29 @@ const FACTS = [
   },
 ];
 
-/** Each route's own vocabulary, so no body sentence repeats across routes. */
+/**
+ * Each route's own vocabulary, so no body sentence repeats across routes, and
+ * its own subject detail, so no route restates another's information
+ * (campaign 10, F-009: different wording is not different information).
+ */
 const ROUTES = [
-  { id: "home", path: "/", topic: "crm transformation", noun: "harbor", verb: "anchors" },
+  {
+    id: "home",
+    path: "/",
+    topic: "crm transformation",
+    noun: "harbor",
+    verb: "anchors",
+    detail:
+      "Legacy objects, custom fields and stale integrations get mapped before any migration starts.",
+  },
   {
     id: "deduplication",
     path: "/deduplication",
     topic: "account deduplication",
     noun: "orchard",
     verb: "prunes",
+    detail:
+      "Matching rules compare domains, billing addresses and parent hierarchies to merge twin accounts.",
   },
   {
     id: "forecasting",
@@ -105,6 +119,8 @@ const ROUTES = [
     topic: "pipeline forecasting",
     noun: "compass",
     verb: "steers",
+    detail:
+      "Weighted stages, slipped close dates and historical win rates feed a weekly commit number.",
   },
   {
     id: "enablement",
@@ -112,6 +128,8 @@ const ROUTES = [
     topic: "seller enablement",
     noun: "workshop",
     verb: "equips",
+    detail:
+      "Playbooks, call recordings and objection libraries become onboarding curricula for new sellers.",
   },
   {
     id: "data-quality",
@@ -119,6 +137,8 @@ const ROUTES = [
     topic: "data quality",
     noun: "lantern",
     verb: "reveals",
+    detail:
+      "Validation checks flag blank industries, malformed emails and orphaned contacts every night.",
   },
 ] as const;
 
@@ -199,6 +219,7 @@ function routeCopy(spec: RouteSpec): StructuredContentRoute {
             kind: "paragraph",
             text: `Quantum AI Partners treats ${topic} like a ${noun}: the practice ${verb} revenue operations through remote-first consulting.`,
           },
+          { kind: "paragraph", text: spec.detail },
         ],
       },
       {

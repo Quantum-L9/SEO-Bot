@@ -70,3 +70,18 @@ General modules may **not** directly call Perplexity or another answer-engine AP
   exception to provider isolation.
 - ADR-0012 (CompetitiveLandscape Authority) — observation evidence is not ranking
   truth.
+
+## Amendment (2026-12-04, campaign 10) — unobserved is not negative; route-owned FAQs
+
+- A citation check that could not observe the engine (an error, or a platform
+  with no observation API) is `unobserved`. It is not stored as "not cited",
+  is not counted in `totalChecked`, and never feeds the zero-citation alert;
+  the outcome reports it as `unobservedCount`.
+- Monthly FAQ optimization uses the route-owned content authority: the
+  client's latest sealed PageContentContract. Each observed un-cited query goes
+  to the route with an FAQ section that owns its information need, and that
+  route's path is the FAQ destination; there is no hardcoded `/faq` page. A
+  query no route owns is reported, not written anywhere.
+- The FAQ prompt asks for answers from the route's verified facts only and
+  sets no statistic or data-point target. A draft with a number no verified
+  fact states, or a token answer, is dropped and reported.

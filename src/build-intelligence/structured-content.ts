@@ -106,6 +106,15 @@ import {
   type VerifiedJudgeFinding,
 } from "./semantic-judge-report.js";
 import {
+  FAQ_ANSWER_MIN_WORDS,
+  FAQ_MIN_ITEMS,
+  faqProvenance,
+  observedQuestionsPromptBlock,
+  type QuestionEvidence,
+  questionEvidenceFromBlueprint,
+  type RouteFaqProvenance,
+} from "./structured-content-faq.js";
+import {
   type AcceptedRouteRecord,
   fileStructuredContentResumeStore,
   priorDigest,
@@ -119,7 +128,12 @@ export interface StructuredContentRequest {
   client_id: string;
   build_id: string;
   page_content_contract: PageContentContractArtifact;
-  /** Optional blueprint for search-intent cross-checks during validation. */
+  /**
+   * Optional blueprint for search-intent cross-checks during validation. It
+   * also carries the research lane's question evidence (F-005:
+   * `question_evidence_status`, requirement `observed_questions`), which FAQ
+   * provenance and the writer's prompt read (structured-content-faq.ts).
+   */
   seo_content_blueprint?: SEOContentBlueprintArtifact;
 }
 
@@ -244,6 +258,14 @@ export interface StructuredContentEvidence {
    */
   content_warnings?: StructuredContentWarning[];
   /**
+   * Provenance of every accepted FAQ item, per route in contract order:
+   * `observed` (question id, kind, query, source, capture time) or `inferred`
+   * (F-008). Carried beside the sealed package, never inside it.
+   */
+  faq_provenance?: RouteFaqProvenance[];
+  /** The question evidence status the FAQs were written under (F-005). */
+  question_evidence_status?: QuestionEvidence["status"];
+  /**
    * Per-route ownership of generation spend. Each route carries its OWN
    * counters, incremented at the LLM boundary once per actual router call — a
    * package total is never divided by a route count, and no route's
@@ -317,6 +339,9 @@ export async function createStructuredContentPackageWithEvidence(
   // ── Lineage first: reject a tampered/invalid/foreign contract BEFORE any
   //    LLM spend. Integrity, identity, and structure are all checked here.
   assertContractUsable(request);
+  // Question evidence is refused before any spend when it could pass an
+  // unobserved question off as observed (F-005, F-008).
+  const questionEvidence = questionEvidenceFromBlueprint(request.seo_content_blueprint?.payload);
 
   const llm = deps.llm ?? getDeepSeekBuildIntelligenceLlm();
   const contract = request.page_content_contract.payload;
@@ -340,6 +365,7 @@ export async function createStructuredContentPackageWithEvidence(
   const repairedRouteIds: string[] = [];
   const resumedRouteIds: string[] = [];
   const routeResults: StructuredContentRouteResult[] = [];
+  const faqProvenanceByRoute: RouteFaqProvenance[] = [];
   let schemaFailureCount = 0;
   // Copy already accepted on earlier routes of this package. Generation is
   // sequential per route, so each route is checked against everything before it.
@@ -459,6 +485,7 @@ export async function createStructuredContentPackageWithEvidence(
     accepted.push(...contentUnits(produced.route, contractRoute));
 
     routes.push(produced.route);
+    faqProvenanceByRoute.push(faqProvenance(produced.route, questionEvidence, contractRoute));
     verdicts.push(produced.verdict);
     if (produced.repaired) repairedRouteIds.push(contractRoute.route_id);
     schemaFailureCount += produced.schema_failure_count;
@@ -547,6 +574,8 @@ export async function createStructuredContentPackageWithEvidence(
       judge_enforcement: enforcement,
       judge_reports: judgeReports,
       content_warnings: contentWarnings,
+      faq_provenance: faqProvenanceByRoute,
+      question_evidence_status: questionEvidence.status,
       route_results: routeResults,
     },
   };
@@ -1468,6 +1497,10 @@ async function generateRoute(
       ),
       ...routeSpecificFraming(contractRoute, earlierContractRoutes(request, contractRoute)),
       ...renderedSiteRulesBlock(request.page_content_contract.payload, contractRoute.route_id),
+      ...observedQuestionsPromptBlock(
+        questionEvidenceFromBlueprint(request.seo_content_blueprint?.payload),
+        contractRoute.route_id,
+      ),
       ...repairBlock,
     },
     null,
@@ -1519,7 +1552,8 @@ export function mechanicsTermsToAvoid(contractRoute: PageContentContractRoute): 
 function sectionInstructions(section: RouteRequirementChecklist["sections"][number]): string[] {
   const lines = [
     section.is_faq
-      ? `This FAQ section renders the route-level faqs: its blocks plus the route's faqs (questions and answers) must together contain at least ${section.min_words} words, so give the route real faqs.`
+      ? `This FAQ section renders the route-level faqs: its blocks plus the route's faqs (questions and answers) must together contain at least ${section.min_words} words, so give the route real faqs: ` +
+        `at least ${FAQ_MIN_ITEMS} question-and-answer pairs, each question ending with "?" and each answer at least ${FAQ_ANSWER_MIN_WORDS} words, answered only from the verified facts. Never leave the faqs empty.`
       : `Write at least ${section.min_words} words of prose in this section's blocks.`,
   ];
   if (section.entities.length > 0) {
@@ -1603,7 +1637,7 @@ export function renderRequirementChecklist(
       "a list item), say it in other words.",
     "An eyebrow is optional. Never set sections[].eyebrow, or a short line of body copy, to the " +
       "section's component_class or section_id written as words (component_class " +
-      '"revops_activation" never becomes the eyebrow "RevOps Activation"): the rendered checker ' +
+      '"service_overview" never becomes the eyebrow "Service Overview"): the rendered checker ' +
       "fails a section that prints its own internal name. Omit the eyebrow instead.",
     "A quote block needs an attribution naming an external person or publication that appears " +
       "in the verified business facts. Never attribute a quote to the business itself or to its " +

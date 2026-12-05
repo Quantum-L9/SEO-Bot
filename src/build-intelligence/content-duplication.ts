@@ -46,6 +46,7 @@ import {
   type RenderedContentRuleInputs,
   renderedContentReport,
 } from "./rendered-content-findings.js";
+import { faqCoverageFindings } from "./structured-content-faq.js";
 
 /** Units shorter than this are never compared (checker parity). */
 export const DUPLICATE_MIN_WORDS = 8;
@@ -222,11 +223,12 @@ export function contentUnits(
 
 /**
  * Whether a unit sits where a repeated line is legitimate on a small site: a
- * shared call-to-action or contact line in a functional section, or a shared
- * answer in an FAQ section.
+ * shared call-to-action or contact line in a functional section. An FAQ answer
+ * is not: an answer repeated on two routes tells the second route's reader
+ * nothing new (campaign 10, F-009).
  */
 function repeatTolerant(unit: ContentUnit): boolean {
-  return unit.section_role === "functional" || unit.section_role === "faq";
+  return unit.section_role === "functional";
 }
 
 function snippet(text: string): string {
@@ -466,6 +468,253 @@ function internalLabelFindings(
   return findings;
 }
 
+/* ── Information overlap (campaign 10, F-009) ────────────────────────────────
+ * Different wording is not different information. Shingle similarity only sees
+ * a reworded paragraph when most three-word runs survive; a paraphrase that
+ * swaps glue words and reorders clauses keeps the SUBJECT words while losing
+ * the runs. Information terms are those subject words: content words with
+ * function words, contact framing and every verified-fact word removed, and
+ * light suffix stemming so "inspects" and "inspection" agree. Brand facts are
+ * therefore never what makes two units overlap, and shared facts pass.
+ *
+ * Two deterministic rules, both inside the existing gate (no judge):
+ *   - unit: a prose unit whose information terms are at least
+ *     INFORMATION_OVERLAP_UNIT covered by ONE earlier-route unit, and which
+ *     carries at least INFORMATION_OVERLAP_UNIT_REVERSE of that unit's terms,
+ *     restates it;
+ *   - route: a route whose main prose and ONE earlier route's main prose each
+ *     carry at least INFORMATION_OVERLAP_ROUTE of the other's terms restates
+ *     that route.
+ * A short linking summary (at most LINK_SUMMARY_MAX_WORDS words, and at most
+ * LINK_SUMMARY_MAX_RATIO of what it summarizes) on a route that links to the
+ * route it summarizes is the sanctioned way to touch an overlapping topic, and
+ * passes: summarize and link, never repeat.
+ */
+
+/** Fewest information terms a unit carries before it is compared. */
+export const INFORMATION_UNIT_MIN_TERMS = 8;
+/** Share of a unit's terms one earlier unit may cover before it is a restatement. */
+export const INFORMATION_OVERLAP_UNIT = 0.8;
+/** Share of the earlier unit's terms the unit must also carry (it says that unit again). */
+export const INFORMATION_OVERLAP_UNIT_REVERSE = 0.6;
+/** Fewest information terms a route's main prose carries before it is compared. */
+export const INFORMATION_ROUTE_MIN_TERMS = 15;
+/**
+ * Share of a route's main prose terms one earlier route may cover, AND share
+ * of that earlier route's terms this route may repeat. Both directions: a home
+ * page that touches every topic covers much of each service page's vocabulary,
+ * and that alone is not a restatement; a route that says the earlier route
+ * again carries most of ITS terms too.
+ */
+export const INFORMATION_OVERLAP_ROUTE = 0.6;
+/** Longest unit that counts as a linking summary of another route. */
+export const LINK_SUMMARY_MAX_WORDS = 35;
+
+const FUNCTION_WORDS: ReadonlySet<string> = new Set(
+  (
+    "a an the and or but nor so yet of to in on at by for with from into onto over under about " +
+    "after before between through during without within across against among around than then " +
+    "as is are was were be been being am do does did done doing have has had having can could " +
+    "may might must shall should will would it its it's this that these those there here what " +
+    "which who whom whose when where why how all any each every both either neither some such " +
+    "no not only own same other another more most less least very just also too even still " +
+    "we our ours us you your yours they their theirs them he she his her i me my mine one ones " +
+    "if because while until unless whether up down out off again further once get gets got " +
+    "make makes made let lets help helps helped way ways thing things"
+  ).split(" "),
+);
+
+/** Strip common English suffixes so inflections of one word agree. */
+export function stemTerm(word: string): string {
+  for (const [suffix, replacement] of [
+    ["ations", ""],
+    ["ation", ""],
+    ["ings", ""],
+    ["ing", ""],
+    ["ies", "y"],
+    ["ied", "y"],
+    ["edly", ""],
+    ["ed", ""],
+    ["ly", ""],
+    ["ers", ""],
+    ["er", ""],
+    ["es", ""],
+    ["s", ""],
+  ] as const) {
+    if (word.endsWith(suffix) && word.length - suffix.length >= 4) {
+      return word.slice(0, -suffix.length) + replacement;
+    }
+  }
+  return word;
+}
+
+/** Every word of the route's verified business facts, stemmed. */
+export function factTermSet(contractRoute: PageContentContractRoute): Set<string> {
+  const terms = new Set<string>();
+  for (const fact of contractRoute.business_facts) {
+    const values = Array.isArray(fact.value) ? fact.value : [fact.value];
+    for (const value of values) {
+      for (const word of contentWords(String(value))) terms.add(stemTerm(word));
+    }
+  }
+  return terms;
+}
+
+/**
+ * The subject terms of a short query: every word that is not a function word,
+ * stemmed; numbers and short tokens kept ("tier 2", "p2"), since in a query
+ * each one names the need.
+ */
+export function queryTerms(query: string): Set<string> {
+  return new Set(
+    contentWords(query)
+      .filter((word) => !FUNCTION_WORDS.has(word))
+      .map(stemTerm),
+  );
+}
+
+/** The information terms of a text: subject words, stemmed, facts removed. */
+export function informationTerms(text: string, factTerms: ReadonlySet<string>): Set<string> {
+  const terms = new Set<string>();
+  for (const word of contentWords(withoutUrls(text))) {
+    if (word.length < 3 || /^\d+$/.test(word)) continue;
+    if (FUNCTION_WORDS.has(word) || CONTACT_FRAMING_WORDS.has(word)) continue;
+    const stem = stemTerm(word);
+    if (factTerms.has(stem) || factTerms.has(word)) continue;
+    terms.add(stem);
+  }
+  return terms;
+}
+
+/** Share of `subject`'s terms that `other` also carries. */
+export function informationCoverage(
+  subject: ReadonlySet<string>,
+  other: ReadonlySet<string>,
+): number {
+  if (subject.size === 0) return 0;
+  let shared = 0;
+  for (const term of subject) if (other.has(term)) shared += 1;
+  return shared / subject.size;
+}
+
+/**
+ * Whether a unit is main prose: body copy outside functional and FAQ sections,
+ * at least DUPLICATE_MIN_WORDS long (shorter units are never compared, as in
+ * every other duplicate rule here).
+ */
+function isMainProse(unit: ContentUnit): boolean {
+  return (
+    unit.section_role !== "functional" &&
+    unit.section_role !== "faq" &&
+    unit.kind !== "faq_answer" &&
+    rendersAsParagraph(unit) &&
+    renderedWords(unit.text).length >= DUPLICATE_MIN_WORDS
+  );
+}
+
+/** Longest a linking summary may be, as a share of the unit it summarizes. */
+export const LINK_SUMMARY_MAX_RATIO = 0.6;
+
+/**
+ * Whether a unit is a short summary of another route's unit that this route
+ * links to: at most LINK_SUMMARY_MAX_WORDS words AND at most
+ * LINK_SUMMARY_MAX_RATIO of the summarized unit's length. A link never
+ * licenses saying the other route's content again at full length.
+ */
+function isLinkedSummary(
+  unit: ContentUnit,
+  of: ContentUnit,
+  route: StructuredContentRoute,
+): boolean {
+  const words = contentWords(unit.text).length;
+  return (
+    words <= LINK_SUMMARY_MAX_WORDS &&
+    words <= LINK_SUMMARY_MAX_RATIO * contentWords(of.text).length &&
+    route.internal_links.some((link) => link.target_route_id === of.route_id)
+  );
+}
+
+function informationFindings(
+  route: StructuredContentRoute,
+  units: readonly ContentUnit[],
+  contractRoute: PageContentContractRoute,
+  accepted: readonly ContentUnit[],
+  textOf: (unit: ContentUnit) => string,
+  alreadyFound: ReadonlySet<string>,
+): string[] {
+  const factTerms = factTermSet(contractRoute);
+  const termsOf = (unit: ContentUnit) => informationTerms(textOf(unit), factTerms);
+  const earlier = accepted.filter((unit) => unit.route_id !== route.route_id && isMainProse(unit));
+  const earlierTerms = earlier.map((unit) => ({ unit, terms: termsOf(unit) }));
+  const findings: string[] = [];
+  const summaries = new Set<string>();
+  for (const unit of units.filter(isMainProse)) {
+    if (alreadyFound.has(unit.location)) continue;
+    const terms = termsOf(unit);
+    if (terms.size < INFORMATION_UNIT_MIN_TERMS) continue;
+    for (const other of earlierTerms) {
+      const coverage = informationCoverage(terms, other.terms);
+      if (coverage < INFORMATION_OVERLAP_UNIT) continue;
+      const links = route.internal_links.some(
+        (link) => link.target_route_id === other.unit.route_id,
+      );
+      if (informationCoverage(other.terms, terms) < INFORMATION_OVERLAP_UNIT_REVERSE) {
+        // It says part of that unit: a summary of a topic another route owns.
+        // A summary is fine; an unlinked one is not (summarize AND link).
+        if (links) {
+          summaries.add(unit.location);
+        } else {
+          findings.push(
+            `DUPLICATE_CONTENT: ${unit.location} (${unit.kind}) summarizes route "${other.unit.route_id}" ` +
+              `${other.unit.location} (${percent(coverage)} of its subject terms come from it) without ` +
+              `linking to it: "${snippet(unit.text)}". A topic another route owns is summarized and ` +
+              `linked: add an internal link to route "${other.unit.route_id}", or write what this route adds.`,
+          );
+        }
+        break;
+      }
+      if (isLinkedSummary(unit, other.unit, route)) {
+        summaries.add(unit.location);
+        break;
+      }
+      findings.push(
+        `DUPLICATE_CONTENT: ${unit.location} (${unit.kind}) restates route "${other.unit.route_id}" ` +
+          `${other.unit.location} in different words (${percent(coverage)} of its subject terms, ` +
+          `limit ${percent(INFORMATION_OVERLAP_UNIT)}): "${snippet(unit.text)}". Different wording is ` +
+          `not different information: write what this route adds, or summarize that topic in at most ` +
+          `${LINK_SUMMARY_MAX_WORDS} words and link to route "${other.unit.route_id}".`,
+      );
+      break;
+    }
+  }
+  // Route level: this route's main prose against each earlier route's.
+  const own = new Set<string>();
+  for (const unit of units.filter(isMainProse)) {
+    if (summaries.has(unit.location)) continue;
+    for (const term of termsOf(unit)) own.add(term);
+  }
+  if (own.size >= INFORMATION_ROUTE_MIN_TERMS) {
+    const byRoute = new Map<string, Set<string>>();
+    for (const { unit, terms } of earlierTerms) {
+      const set = byRoute.get(unit.route_id) ?? new Set<string>();
+      for (const term of terms) set.add(term);
+      byRoute.set(unit.route_id, set);
+    }
+    for (const [routeId, terms] of byRoute) {
+      const coverage = Math.min(informationCoverage(own, terms), informationCoverage(terms, own));
+      if (coverage < INFORMATION_OVERLAP_ROUTE) continue;
+      findings.push(
+        `DUPLICATE_CONTENT: route "${route.route_id}" main content restates route "${routeId}" ` +
+          `(${percent(coverage)} of their subject terms shared both ways, limit ${percent(INFORMATION_OVERLAP_ROUTE)}). ` +
+          `Each route serves its own primary information need: write what this route's subject adds, ` +
+          `and summarize route "${routeId}"'s topic with a link instead of repeating it.`,
+      );
+      break;
+    }
+  }
+  return findings;
+}
+
 /** Findings fail the route; warnings are reported and fail nothing. */
 export interface ContentReport {
   findings: string[];
@@ -483,13 +732,15 @@ function isExactRepeat(left: string, right: string): boolean {
  * holds the units of routes accepted earlier in the same package (generation
  * is sequential per route).
  *
- * Converged no-repeat scope (campaign 8): a near-duplicate WITHIN the route
- * and an exact repeat ACROSS routes are findings; a near-duplicate across
- * routes (a reworded paragraph at or above the same 0.6 similarity) is a
- * warning, and so is an exact repeat across routes when BOTH copies sit in a
- * functional or FAQ section (a shared CTA line or FAQ answer). An accepted
- * unit without a section role (contract not passed to contentUnits) is never
- * tolerated, except a route-level FAQ answer. Sentences that only restate
+ * No-repeat scope (campaign 8, tightened in campaign 10 F-009): a
+ * near-duplicate within the route, and an exact or near-duplicate repeat
+ * ACROSS routes, are findings; a cross-route repeat is only a warning when
+ * BOTH copies sit in a functional section (a shared CTA or contact line). An
+ * FAQ answer repeated on another route fails. A prose unit or a whole route
+ * that restates an earlier route in different words fails the information
+ * overlap rules above, unless it is a short summary that links to that route.
+ * Required FAQs are checked here too (structured-content-faq.ts). An accepted
+ * unit without a section role is never tolerated. Sentences that only restate
  * verified contact facts are compared by neither.
  */
 export function findContentReport(
@@ -520,6 +771,8 @@ export function findContentReport(
     }
     return undefined;
   };
+  // Units already reported as repeats, so the information rule adds nothing twice.
+  const duplicated = new Set<string>();
   // Rendered-paragraph units of earlier routes: what the checker compares.
   const acceptedParagraphs = accepted.filter(rendersAsParagraph);
   const crossRouteReport = (unit: ContentUnit): void => {
@@ -533,10 +786,19 @@ export function findContentReport(
     if (exact) {
       const tolerated = repeatTolerant(unit) && repeatTolerant(exact);
       (tolerated ? warnings : findings).push(duplicateFinding(unit, exact, 1));
+      if (!tolerated) duplicated.add(unit.location);
       return;
     }
+    // A reworded repeat is still a repeat (campaign 10, F-009): it fails
+    // unless both copies sit in functional sections.
     const crossRoute = nearDuplicate(text, pool, crossComparable);
-    if (crossRoute) warnings.push(duplicateFinding(unit, crossRoute.other, crossRoute.similarity));
+    if (crossRoute) {
+      const tolerated = repeatTolerant(unit) && repeatTolerant(crossRoute.other);
+      (tolerated ? warnings : findings).push(
+        duplicateFinding(unit, crossRoute.other, crossRoute.similarity),
+      );
+      if (!tolerated) duplicated.add(unit.location);
+    }
   };
 
   body.forEach((unit, index) => {
@@ -560,6 +822,10 @@ export function findContentReport(
     if (repeated) findings.push(duplicateFinding(unit, repeated.other, repeated.similarity));
   });
 
+  findings.push(
+    ...informationFindings(route, units, contractRoute, accepted, crossComparable, duplicated),
+  );
+  findings.push(...faqCoverageFindings(route, contractRoute));
   findings.push(...internalLabelFindings(units, contractRoute));
   findings.push(...mechanicsFindings(units, contractRoute));
   // The rendered checker's content rules (bot-interop rendered-content-rules),
