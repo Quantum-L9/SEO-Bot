@@ -11,7 +11,6 @@
  * double; the verifier runs against the recorded-fixture origin. No network.
  */
 
-import { sealWebsiteFactoryHandoff } from "@quantum-l9/bot-interop";
 import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -57,11 +56,14 @@ import {
   publicLookup,
   WEBSITE,
 } from "../modules/discoverability/fake-site.js";
+import {
+  HANDOFF_COMMIT as commit,
+  githubFetch,
+  sealedHandoff,
+} from "./fixtures/website-handoff.js";
 
 const KEY = "super-secret-key";
 const AUTH = { authorization: `Bearer ${KEY}` };
-const commit = "a".repeat(40);
-const sourceDigest = "b".repeat(64);
 
 /** The v1 spec exactly as the handoff carries it. */
 function handoffSpec(overrides: Record<string, unknown> = {}) {
@@ -80,75 +82,21 @@ function handoffSpec(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z") {
-  const payload = {
-    protocol: "l9.website-factory.handoff",
-    schema_version: "3.0",
-    contract_id: `site-example:build:${commit}`,
-    emitted_at: emittedAt,
-    client: {
-      id: "site-example",
-      domain: "https://www.site.example/",
-      name: "Site Example",
-      industry: "consulting",
-      state: "TX",
-    },
-    seo: {
-      target_keywords: [{ keyword: "crm consulting", priority: "high" }],
-      competitor_urls: [],
-    },
-    site: {
-      repository: {
-        provider: "github",
-        full_name: "Quantum-L9/site-example",
-        repository_id: "123",
-        branch: "main",
-        commit_sha: commit,
-        source_digest: sourceDigest,
-        managed_manifest_path: ".l9/generated-manifest.json",
-        editable_root: "src/pages",
-        page_path_strategy: "directory-index-astro",
-      },
-      deployment: {
-        provider: "vercel",
-        project_id: "prj_1",
-        deployment_id: "dpl_1",
-        deployment_url: "https://www.site.example",
-        state: "READY",
-        requested_commit_sha: commit,
-        observed_commit_sha: commit,
-      },
-      maintenance: {
-        enabled: true,
-        transport: "github-contents-api",
-        github_credential_ref: "env://CLIENT_GITHUB_TOKEN",
-        required_paths: [".l9/generated-manifest.json", "src/pages/index.astro"],
-      },
-    },
-    proof: {
-      receipt_id: "rcpt_1",
-      receipt_status: "succeeded",
-      source_digest: sourceDigest,
-      dist_digest: "c".repeat(64),
-      local_build_status: "passed",
-      publication_status: "passed",
-      deployment_status: "passed",
-    },
-    ...(spec !== undefined ? { discoverability_site_spec: spec } : {}),
-  };
-  return sealWebsiteFactoryHandoff(payload as Parameters<typeof sealWebsiteFactoryHandoff>[0]);
-}
+const REPO = "Quantum-L9/site-example";
 
-function githubFetch(): typeof fetch {
-  return async (input) => {
-    const url = String(input);
-    if (url.endsWith("/repos/Quantum-L9/site-example")) {
-      return Response.json({ id: 123, full_name: "Quantum-L9/site-example" }, { status: 200 });
-    }
-    if (url.includes("/git/ref/heads/main")) return Response.json({ object: { sha: commit } });
-    if (url.includes("/contents/")) return Response.json({ sha: "file-sha" });
-    return Response.json({}, { status: 500 });
-  };
+function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z") {
+  return sealedHandoff({
+    clientId: "site-example",
+    domain: "https://www.site.example/",
+    name: "Site Example",
+    industry: "consulting",
+    state: "TX",
+    keyword: "crm consulting",
+    repo: REPO,
+    deploymentUrl: "https://www.site.example",
+    emittedAt,
+    extra: spec !== undefined ? { discoverability_site_spec: spec } : {},
+  });
 }
 
 let app: FastifyInstance;
@@ -158,7 +106,7 @@ beforeEach(async () => {
   db.state.existing = [];
   app = Fastify();
   await registerClientRoutes(app, {
-    fetchImpl: githubFetch(),
+    fetchImpl: githubFetch(REPO),
     env: {
       SEO_BOT_API_KEY: KEY,
       SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN",
