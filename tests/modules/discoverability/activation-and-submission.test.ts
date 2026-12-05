@@ -78,7 +78,9 @@ const transport = vi.hoisted(() => ({
     severity: null,
   })),
 }));
-vi.mock("../../../src/modules/web-vitals/transport-checks.js", () => ({
+// The real module's ids and constants (the contract loader maps them); only the run is stubbed.
+vi.mock("../../../src/modules/web-vitals/transport-checks.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/modules/web-vitals/transport-checks.js")>()),
   verifyTransport: transport.verifyTransport,
 }));
 vi.mock("../../../src/modules/web-vitals/transport-state-store.js", () => ({
