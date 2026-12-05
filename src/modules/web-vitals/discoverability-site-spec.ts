@@ -91,13 +91,22 @@ function discoverabilityBlock(clientConfig: unknown): unknown {
 /**
  * The site spec a client's config declares: `discoverability.site_spec` when
  * registration stored one from the Website-Bot handoff, otherwise the legacy
- * hand-written block, which is itself the spec.
+ * hand-written block, which is itself the spec. SEO-Bot's own fields set on
+ * the outer block (`search_console_property`, `capabilities`) are operator
+ * configuration and override the stored spec, so re-registration never drops
+ * them.
  */
+const SEO_BOT_EXTENSIONS = ["search_console_property", "capabilities"] as const;
+
 function declaredSpec(block: unknown): unknown {
-  if (typeof block === "object" && block !== null && "site_spec" in block) {
-    return (block as Record<string, unknown>).site_spec;
-  }
-  return block;
+  if (typeof block !== "object" || block === null || !("site_spec" in block)) return block;
+  const outer = block as Record<string, unknown>;
+  const spec = outer.site_spec;
+  if (typeof spec !== "object" || spec === null || Array.isArray(spec)) return spec;
+  const extensions = Object.fromEntries(
+    SEO_BOT_EXTENSIONS.filter((key) => outer[key] !== undefined).map((key) => [key, outer[key]]),
+  );
+  return { ...spec, ...extensions };
 }
 
 /** Validates one site spec with the loader's own schema; the issues name every failure. */

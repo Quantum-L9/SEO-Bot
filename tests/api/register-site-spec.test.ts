@@ -235,4 +235,23 @@ describe("re-registration", () => {
     const legacy = { discoverability: { ...handoffSpec(), capabilities: { verify: true } } };
     expect(siteSpecFromClient(legacy).origin).toBe(ORIGIN);
   });
+
+  it("keeps the operator's Search Console property across a handoff spec", async () => {
+    db.state.existing = [
+      {
+        config: {
+          discoverability: {
+            ...handoffSpec(),
+            search_console_property: "sc-domain:site.example",
+            capabilities: { verify: true, submit: true },
+          },
+        },
+      },
+    ];
+    const res = await register(handoff(handoffSpec()));
+    expect(res.statusCode).toBe(201);
+    const spec = siteSpecFromClient(storedConfig());
+    expect(spec.search_console_property).toBe("sc-domain:site.example");
+    expect(spec.capabilities).toEqual({ verify: true, submit: true });
+  });
 });
