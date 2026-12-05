@@ -81,3 +81,39 @@ validation:
 - Website-Bot ADR-0002 (SEO-Bot Build-Time Intelligence Boundary), deterministic
   `PageContentContract` compiler
 - ADR-0011 (Search, Reasoning, and Provider Isolation)
+
+## Amendment (2026-12-04, campaign 10: F-008, F-009) — content intelligence gates
+
+SEO-Bot owns content intelligence for every client, so these rules live in the
+existing structured-content gate (`content-duplication.ts` `findContentReport`),
+with no new judge framework:
+
+- **FAQ coverage (F-008).** A route whose contract has an FAQ section needs at
+  least two question-and-answer pairs, each a real question and an answer of
+  at least 12 words. A shortfall is reported as that FAQ section having no
+  substantive content: it is repaired once and otherwise fails the route
+  before the package is sealed. Claim grounding already reads every FAQ.
+- **FAQ provenance (F-008).** Each accepted FAQ item is labelled `observed`
+  (question id, kind, query, source, capture time) or `inferred` (from the
+  blueprint's LLM `questions`, or the writer's own choice) in run evidence
+  (`faq_provenance`, `question_evidence_status`), beside the sealed package:
+  the shared `StructuredContentRoute` FAQ shape is unchanged. Observed
+  questions come from the research lane (F-005) on the SEOContentBlueprint the
+  request carries: requirement `observed_questions` and blueprint
+  `question_evidence_status` (`@quantum-l9/bot-interop` 1.8.0 types).
+  `none_observed` never yields an observed item. Under `provider_unavailable`
+  the questions the succeeding queries returned keep their observed
+  provenance, the route's evidence is marked partial (`evidence_partial`), and
+  nothing is synthesized; generation continues (CTO ruling 2026-12-04, see
+  docs/campaign-10). Items under `none_observed` or under no status are
+  refused before any spend.
+- **Semantic duplication (F-009).** A reworded cross-route repeat and a
+  cross-route FAQ answer fail; only a repeat between two functional sections
+  warns. Information-term overlap (subject words, stemmed, verified-fact words
+  removed) catches paraphrases per unit and per route. A short summary of a
+  topic another route owns passes only with an internal link to that route.
+- **One primary information need per route.** The global route intent plan
+  rejects two routes whose primary queries carry the same subject terms.
+
+Supersedes the campaign 8 tolerance of an exact cross-route FAQ-answer repeat
+and of a cross-route near-duplicate as warnings.

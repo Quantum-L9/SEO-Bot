@@ -230,7 +230,7 @@ afterEach(async () => {
 
 describe("structured-content response carries the judge reports and warnings (additive)", () => {
   it("seals a five-route thin-facts package in advisory mode with an objection, returning the reports beside an unchanged artifact", async () => {
-    installModel(objection, { nearCopyOnRouteTwo: true });
+    installModel(objection);
     const { response, body } = await post(THIN_FACTS_CONTRACT);
     expect(response.statusCode).toBe(201);
 
@@ -250,12 +250,25 @@ describe("structured-content response carries the judge reports and warnings (ad
       expect(validateJudgeReport(judgeReport).ok).toBe(true);
       expect(judgeReport.disposition.returned_to_caller).toBe(true);
     }
-    // Route 2 carries a reworded near-copy of route 1's paragraph: a
-    // cross-route near-duplicate is a warning (#164), reported, failing nothing.
-    expect(report.content_warnings).toContainEqual({
-      route_id: THIN_FACTS_CONTRACT[1]?.route_id,
-      warning: expect.stringMatching(/^DUPLICATE_CONTENT: .* repeats route "/),
+    expect(Array.isArray(report.content_warnings)).toBe(true);
+  });
+
+  it("a reworded near-copy of route 1 on route 2 now fails typed, with the report (campaign 10, F-009)", async () => {
+    // Was a warning under #164; campaign 10 makes a reworded cross-route
+    // repeat of main content a finding. The deterministic gate fails it in
+    // advisory mode too, and the typed 422 still carries what was judged.
+    installModel(objection, { nearCopyOnRouteTwo: true });
+    const { response, body } = await post(THIN_FACTS_CONTRACT);
+    expect(response.statusCode).toBe(422);
+    expect(body).toMatchObject({
+      error: "CONTENT_REQUIREMENT_UNSATISFIED",
+      failed_requirements: expect.arrayContaining([
+        expect.stringMatching(/^DUPLICATE_CONTENT: .* repeats route "/),
+      ]),
     });
+    expect(
+      (body as { structured_content_report?: unknown }).structured_content_report,
+    ).toMatchObject({ schema: "l9.seo-bot-structured-content-report/v1" });
   });
 
   it("a typed 422 keeps its existing fields and adds the report, in blocking mode", async () => {

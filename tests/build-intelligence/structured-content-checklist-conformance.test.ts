@@ -216,11 +216,20 @@ function writeFromChecklist(userPrompt: string): StructuredContentRoute {
       if (line.startsWith("Answer this question")) texts.push("It starts with one short call.");
     }
     if (isFaq) {
-      while (wordCount(faqs.flatMap((faq) => [faq.question, faq.answer])) < minWords) {
-        faqs.push({
-          question: `Question ${faqs.length + 1} here?`,
-          answer: "A short plain answer.",
-        });
+      // The FAQ instruction names the fewest pairs and the fewest answer words.
+      const faqLine = instructions.find((line) => line.startsWith("This FAQ section")) ?? "";
+      const minPairs = Number(/at least (\d+) question-and-answer pairs/.exec(faqLine)?.[1] ?? 0);
+      const answerWords = Number(/each answer at least (\d+) words/.exec(faqLine)?.[1] ?? 0);
+      while (
+        faqs.length < minPairs ||
+        wordCount(faqs.flatMap((faq) => [faq.question, faq.answer])) < minWords
+      ) {
+        // Each answer names its own route, so no answer repeats another route's.
+        const n = faqs.length + 1;
+        const label = prompt.contract_route.route_id.replace(/-/g, " ");
+        const answer = [`For ${label}, answer ${n} starts with one short call.`];
+        while (wordCount(answer) < answerWords) answer.push(`${label} point ${n}${answer.length}.`);
+        faqs.push({ question: `Question ${n} here?`, answer: answer.join(" ") });
       }
       return { section_id, blocks: [] };
     }
@@ -296,6 +305,7 @@ const VALIDATOR_MODULES = [
   "src/build-intelligence/content-validator.ts",
   "src/build-intelligence/content-duplication.ts",
   "src/build-intelligence/rendered-content-findings.ts",
+  "src/build-intelligence/structured-content-faq.ts",
 ];
 
 /**
