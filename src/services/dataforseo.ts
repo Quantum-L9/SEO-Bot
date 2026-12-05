@@ -162,7 +162,7 @@ export const DATAFORSEO_PRICE_TABLE = {
   endpoints: {
     "/serp/google/organic/live/advanced": {
       base_usd: 0.002,
-      unit: "Live mode, per SERP of up to 10 results; +1 base per further 10 results of depth (rounded up); x5 with a search operator; +1 base each for calculate_rectangles, load_async_ai_overview, resolve_poisoned_results; +$0.00015 per people_also_ask click",
+      unit: "Live mode, per SERP of up to 10 results; +1 base per further 10 results of depth (rounded up); x5 per search operator used (reserved as 5^n for n operators); +1 base each for calculate_rectangles, load_async_ai_overview, resolve_poisoned_results; +$0.00015 per people_also_ask click",
       source: "https://dataforseo.com/pricing/google-serp/google-organic-serp-api",
     },
     "/on_page/instant_pages": {
@@ -187,7 +187,16 @@ const PAA_CLICK_USD = 0.00015;
  * definition, filetype, id, inanchor, info, intext, intitle, inurl, link, site.
  */
 const SEARCH_OPERATOR =
-  /(?:^|[^a-z])(?:allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|intitle|inurl|link|site):/i;
+  /(?:^|[^a-z])(?:allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|intitle|inurl|link|site):/gi;
+
+/**
+ * The operator surcharge, as an upper bound. The table bills "x5 base price per
+ * operator used"; whether two operators cost 10x or 25x is not stated, so n
+ * operators reserve 5^n, which is no less than either reading.
+ */
+function operatorMultiplier(keyword: string): number {
+  return 5 ** (keyword.match(SEARCH_OPERATOR)?.length ?? 0);
+}
 
 /**
  * The keyword as DataForSEO reads it: `+` is a space and the rest is
@@ -205,12 +214,13 @@ function organicTaskUsd(task: Record<string, unknown>): number | null {
   // Crawling further SERP pages is billed per returned page, which is unknown here.
   if (task.max_crawl_pages !== undefined) return null;
   const depth = typeof task.depth === "number" && task.depth > 0 ? task.depth : 10;
-  let usd = ORGANIC_BASE_USD * Math.ceil(depth / 10);
+  let multiplier = 1;
   if (typeof task.keyword === "string") {
     const keyword = decodedKeyword(task.keyword);
     if (keyword === null) return null;
-    if (SEARCH_OPERATOR.test(keyword)) usd *= 5;
+    multiplier = operatorMultiplier(keyword);
   }
+  let usd = ORGANIC_BASE_USD * Math.ceil(depth / 10);
   for (const flag of [
     "calculate_rectangles",
     "load_async_ai_overview",
@@ -220,7 +230,8 @@ function organicTaskUsd(task: Record<string, unknown>): number | null {
   }
   const clicks = task.people_also_ask_click_depth;
   if (typeof clicks === "number" && clicks > 0) usd += PAA_CLICK_USD * clicks;
-  return usd;
+  // The surcharge is applied to the whole task, add-ons included: an upper bound.
+  return usd * multiplier;
 }
 
 function instantPageUsd(task: Record<string, unknown>): number {

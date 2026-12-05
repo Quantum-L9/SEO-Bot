@@ -33,11 +33,11 @@ makes no provider call, so it validates and echoes the ceiling without recording
 
 ## DataForSEO price table (`DATAFORSEO_PRICE_TABLE`, retrieved 2026-12-04)
 
-| Endpoint                             | Price                                                                                                                                                                                                                                                              | Source                                                             |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| `/serp/google/organic/live/advanced` | Live mode $0.002 per SERP of up to 10 results; +1 base per further 10 results of depth (rounded up); ×5 with a search operator; +1 base each for `calculate_rectangles`, `load_async_ai_overview`, `resolve_poisoned_results`; +$0.00015 per People Also Ask click | https://dataforseo.com/pricing/google-serp/google-organic-serp-api |
-| `/on_page/instant_pages`             | $0.00015 per page; `load_resources` +$0.0003, `enable_javascript` +$0.00135, `enable_browser_rendering` $0.0051 total, `enable_content_parsing` and `calculate_keyword_density` +$0.00015 each                                                                     | https://dataforseo.com/pricing/on-page/onpage-api                  |
-| `/backlinks/summary/live`            | $0.024 per task + $0.000036 per row; rows are unknown before the call, so it is treated as unpriced (refused under a ceiling; not on the build path)                                                                                                               | https://dataforseo.com/pricing/backlinks/backlinks                 |
+| Endpoint                             | Price                                                                                                                                                                                                                                                                                                  | Source                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `/serp/google/organic/live/advanced` | Live mode $0.002 per SERP of up to 10 results; +1 base per further 10 results of depth (rounded up); ×5 per search operator used (reserved as 5^n for n operators); +1 base each for `calculate_rectangles`, `load_async_ai_overview`, `resolve_poisoned_results`; +$0.00015 per People Also Ask click | https://dataforseo.com/pricing/google-serp/google-organic-serp-api |
+| `/on_page/instant_pages`             | $0.00015 per page; `load_resources` +$0.0003, `enable_javascript` +$0.00135, `enable_browser_rendering` $0.0051 total, `enable_content_parsing` and `calculate_keyword_density` +$0.00015 each                                                                                                         | https://dataforseo.com/pricing/on-page/onpage-api                  |
+| `/backlinks/summary/live`            | $0.024 per task + $0.000036 per row; rows are unknown before the call, so it is treated as unpriced (refused under a ceiling; not on the build path)                                                                                                                                                   | https://dataforseo.com/pricing/backlinks/backlinks                 |
 
 The endpoint pages (`docs.dataforseo.com/v3/serp/google/organic/live/advanced/`,
 `docs.dataforseo.com/v3/on_page/instant_pages/`) define the billing rules and the response
@@ -68,8 +68,9 @@ Uncapped bound, from the code's own constants (5 routes):
 | Landscape SERPs               | ≤ 24 queries × ≤ 3 billable calls = 72                       | —                                   | 72 × $0.004 = 0.2880              |
 | Donor page evidence           | ≤ 6 URLs × 2 attempts = 12                                   | —                                   | 12 × $0.00015 = 0.0018            |
 
-Uncapped worst case = $5.7863 + $0.2429 × (average prompt KB), for example $8.21 at 10 KB
-average prompts. That is the reservation total, which is an upper bound. A successful build
+Uncapped worst case = $5.7863 + $0.2429 × (average prompt KB) + $0.0155 of chat-template
+tokens. At the measured QAP prompt sizes plus a 2 KB repair margin this is $8.70, or $8.41
+without a landscape; `BUILD_ECONOMICS_SPEC.md` shows the arithmetic. That is the reservation total, which is an upper bound. A successful build
 without retries or repairs is 13 DeepSeek calls and at most 30 DataForSEO calls.
 
 ## Evidence
@@ -80,7 +81,7 @@ reservation and no price table.
 
 | Suite                                              | `origin/main` | this branch |
 | -------------------------------------------------- | ------------- | ----------- |
-| `tests/build-intelligence/build-economics.test.ts` | fails to load | 18 passed   |
+| `tests/build-intelligence/build-economics.test.ts` | fails to load | 22 passed   |
 | `tests/api/build-intelligence-build-spend.test.ts` | fails to load | 3 passed    |
 
 The tests cover:

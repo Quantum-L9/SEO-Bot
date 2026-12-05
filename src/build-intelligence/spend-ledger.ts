@@ -15,8 +15,11 @@
  * sent, and every cap is checked on it. After the response, a cost the
  * provider itself reported (DataForSEO's `cost`) is appended as a settlement
  * and the call then counts at that reported cost. A usage-priced settlement
- * (DeepSeek usage × the peak table) is reported in the summary only; that
- * call keeps counting at its reservation.
+ * (DeepSeek usage × the peak table) counts only when it exceeds the
+ * reservation; otherwise the call keeps counting at its reservation. A build
+ * whose counted spend has reached its ceiling refuses every further dispatch,
+ * and any settled cost above its reservation, or counted spend above the
+ * ceiling, is reported as an overshoot finding in the summary.
  */
 
 import { randomUUID } from "node:crypto";
@@ -226,18 +229,21 @@ interface PeriodTotals {
   daily: number;
 }
 
-/** What one entry counts toward the caps: its provider-reported cost once settled, else its reservation. */
-function countedUsd(entry: SpendEntry, reported: ReadonlyMap<string, number>): number {
-  const settled = entry.id ? reported.get(entry.id) : undefined;
-  return settled ?? entry.usd;
+/** The latest settlement of each entry, by entry id. */
+function settlementsById(ledger: LedgerFile): Map<string, SpendSettlement> {
+  return new Map(ledger.settlements.map((s) => [s.entryId, s]));
 }
 
-function reportedCosts(ledger: LedgerFile): Map<string, number> {
-  return new Map(
-    ledger.settlements
-      .filter((s) => s.basis === "provider_reported")
-      .map((s) => [s.entryId, s.usd]),
-  );
+/**
+ * What one entry counts toward the caps: its provider-reported cost once
+ * settled; a usage-priced cost only when it exceeds the reservation; else the
+ * reservation.
+ */
+function countedUsd(entry: SpendEntry, settled: ReadonlyMap<string, SpendSettlement>): number {
+  const settlement = entry.id ? settled.get(entry.id) : undefined;
+  if (!settlement) return entry.usd;
+  if (settlement.basis === "provider_reported") return settlement.usd;
+  return Math.max(entry.usd, settlement.usd);
 }
 
 function addToPeriod(
@@ -263,7 +269,11 @@ function refusedScope(
   ceilings: DirectSpendCeilings,
   build: { spent: number; ceiling: number | undefined },
 ): SpendScope | undefined {
-  if (build.ceiling !== undefined && build.spent + next > build.ceiling + 1e-12) return "build";
+  if (build.ceiling !== undefined) {
+    // Reached (not only exceeded): once counted spend is at the ceiling, nothing more is sent.
+    if (build.spent >= build.ceiling - 1e-12) return "build";
+    if (build.spent + next > build.ceiling + 1e-12) return "build";
+  }
   if (totals.monthly + next > ceilings.monthlyUsd + 1e-12) return "month";
   if (totals.weekly + next > ceilings.weeklyUsd + 1e-12) return "week";
   if (totals.global + next > ceilings.globalMonthlyUsd + 1e-12) return "global";
@@ -301,7 +311,7 @@ export function reserveDirectSpendEntry(
     week: isoWeekKey(input.now),
     day: dayKey(input.now),
   };
-  const reported = reportedCosts(ledger);
+  const reported = settlementsById(ledger);
   const totals: PeriodTotals = { monthly: 0, weekly: 0, global: 0, daily: 0 };
   for (const entry of ledger.entries) {
     addToPeriod(totals, entry, countedUsd(entry, reported), input.clientId, period);
@@ -387,7 +397,7 @@ export function settleDirectSpend(input: {
 export function spendRefusalMessage(scope: SpendScope, clientId: string, buildId: string): string {
   switch (scope) {
     case "build":
-      return `Budget exhausted for ${clientId}: reservation exceeds the build ceiling for ${buildId}; not dispatched`;
+      return `Budget exhausted for ${clientId}: the build ceiling for ${buildId} is reached or this reservation would exceed it; not dispatched`;
     case "unpriced":
       return `Budget exhausted for ${clientId}: the call has no known price and build ${buildId} has a ceiling; not dispatched`;
     case "month":
@@ -411,6 +421,19 @@ export interface ProviderSpend {
   settled_calls: number;
 }
 
+/** A cost that went past what was admitted; reported, never hidden. */
+export type SpendOvershoot =
+  | {
+      kind: "call_above_reservation";
+      entry_id: string;
+      provider: string;
+      operation: string | null;
+      reserved_usd: number;
+      actual_usd: number;
+      basis: SpendSettlement["basis"];
+    }
+  | { kind: "build_above_ceiling"; ceiling_usd: number; counted_usd: number };
+
 export interface BuildSpendSummary {
   schema: typeof BUILD_SPEND_SUMMARY_SCHEMA;
   client_id: string;
@@ -423,6 +446,11 @@ export interface BuildSpendSummary {
   calls: number;
   unpriced_calls: number;
   by_provider: Record<string, ProviderSpend>;
+  /** What the build ceiling is enforced on: reservations, replaced by reconciled costs. */
+  counted_usd: number;
+  /** True once counted spend has reached the ceiling: every further dispatch is refused. */
+  exhausted: boolean;
+  overshoots: SpendOvershoot[];
 }
 
 const round = (usd: number) => Math.round(usd * 1e6) / 1e6;
@@ -435,11 +463,26 @@ export function buildSpendSummary(input: {
 }): BuildSpendSummary {
   const ledger = readLedger(path.join(input.dir, LEDGER_FILE));
   const entries = ledger.entries.filter(sameBuild(input.clientId, input.buildId));
-  const settled = new Map(ledger.settlements.map((s) => [s.entryId, s.usd]));
+  const settlements = settlementsById(ledger);
   const byProvider: Record<string, ProviderSpend> = {};
+  const overshoots: SpendOvershoot[] = [];
   let reserved = 0;
   let actual = 0;
+  let counted = 0;
   for (const entry of entries) {
+    counted += countedUsd(entry, settlements);
+    const settlement = entry.id ? settlements.get(entry.id) : undefined;
+    if (entry.id && settlement && settlement.usd > entry.usd + 1e-12) {
+      overshoots.push({
+        kind: "call_above_reservation",
+        entry_id: entry.id,
+        provider: entry.provider ?? "deepseek",
+        operation: entry.operation ?? null,
+        reserved_usd: round(entry.usd),
+        actual_usd: round(settlement.usd),
+        basis: settlement.basis,
+      });
+    }
     const key = entry.provider ?? "deepseek";
     const bucket = byProvider[key] ?? {
       calls: 0,
@@ -450,7 +493,7 @@ export function buildSpendSummary(input: {
     bucket.calls += 1;
     bucket.reserved_usd = round(bucket.reserved_usd + entry.usd);
     reserved += entry.usd;
-    const cost = entry.id ? settled.get(entry.id) : undefined;
+    const cost = settlement?.usd;
     if (cost !== undefined) {
       bucket.actual_usd = round(bucket.actual_usd + cost);
       bucket.settled_calls += 1;
@@ -458,15 +501,26 @@ export function buildSpendSummary(input: {
     }
     byProvider[key] = bucket;
   }
+  const ceiling = ceilingOf(ledger, input.clientId, input.buildId);
+  if (ceiling !== undefined && counted > ceiling + 1e-12) {
+    overshoots.push({
+      kind: "build_above_ceiling",
+      ceiling_usd: ceiling,
+      counted_usd: round(counted),
+    });
+  }
   return {
     schema: BUILD_SPEND_SUMMARY_SCHEMA,
     client_id: input.clientId,
     build_id: input.buildId,
-    ceiling_usd: ceilingOf(ledger, input.clientId, input.buildId) ?? null,
+    ceiling_usd: ceiling ?? null,
     reserved_usd: round(reserved),
     actual_usd: round(actual),
     calls: entries.length,
     unpriced_calls: entries.filter((entry) => entry.unpriced).length,
     by_provider: byProvider,
+    counted_usd: round(counted),
+    exhausted: ceiling !== undefined && counted >= ceiling - 1e-12,
+    overshoots,
   };
 }

@@ -62,6 +62,7 @@ import {
   type DirectSpendCeilings,
   reserveDirectSpendEntry,
   setBuildCeiling,
+  settleDirectSpend,
 } from "../../src/build-intelligence/spend-ledger.js";
 import {
   DATAFORSEO_PRICE_TABLE,
@@ -353,6 +354,110 @@ describe("DataForSEO spend is reconciled to the provider-reported cost", () => {
     expect(
       buildSpendSummary({ dir, clientId: "client-1", buildId: "build-daily" }).actual_usd,
     ).toBe(0.002);
+  });
+});
+
+describe("a reservation is an upper bound, and an overshoot stops the build and is reported", () => {
+  it("prices n search operators at 5^n base, add-ons included", () => {
+    expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "site:a.example intitle:crm" }])).toBe(
+      0.05,
+    );
+    expect(
+      estimateDataForSeoCostUsd(ORGANIC, [
+        { keyword: "site:a.example intitle:crm inurl:pricing", depth: 20 },
+      ]),
+    ).toBe(0.5);
+    expect(
+      estimateDataForSeoCostUsd(ORGANIC, [
+        { keyword: "site:a.example crm", calculate_rectangles: true },
+      ]),
+    ).toBe(0.02);
+  });
+
+  it("a provider-reported cost above the reservation counts, exhausts the ceiling and refuses the next dispatch", async () => {
+    setBuildCeiling({ dir, clientId: "client-1", buildId: "build-over", usd: 0.01, now: NOW });
+    // Reserved 0.004 (depth 20); the provider reports 0.012, past the 0.01 ceiling.
+    post.mockResolvedValue(serpResponse(0.012));
+    const client = gatedClient("build-over");
+    await client.getOrganicSerp({ keyword: "crm consulting" });
+    await expect(client.getOrganicSerp({ keyword: "revops" })).rejects.toBeInstanceOf(
+      BudgetExhaustedError,
+    );
+    expect(post).toHaveBeenCalledTimes(1);
+    const summary = buildSpendSummary({ dir, clientId: "client-1", buildId: "build-over" });
+    expect(summary.counted_usd).toBe(0.012);
+    expect(summary.exhausted).toBe(true);
+    expect(summary.overshoots).toEqual([
+      expect.objectContaining({
+        kind: "call_above_reservation",
+        provider: "dataforseo",
+        reserved_usd: 0.004,
+        actual_usd: 0.012,
+        basis: "provider_reported",
+      }),
+      { kind: "build_above_ceiling", ceiling_usd: 0.01, counted_usd: 0.012 },
+    ]);
+  });
+
+  it("counted spend that reaches the ceiling exactly refuses even a free reservation", () => {
+    setBuildCeiling({ dir, clientId: "client-1", buildId: "build-full", usd: 0.004, now: NOW });
+    const first = reserveDirectSpendEntry({
+      dir,
+      clientId: "client-1",
+      buildId: "build-full",
+      usd: 0.004,
+      ceilings: ROOMY,
+      now: NOW,
+    });
+    expect("entryId" in first).toBe(true);
+    const next = reserveDirectSpendEntry({
+      dir,
+      clientId: "client-1",
+      buildId: "build-full",
+      usd: 0,
+      ceilings: ROOMY,
+      now: NOW,
+    });
+    expect(next).toEqual({ refused: "build" });
+    const summary = buildSpendSummary({ dir, clientId: "client-1", buildId: "build-full" });
+    expect(summary.exhausted).toBe(true);
+    expect(summary.overshoots).toEqual([]);
+  });
+
+  it("a usage-priced cost counts only when it exceeds the reservation", () => {
+    setBuildCeiling({ dir, clientId: "client-1", buildId: "build-usage", usd: 1, now: NOW });
+    const reserve = (usd: number) => {
+      const result = reserveDirectSpendEntry({
+        dir,
+        clientId: "client-1",
+        buildId: "build-usage",
+        usd,
+        ceilings: ROOMY,
+        now: NOW,
+        provider: "deepseek",
+      });
+      if (!("entryId" in result)) throw new Error("refused");
+      return result.entryId;
+    };
+    const under = reserve(0.3);
+    settleDirectSpend({ dir, entryId: under, usd: 0.1, basis: "usage_priced", now: NOW });
+    const over = reserve(0.3);
+    settleDirectSpend({ dir, entryId: over, usd: 0.5, basis: "usage_priced", now: NOW });
+    const summary = buildSpendSummary({ dir, clientId: "client-1", buildId: "build-usage" });
+    expect(summary.counted_usd).toBe(0.8);
+    expect(summary.overshoots).toEqual([
+      expect.objectContaining({ kind: "call_above_reservation", entry_id: over, actual_usd: 0.5 }),
+    ]);
+    expect(
+      reserveDirectSpendEntry({
+        dir,
+        clientId: "client-1",
+        buildId: "build-usage",
+        usd: 0.25,
+        ceilings: ROOMY,
+        now: NOW,
+      }),
+    ).toEqual({ refused: "build" });
   });
 });
 

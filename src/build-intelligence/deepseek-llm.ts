@@ -434,6 +434,12 @@ function settingsFromParts(
   };
 }
 
+/**
+ * Upper bound on the tokens the chat template wraps two messages in (role
+ * markers, separators, the assistant prefix): a few dozen, bounded generously.
+ */
+const CHAT_TEMPLATE_TOKENS = 64;
+
 function reserveSpend(
   dir: string,
   args: BuildIntelligenceLlmArgs<unknown>,
@@ -676,8 +682,12 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         ),
       );
     }
+    // A token is at least one UTF-8 byte, so the prompt bytes bound its tokens;
+    // the chat template adds a fixed number of role and separator tokens.
     const inputBound =
-      Buffer.byteLength(args.systemPrompt, "utf8") + Buffer.byteLength(userPrompt, "utf8");
+      Buffer.byteLength(args.systemPrompt, "utf8") +
+      Buffer.byteLength(userPrompt, "utf8") +
+      CHAT_TEMPLATE_TOKENS;
     const reservation =
       (inputBound * pricing.input_per_mtok + maxOutputTokens * pricing.output_per_mtok) / 1_000_000;
     const body = JSON.stringify({

@@ -75,3 +75,65 @@ constants for them in its next patch; this PR does not change `packages/bot-inte
   caps). Each call is reserved at its price-table estimate before dispatch, then
   reconciled to the provider-reported cost when the response carries one. An unknown price
   fails closed when a ceiling is set.
+
+## Upper-bound reservations and overshoot (CTO REMEDIATE 214, AUDIT-214-1)
+
+- **Every reservation is a true upper bound.**
+  - **DataForSEO organic:** the price table bills "x5 base price per operator used". With n
+    operators the whole task, add-ons included, is reserved at 5^n × its base price. That is
+    no less than either reading of the table: 5n× (additive) or 5^n× (compounding).
+  - **DeepSeek:** reserved at the peak table on the prompt's UTF-8 bytes plus 64 chat-template
+    tokens. A token is at least one byte, so this bounds the prompt tokens. Output is
+    reserved at the full output cap.
+  - **Unbounded prices:** an endpoint or parameter that cannot be priced in advance stays
+    unpriced, and it is refused under a ceiling.
+- **Reconciliation.**
+  - A call counts at its provider-reported cost once settled.
+  - A usage-priced (DeepSeek) cost counts only when it is above the reservation; otherwise the
+    call keeps counting at its reservation.
+  - Once the build's counted spend reaches its ceiling, every further dispatch in that build is
+    refused, even a free one.
+- **Overshoot is reported, never hidden.** The `l9.build-spend-summary/v1` summary carries:
+  - `counted_usd`: what the ceiling is enforced on;
+  - `exhausted`: counted spend has reached the ceiling;
+  - `overshoots[]`: each call settled above its reservation (`call_above_reservation`, with
+    the reserved and actual cost and the settlement basis), and the build when counted
+    spend is above its ceiling (`build_above_ceiling`).
+
+### Worst case for one 5-route QAP build, in dollars
+
+The figures come from the stage table in `BUILD_ECONOMICS_EVIDENCE.md`: 184 DeepSeek
+dispatches, with every repair and transport retry spent. Prices are the peak `deepseek-v4-pro`
+table: $1.32 per Mtok of input and $3.96 per Mtok of output.
+
+**Assumed prompt sizes.** Each stage uses the largest prompt measured on the QAP fixtures, plus
+2 KB of margin for a repair prompt's rejection reason (1 KB = 1,000 bytes):
+
+| Stage                         | Measured max prompt | Assumed prompt | Dispatches | Input KB    |
+| ----------------------------- | ------------------- | -------------- | ---------- | ----------- |
+| Blueprint global intent       | 1.9 KB              | 3.9 KB         | 8          | 31.2        |
+| Blueprint batch of 4 routes   | 9.3 KB              | 11.3 KB        | 8          | 90.4        |
+| Blueprint batch of 1 route    | 8.9 KB              | 10.9 KB        | 8          | 87.2        |
+| Structured content generation | 26.4 KB             | 28.4 KB        | 40         | 1,136.0     |
+| Content validation (judge)    | 5.1 KB              | 7.1 KB         | 120        | 852.0       |
+| **Total**                     |                     |                | **184**    | **2,196.8** |
+
+**Cost:**
+
+| Item                | Calculation                                               | USD    |
+| ------------------- | --------------------------------------------------------- | ------ |
+| DeepSeek input      | (2,196,800 bytes + 184 × 64 template tokens) × $1.32/Mtok | 2.9153 |
+| DeepSeek output     | from the stage table                                      | 5.4965 |
+| Donor page evidence | 12 × $0.00015                                             | 0.0018 |
+| Landscape SERPs     | 72 × $0.004 (depth 20, keywords without search operators) | 0.2880 |
+
+**Totals:**
+
+- **Worst case without a competitive landscape: $8.41**, made up of $8.4136 reserved, of which
+  $8.4118 is DeepSeek.
+- **Worst case with a competitive landscape: $8.70** ($8.7016 reserved).
+
+Each search operator in a landscape keyword multiplies that query's reservation by 5.
+
+Under a ceiling `C`, the charge is at most `C`. The worst case above is what the build reserves
+with no ceiling at all.
