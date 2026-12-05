@@ -412,17 +412,21 @@ describe("discoverability verifier — private and non-indexable routes", () => 
 });
 
 describe("discoverability verifier — contract evolution", () => {
-  it("reports a contract check it does not implement as NOT_RUN, never as a pass", async () => {
+  it("refuses a contract check it can neither run nor map, by name — never a pass, never a silent NOT_RUN", async () => {
+    // Contract 1.2.0 adoption: an unknown id used to be a NOT_RUN finding,
+    // which fails every client the moment a contract adds one. It now fails
+    // closed by name (DISCOVERABILITY_CONTRACT_UNMAPPED_CHECK).
     const first = contract.checks[0];
     if (!first) throw new Error("vendored contract has no checks");
     const extended = { ...contract, checks: [...contract.checks, { ...first, id: "page.future" }] };
-    const report = await verifyDiscoverability(extended, siteSpec(), {
-      lookup: publicLookup,
-      fetchImpl: fakeFetch(goodSite()),
+    await expect(
+      verifyDiscoverability(extended, siteSpec(), {
+        lookup: publicLookup,
+        fetchImpl: fakeFetch(goodSite()),
+      }),
+    ).rejects.toMatchObject({
+      code: "DISCOVERABILITY_CONTRACT_UNMAPPED_CHECK",
+      checkIds: ["page.future"],
     });
-    expect(report.findings).toEqual([
-      expect.objectContaining({ checkId: "page.future", status: "not_run" }),
-    ]);
-    expect(report.status).toBe("fail");
   });
 });

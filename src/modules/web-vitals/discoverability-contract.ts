@@ -12,25 +12,53 @@
  * crawler set, JSON-LD types and thresholds. SEO-Bot owns only the check logic
  * per id and never keeps a private copy of the rules at runtime. The loader
  * reads the contract from configuration and validates it. Every defect
- * (unconfigured, unreachable, unparseable, wrong schema id, unsupported major
+ * (unconfigured, unreachable, unparseable, wrong schema id, unsupported
  * version, schema-invalid, or missing a check this verifier implements) raises
  * `DiscoverabilityContractUnavailableError`: the verifier fails closed.
+ *
+ * Versions 1.1.0 and 1.2.0 are accepted, nothing else. 1.2.0 adds the seven
+ * transport ids SEO-Bot's transport surveillance module (#213) evaluates, two
+ * of them surveillance-mode, and a `transport` threshold block. Every check id
+ * a contract declares must be one this verifier implements or maps to that
+ * module; any other id fails closed with `DiscoverabilityContractUnmappedCheckError`,
+ * never a silent not-run (campaign 10, contract 1.2.0 adoption).
  */
 
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { guardedFetch, type HostLookup, hostSet } from "../../services/outbound-guard.js";
+import {
+  MAX_ENFORCEMENT_HOPS,
+  TRANSPORT_CHECK_IDS,
+  type TransportCheckId,
+} from "./transport-checks.js";
 
 export const CONTRACT_SCHEMA_ID = "l9.discoverability-check-contract/v1";
-export const SUPPORTED_CONTRACT_MAJOR = 1;
 /**
- * Lowest accepted version. 1.0.0 is refused: its `protected.kept` let noindex
- * count as access protection, which operator acceptance rejected; 1.1.0 splits
- * it into `protected.access_denied` and `protected.not_listed` and adds
- * `noindex.respected`. Reporting 1.1.0 semantics under 1.0.0 ids would misstate
- * which criteria were applied, so the loader fails closed instead.
+ * The contract versions this verifier implements, exactly. 1.0.0 is refused:
+ * its `protected.kept` let noindex count as access protection, which operator
+ * acceptance rejected; 1.1.0 splits it into `protected.access_denied` and
+ * `protected.not_listed` and adds `noindex.respected`. 1.2.0 adds the transport
+ * ids. Any other version (a later minor included) may change what an id means,
+ * so the loader fails closed instead of reporting under criteria it never read.
  */
-export const MIN_CONTRACT_MINOR = 1;
+export const SUPPORTED_CONTRACT_VERSIONS = ["1.1.0", "1.2.0"] as const;
+
+/** Transport ids a contract may declare: each maps to the transport surveillance module. */
+export const MAPPED_TRANSPORT_CHECK_IDS: readonly TransportCheckId[] =
+  Object.values(TRANSPORT_CHECK_IDS);
+
+/** Contract mode of a stateful check the surveillance module evaluates with its history. */
+export const SURVEILLANCE_MODE = "surveillance";
+
+/** The ids the transport module evaluates statefully, with its last-seen certificates. */
+const STATEFUL_TRANSPORT_IDS: ReadonlySet<string> = new Set([
+  TRANSPORT_CHECK_IDS.certificateExpiry,
+  TRANSPORT_CHECK_IDS.certificateChanged,
+]);
+
+/** The redirect statuses the transport module accepts as permanent. */
+const MODULE_REDIRECT_STATUSES = [301, 308];
 
 /** Check ids this verifier implements, in `url` mode. */
 export const IMPLEMENTED_CHECK_IDS = [
@@ -87,15 +115,23 @@ export const discoverabilityContractSchema = z
     // Only a 4xx refusal can count as access protection. A 2xx serves the page
     // and a 3xx is judged by where it leads, so neither may be declared here.
     protected_statuses: z.array(z.number().int().min(400).max(499)).min(1),
+    /** 1.2.0: thresholds of the transport checks. */
+    transport: z
+      .object({
+        redirect_statuses: z.array(z.number().int().min(300).max(399)).min(1),
+        max_https_redirect_hops: z.number().int().min(1),
+        certificate_expiry_warn_days: z.number().int().min(1),
+        certificate_expiry_critical_days: z.number().int().min(0),
+      })
+      .optional(),
     checks: z.array(checkSchema).min(1),
   })
   .superRefine((value, ctx) => {
-    const [major, minor] = value.version.split(".").map(Number);
-    if (major !== SUPPORTED_CONTRACT_MAJOR || (minor ?? 0) < MIN_CONTRACT_MINOR) {
+    if (!(SUPPORTED_CONTRACT_VERSIONS as readonly string[]).includes(value.version)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["version"],
-        message: `version ${value.version} is not supported (need ${SUPPORTED_CONTRACT_MAJOR}.x with x >= ${MIN_CONTRACT_MINOR})`,
+        message: `version ${value.version} is not supported (supported: ${SUPPORTED_CONTRACT_VERSIONS.join(", ")})`,
       });
     }
     const byId = new Map(value.checks.map((c) => [c.id, c]));
@@ -120,14 +156,29 @@ export const discoverabilityContractSchema = z
 
 export type DiscoverabilityContract = z.infer<typeof discoverabilityContractSchema>;
 
-/** Contract checks this verifier does not implement: each becomes a NOT_RUN finding. */
-export function unsupportedChecks(contract: DiscoverabilityContract): string[] {
-  const known = new Set<string>(IMPLEMENTED_CHECK_IDS);
+/** Contract check ids this verifier neither implements nor maps to the transport module. */
+export function unmappedChecks(contract: Pick<DiscoverabilityContract, "checks">): string[] {
+  const known = new Set<string>([...IMPLEMENTED_CHECK_IDS, ...MAPPED_TRANSPORT_CHECK_IDS]);
   return contract.checks.map((c) => c.id).filter((id) => !known.has(id));
 }
 
+/** The transport checks a contract declares, by id, with their modes. */
+export function contractTransportChecks(
+  contract: Pick<DiscoverabilityContract, "checks">,
+): Map<TransportCheckId, { surveillance: boolean }> {
+  const mapped = new Set<string>(MAPPED_TRANSPORT_CHECK_IDS);
+  return new Map(
+    contract.checks
+      .filter((c) => mapped.has(c.id))
+      .map((c) => [
+        c.id as TransportCheckId,
+        { surveillance: c.modes.includes(SURVEILLANCE_MODE) },
+      ]),
+  );
+}
+
 export class DiscoverabilityContractUnavailableError extends Error {
-  readonly code = "DISCOVERABILITY_CONTRACT_UNAVAILABLE";
+  readonly code: string = "DISCOVERABILITY_CONTRACT_UNAVAILABLE";
 
   constructor(
     readonly source: string | undefined,
@@ -135,6 +186,70 @@ export class DiscoverabilityContractUnavailableError extends Error {
   ) {
     super(`discoverability contract unavailable (${source ?? "unconfigured"}): ${reason}`);
     this.name = "DiscoverabilityContractUnavailableError";
+  }
+}
+
+/**
+ * The contract declares a check id this verifier can neither run nor map to
+ * the transport module. Fails closed by name: reporting it not-run would fail
+ * every client silently, and passing it would claim coverage that does not exist.
+ */
+export class DiscoverabilityContractUnmappedCheckError extends DiscoverabilityContractUnavailableError {
+  override readonly code = "DISCOVERABILITY_CONTRACT_UNMAPPED_CHECK";
+
+  constructor(
+    source: string | undefined,
+    readonly checkIds: string[],
+  ) {
+    super(source, `check id(s) this SEO-Bot version cannot map: ${checkIds.join(", ")}`);
+    this.name = "DiscoverabilityContractUnmappedCheckError";
+  }
+}
+
+/**
+ * Every structural rule a parsed contract must meet beyond its schema: no
+ * unmapped id; a declared transport check has the transport block, with
+ * redirect rules the transport module applies; a surveillance-mode id is one
+ * the module evaluates with its history. Throws by name.
+ */
+export function assertContractMappable(
+  contract: DiscoverabilityContract,
+  source: string | undefined,
+): void {
+  const unmapped = unmappedChecks(contract);
+  if (unmapped.length > 0) throw new DiscoverabilityContractUnmappedCheckError(source, unmapped);
+  const transport = contractTransportChecks(contract);
+  if (transport.size === 0) return;
+  for (const [id, { surveillance }] of transport) {
+    if (surveillance && !STATEFUL_TRANSPORT_IDS.has(id)) {
+      throw new DiscoverabilityContractUnmappedCheckError(source, [`${id} (surveillance mode)`]);
+    }
+  }
+  const block = contract.transport;
+  if (!block) {
+    throw new DiscoverabilityContractUnavailableError(
+      source,
+      "the contract declares transport checks but no transport thresholds block",
+    );
+  }
+  const statuses = [...block.redirect_statuses].sort((a, b) => a - b).join(",");
+  if (statuses !== MODULE_REDIRECT_STATUSES.join(",")) {
+    throw new DiscoverabilityContractUnavailableError(
+      source,
+      `transport.redirect_statuses ${statuses} differ from the ${MODULE_REDIRECT_STATUSES.join("/")} the transport module applies`,
+    );
+  }
+  if (block.max_https_redirect_hops !== MAX_ENFORCEMENT_HOPS) {
+    throw new DiscoverabilityContractUnavailableError(
+      source,
+      `transport.max_https_redirect_hops ${block.max_https_redirect_hops} differs from the ${MAX_ENFORCEMENT_HOPS} the transport module applies`,
+    );
+  }
+  if (block.certificate_expiry_critical_days >= block.certificate_expiry_warn_days) {
+    throw new DiscoverabilityContractUnavailableError(
+      source,
+      "transport.certificate_expiry_critical_days must be below certificate_expiry_warn_days",
+    );
   }
 }
 
@@ -163,6 +278,7 @@ export function parseDiscoverabilityContract(
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
     throw new DiscoverabilityContractUnavailableError(source, issues.join("; "));
   }
+  assertContractMappable(parsed.data, source);
   return parsed.data;
 }
 
