@@ -34,7 +34,9 @@ import {
   clearSpendLedger,
   type DirectSpendCeilings,
   defaultSpendLedgerDir,
-  reserveDirectSpend,
+  reserveDirectSpendEntry,
+  settleDirectSpend,
+  spendRefusalMessage,
 } from "./spend-ledger.js";
 
 const DEEPSEEK_PROVIDER = "deepseek";
@@ -432,42 +434,33 @@ function settingsFromParts(
   };
 }
 
+/**
+ * Upper bound on the tokens the chat template wraps two messages in (role
+ * markers, separators, the assistant prefix): a few dozen, bounded generously.
+ */
+const CHAT_TEMPLATE_TOKENS = 64;
+
 function reserveSpend(
   dir: string,
   args: BuildIntelligenceLlmArgs<unknown>,
   ceilings: DirectSpendCeilings,
   reservation: number,
   now: Date,
-): void {
+  operation: string,
+): string {
   const client = args.clientId;
-  const scope = reserveDirectSpend({
+  const result = reserveDirectSpendEntry({
     dir,
     clientId: client,
     buildId: args.buildId ?? "",
     usd: reservation,
     ceilings,
     now,
+    provider: "deepseek",
+    operation,
   });
-  if (scope === "month") {
-    throw new BudgetExhaustedError(
-      `Budget exhausted for ${client}: reservation exceeds DEFAULT_CLIENT_MONTHLY_BUDGET; not dispatched`,
-    );
-  }
-  if (scope === "week") {
-    throw new BudgetExhaustedError(
-      `Budget exhausted for ${client}: reservation exceeds DEFAULT_CLIENT_WEEKLY_CEILING; not dispatched`,
-    );
-  }
-  if (scope === "global") {
-    throw new BudgetExhaustedError(
-      "Budget exhausted: reservation exceeds GLOBAL_MONTHLY_HARD_CEILING; not dispatched",
-    );
-  }
-  if (scope === "day") {
-    throw new BudgetExhaustedError(
-      "Budget exhausted: reservation exceeds DAILY_SPEND_CAP; not dispatched",
-    );
-  }
+  if ("entryId" in result) return result.entryId;
+  throw new BudgetExhaustedError(spendRefusalMessage(result.refused, client, args.buildId ?? ""));
 }
 
 function settingsFromConfig(
@@ -689,8 +682,12 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         ),
       );
     }
+    // A token is at least one UTF-8 byte, so the prompt bytes bound its tokens;
+    // the chat template adds a fixed number of role and separator tokens.
     const inputBound =
-      Buffer.byteLength(args.systemPrompt, "utf8") + Buffer.byteLength(userPrompt, "utf8");
+      Buffer.byteLength(args.systemPrompt, "utf8") +
+      Buffer.byteLength(userPrompt, "utf8") +
+      CHAT_TEMPLATE_TOKENS;
     const reservation =
       (inputBound * pricing.input_per_mtok + maxOutputTokens * pricing.output_per_mtok) / 1_000_000;
     const body = JSON.stringify({
@@ -707,10 +704,18 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
     /** One dispatch. Returns the usable reply, or a recorded failure. */
     const dispatchOnce = async (transportRetry: number): Promise<Attempt | FailedDispatch> => {
       const base = receiptFor(transportRetry);
+      let spendEntryId = "";
       // Every dispatch, retries included, is reserved before it is sent: a
       // retry is a real request that the provider may charge.
       try {
-        reserveSpend(ledgerDir, args, settings.ceilings, reservation, now());
+        spendEntryId = reserveSpend(
+          ledgerDir,
+          args,
+          settings.ceilings,
+          reservation,
+          now(),
+          operation,
+        );
       } catch (error) {
         if (error instanceof BudgetExhaustedError) throw refuse(base, error);
         throw refuse(
@@ -795,6 +800,20 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         cost_usd: attemptCost(providerConfig, model, promptTokens, completionTokens),
         outcome: "OK",
       };
+      if (measured.cost_usd !== null) {
+        // Usage-priced actual cost, for the per-build summary; caps stay on the reservation.
+        try {
+          settleDirectSpend({
+            dir: ledgerDir,
+            entryId: spendEntryId,
+            usd: measured.cost_usd,
+            basis: "usage_priced",
+            now: now(),
+          });
+        } catch {
+          // A summary that cannot be settled shows the call as unsettled; the reply stands.
+        }
+      }
       const truncated =
         isTruncatedFinish(finishReason, outputTokens, maxOutputTokens) ||
         isIncompleteFinish(choice?.finish_reason);
