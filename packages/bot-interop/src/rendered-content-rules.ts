@@ -266,6 +266,15 @@ export const RENDERED_CONTENT_RULE_COUNTERPARTS: Readonly<Record<string, Produce
     kind: "producer_check",
     producer: "SEO-Bot findContentReport: EMPTY_FAQ_ANSWER on route FAQs",
   },
+  // 1.9.0 (Campaign 10 F-008): Website-Bot's required-faq-missing fails a
+  // route whose FAQ section renders no complete pair. SEO-Bot refuses the same
+  // copy earlier: a section isFaqContractSection selects counts the route's
+  // faqs as its substance, and no substantive content fails it.
+  "required-faq-missing": {
+    kind: "producer_check",
+    producer:
+      "SEO-Bot claim-grounding substance check: an FAQ section (isFaqContractSection) whose route faqs give no substantive content fails",
+  },
   "heading-equals-business-name": {
     kind: "shared_predicate",
     predicate: "isBusinessNameHeading",
