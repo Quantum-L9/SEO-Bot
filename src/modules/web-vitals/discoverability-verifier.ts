@@ -15,7 +15,16 @@
  *
  * Every finding names the contract check id, the URL and the evidence. A check
  * that cannot be evaluated is a `not_run` finding, never a pass. A contract
- * check this verifier does not implement is reported `not_run` too.
+ * check this verifier can neither run nor map fails closed by name
+ * (`DiscoverabilityContractUnmappedCheckError`); it is never a silent not-run.
+ *
+ * Contract 1.2.0 transport ids are not re-implemented here: they map to the
+ * transport surveillance module (`transport-checks.ts`, #213), and report its
+ * real results under their contract ids. A failure is a finding. A warning or
+ * an informational result (an absent HSTS header is record-only) is an
+ * advisory and fails nothing. A surveillance-mode id is evaluated with the
+ * module's history; when that history cannot be read it is an advisory, never
+ * a not-run failure.
  *
  * Beyond the contract, the verifier fetches a cross-origin canonical and
  * compares it with the page, so a canonical host that serves another site (the
@@ -33,8 +42,10 @@ import {
 } from "../../services/outbound-guard.js";
 import {
   type CheckId,
+  contractTransportChecks,
   type DiscoverabilityContract,
-  unsupportedChecks,
+  DiscoverabilityContractUnmappedCheckError,
+  unmappedChecks,
 } from "./discoverability-contract.js";
 import {
   blocksIndexing,
@@ -49,12 +60,32 @@ import {
   parseSitemap,
 } from "./discoverability-parse.js";
 import type { SitePage, SiteSpec } from "./discoverability-site-spec.js";
+import {
+  type TransportDeps,
+  type TransportReport,
+  type TransportSeverity,
+  verifyTransport,
+} from "./transport-checks.js";
 
 export interface DiscoverabilityFinding {
   checkId: string;
   url: string;
   status: "fail" | "not_run";
   detail: string;
+}
+
+/**
+ * A contract check result that fails nothing: a transport warning or
+ * informational result (certificate inside the warning window, a certificate
+ * change, HSTS recorded absent), or a surveillance id whose history could not
+ * be read.
+ */
+export interface DiscoverabilityAdvisory {
+  checkId: string;
+  url: string;
+  severity: Exclude<TransportSeverity, "critical">;
+  detail: string;
+  evidence?: Record<string, unknown>;
 }
 
 export interface DiscoverabilityReport {
@@ -70,6 +101,10 @@ export interface DiscoverabilityReport {
   /** sha256 of each indexable page body as verified: the submission content signature. */
   pageSignatures: Record<string, string>;
   findings: DiscoverabilityFinding[];
+  /** Results that fail nothing (contract 1.2.0 transport warnings and records). */
+  advisories: DiscoverabilityAdvisory[];
+  /** The transport module's own report, when the contract declares transport checks. */
+  transport: TransportReport | null;
   status: "pass" | "fail";
 }
 
@@ -79,6 +114,15 @@ export interface VerifierDeps {
   /** Tests only: permit loopback destinations. */
   allowLoopback?: boolean;
   now?: () => Date;
+  /**
+   * Transport module dependencies (history store, client id, test TLS hooks).
+   * Destination policy and the clock are this verifier's; the expiry windows
+   * are the contract's.
+   */
+  transport?: Omit<
+    TransportDeps,
+    "fetchImpl" | "lookup" | "allowLoopback" | "now" | "warnDays" | "criticalDays"
+  >;
 }
 
 interface Fetched {
@@ -646,6 +690,58 @@ async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls:
   );
 }
 
+// ─── transport (contract 1.2.0) ──────────────────────────────────────────────
+
+/**
+ * The contract's transport ids, evaluated by the transport surveillance module
+ * and reported under those ids. Runs only when the contract declares them.
+ */
+async function checkTransport(
+  run: VerifierRun,
+  deps: VerifierDeps,
+): Promise<{ transport: TransportReport | null; advisories: DiscoverabilityAdvisory[] }> {
+  const declared = contractTransportChecks(run.contract);
+  const thresholds = run.contract.transport;
+  if (declared.size === 0 || !thresholds) return { transport: null, advisories: [] };
+  const transport = await verifyTransport(run.spec, {
+    ...deps.transport,
+    fetchImpl: deps.fetchImpl,
+    lookup: deps.lookup,
+    allowLoopback: deps.allowLoopback,
+    now: deps.now,
+    warnDays: thresholds.certificate_expiry_warn_days,
+    criticalDays: thresholds.certificate_expiry_critical_days,
+  });
+  const advisories: DiscoverabilityAdvisory[] = [];
+  for (const finding of transport.findings) {
+    const check = declared.get(finding.checkId);
+    if (!check) continue;
+    const { checkId, url, detail, evidence } = finding;
+    if (finding.status === "fail") {
+      run.findings.push({ checkId, url, status: "fail", detail });
+    } else if (finding.status === "not_run" && !check.surveillance) {
+      run.findings.push({ checkId, url, status: "not_run", detail });
+    } else if (finding.status === "not_run") {
+      advisories.push({
+        checkId,
+        url,
+        severity: "warning",
+        detail: `surveillance not evaluated this run (history unavailable): ${detail}`,
+        ...(evidence ? { evidence } : {}),
+      });
+    } else {
+      advisories.push({
+        checkId,
+        url,
+        severity: finding.status === "warn" ? "warning" : "info",
+        detail,
+        ...(evidence ? { evidence } : {}),
+      });
+    }
+  }
+  return { transport, advisories };
+}
+
 // ─── entry point ─────────────────────────────────────────────────────────────
 
 export async function verifyDiscoverability(
@@ -653,10 +749,9 @@ export async function verifyDiscoverability(
   spec: SiteSpec,
   deps: VerifierDeps = {},
 ): Promise<DiscoverabilityReport> {
+  const unmapped = unmappedChecks(contract);
+  if (unmapped.length > 0) throw new DiscoverabilityContractUnmappedCheckError(undefined, unmapped);
   const run = new VerifierRun(contract, spec, deps);
-  for (const id of unsupportedChecks(contract)) {
-    run.notRun(id, run.origin.origin, "contract check not implemented by this SEO-Bot version");
-  }
   await checkRobots(run);
   const locs = await checkSitemaps(run);
   if (locs) checkExactIndexableSet(run, locs);
@@ -669,6 +764,7 @@ export async function verifyDiscoverability(
   for (const page of spec.pages.filter((p) => p.protected)) {
     await checkProtectedPage(run, page, sitemapUrls);
   }
+  const { transport, advisories } = await checkTransport(run, deps);
   const failedUrls = new Set(run.findings.map((f) => f.url));
   return {
     origin: run.origin.origin,
@@ -683,6 +779,8 @@ export async function verifyDiscoverability(
       .filter((u) => !failedUrls.has(u)),
     pageSignatures: run.signatures,
     findings: run.findings,
+    advisories,
+    transport,
     status: run.findings.length === 0 ? "pass" : "fail",
   };
 }
