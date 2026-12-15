@@ -5,11 +5,11 @@
  */
 
 /**
- * The registration route is rate-limited by the app's own limiter
+ * The registration route is rate-limited twice: by the app-wide limiter
  * (src/api/security.ts, the strict set in `isStrictRateLimited`), wired the way
- * src/api/index.ts wires it: security first, then the real registration route.
- * CodeQL's js/missing-rate-limiting does not model that hook; this test is the
- * evidence that the route is limited. The database is a double. No network.
+ * src/api/index.ts wires it, and by its own @fastify/rate-limit route config
+ * (REGISTER_RATE_LIMIT), which CodeQL's js/missing-rate-limiting recognizes.
+ * Both are proven here. The database is a double. No network.
  */
 
 import Fastify, { type FastifyInstance } from "fastify";
@@ -35,7 +35,7 @@ vi.mock("../../src/llm/index.js", () => ({
   getLlmPort: () => ({ initClient: vi.fn(async () => undefined) }),
 }));
 
-import { registerClientRoutes } from "../../src/api/clients/register.js";
+import { REGISTER_RATE_LIMIT, registerClientRoutes } from "../../src/api/clients/register.js";
 import { _resetRateLimiter, registerApiSecurity } from "../../src/api/security.js";
 import { githubFetch, sealedHandoff } from "./fixtures/website-handoff.js";
 
@@ -106,6 +106,77 @@ describe("POST /api/clients/register is rate-limited per IP", () => {
         url: "/api/clients/register",
         payload: handoff(),
         remoteAddress: "10.1.0.3",
+      });
+    for (let i = 1; i <= 10; i++) expect((await unauthenticated()).statusCode).toBe(401);
+    expect((await unauthenticated()).statusCode).toBe(429);
+  });
+});
+
+/**
+ * The route's own limiter (@fastify/rate-limit, config.rateLimit on the route),
+ * proven WITHOUT the app-wide hook: the route is mounted alone, so any 429 here
+ * comes from the plugin, not from src/api/security.ts.
+ */
+describe("POST /api/clients/register carries its own @fastify/rate-limit limit", () => {
+  let routeOnly: FastifyInstance;
+
+  beforeEach(async () => {
+    routeOnly = Fastify();
+    await registerClientRoutes(routeOnly, {
+      fetchImpl: githubFetch(REPO),
+      env: {
+        SEO_BOT_API_KEY: KEY,
+        SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN",
+        CLIENT_GITHUB_TOKEN: "token",
+      } as NodeJS.ProcessEnv,
+      enqueueJob: async () => {},
+    });
+    await routeOnly.ready();
+  });
+
+  afterEach(async () => {
+    await routeOnly.close();
+  });
+
+  const registerAlone = (ip: string) =>
+    routeOnly.inject({
+      method: "POST",
+      url: "/api/clients/register",
+      payload: handoff(),
+      headers: { authorization: `Bearer ${KEY}` },
+      remoteAddress: ip,
+    });
+
+  it("declares 10 a minute on the route", () => {
+    expect(REGISTER_RATE_LIMIT).toEqual({ max: 10, timeWindow: 60_000 });
+  });
+
+  it("registers and re-registers within the limit, then refuses the 11th with 429 before the handler", async () => {
+    const first = await registerAlone("10.2.0.1");
+    expect(first.statusCode).toBe(201);
+    expect(first.headers["x-ratelimit-limit"]).toBe("10");
+    expect(first.headers["x-ratelimit-remaining"]).toBe("9");
+    // Repeat registration of the same handoff is an upsert and still succeeds.
+    for (let i = 2; i <= 10; i++) expect((await registerAlone("10.2.0.1")).statusCode).toBe(201);
+    expect(db.insert).toHaveBeenCalledTimes(10);
+
+    const limited = await registerAlone("10.2.0.1");
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toMatchObject({ statusCode: 429, error: "Too Many Requests" });
+    expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+    expect(db.insert).toHaveBeenCalledTimes(10);
+
+    // Another IP keeps its own budget.
+    expect((await registerAlone("10.2.0.2")).statusCode).toBe(201);
+  });
+
+  it("counts unauthenticated attempts against the same budget", async () => {
+    const unauthenticated = () =>
+      routeOnly.inject({
+        method: "POST",
+        url: "/api/clients/register",
+        payload: handoff(),
+        remoteAddress: "10.2.0.3",
       });
     for (let i = 1; i <= 10; i++) expect((await unauthenticated()).statusCode).toBe(401);
     expect((await unauthenticated()).statusCode).toBe(429);
