@@ -148,6 +148,136 @@ export function isRetryableTaskStatus(status: number | undefined): boolean {
   return status !== undefined && RETRYABLE_TASK_STATUS.has(status);
 }
 
+// ─── Price table (campaign 10 build economics) ─────────────────────────────
+
+/**
+ * DataForSEO prices for the endpoints SEO-Bot calls, from DataForSEO's
+ * official pricing pages, retrieved 2026-12-04. A request whose price cannot
+ * be bounded from these rules is unpriced (null): it is refused when the build
+ * has a spend ceiling.
+ */
+export const DATAFORSEO_PRICE_TABLE = {
+  version: "dataforseo-pricing-2026-12-04",
+  retrieved: "2026-12-04",
+  endpoints: {
+    "/serp/google/organic/live/advanced": {
+      base_usd: 0.002,
+      unit: "Live mode, per SERP of up to 10 results; +1 base per further 10 results of depth (rounded up); x5 per search operator used (reserved as 5^n for n operators); +1 base each for calculate_rectangles, load_async_ai_overview, resolve_poisoned_results; +$0.00015 per people_also_ask click",
+      source: "https://dataforseo.com/pricing/google-serp/google-organic-serp-api",
+    },
+    "/on_page/instant_pages": {
+      base_usd: 0.00015,
+      unit: "per task (page); load_resources +$0.0003, enable_javascript +$0.00135, enable_browser_rendering $0.0051 total, enable_content_parsing +$0.00015, calculate_keyword_density +$0.00015",
+      source: "https://dataforseo.com/pricing/on-page/onpage-api",
+    },
+    "/backlinks/summary/live": {
+      base_usd: 0.024,
+      unit: "per task + $0.000036 per row; the row count is not known before the call, so it is unpriced",
+      source: "https://dataforseo.com/pricing/backlinks/backlinks",
+    },
+  },
+} as const;
+
+const ORGANIC_BASE_USD =
+  DATAFORSEO_PRICE_TABLE.endpoints["/serp/google/organic/live/advanced"].base_usd;
+const PAA_CLICK_USD = 0.00015;
+/**
+ * The operators DataForSEO lists as billed ×5 (organic live advanced, `keyword`
+ * field): allinanchor, allintext, allintitle, allinurl, cache, define,
+ * definition, filetype, id, inanchor, info, intext, intitle, inurl, link, site.
+ */
+const SEARCH_OPERATOR =
+  /(?:^|[^a-z])(?:allinanchor|allintext|allintitle|allinurl|cache|define|definition|filetype|id|inanchor|info|intext|intitle|inurl|link|site):/gi;
+
+/**
+ * The operator surcharge, as an upper bound. The table bills "x5 base price per
+ * operator used"; whether two operators cost 10x or 25x is not stated, so n
+ * operators reserve 5^n, which is no less than either reading.
+ */
+function operatorMultiplier(keyword: string): number {
+  return 5 ** (keyword.match(SEARCH_OPERATOR)?.length ?? 0);
+}
+
+/**
+ * The keyword as DataForSEO reads it: `+` is a space and the rest is
+ * percent-decoded. Null when it cannot be decoded, so the call is unpriced.
+ */
+function decodedKeyword(keyword: string): string | null {
+  try {
+    return decodeURIComponent(keyword.replace(/\+/g, " "));
+  } catch {
+    return null;
+  }
+}
+
+function organicTaskUsd(task: Record<string, unknown>): number | null {
+  // Crawling further SERP pages is billed per returned page, which is unknown here.
+  if (task.max_crawl_pages !== undefined) return null;
+  const depth = typeof task.depth === "number" && task.depth > 0 ? task.depth : 10;
+  let multiplier = 1;
+  if (typeof task.keyword === "string") {
+    const keyword = decodedKeyword(task.keyword);
+    if (keyword === null) return null;
+    multiplier = operatorMultiplier(keyword);
+  }
+  let usd = ORGANIC_BASE_USD * Math.ceil(depth / 10);
+  for (const flag of [
+    "calculate_rectangles",
+    "load_async_ai_overview",
+    "resolve_poisoned_results",
+  ]) {
+    if (task[flag] === true) usd += ORGANIC_BASE_USD;
+  }
+  const clicks = task.people_also_ask_click_depth;
+  if (typeof clicks === "number" && clicks > 0) usd += PAA_CLICK_USD * clicks;
+  // The surcharge is applied to the whole task, add-ons included: an upper bound.
+  return usd * multiplier;
+}
+
+function instantPageUsd(task: Record<string, unknown>): number {
+  if (task.enable_browser_rendering === true) return 0.0051 + extraParsingUsd(task);
+  let usd = DATAFORSEO_PRICE_TABLE.endpoints["/on_page/instant_pages"].base_usd;
+  if (task.load_resources === true) usd += 0.0003;
+  if (task.enable_javascript === true) usd += 0.00135;
+  return usd + extraParsingUsd(task);
+}
+
+function extraParsingUsd(task: Record<string, unknown>): number {
+  return (
+    (task.enable_content_parsing === true ? 0.00015 : 0) +
+    (task.calculate_keyword_density === true ? 0.00015 : 0)
+  );
+}
+
+/**
+ * Upper-bound price of one HTTP request, from the price table; null when the
+ * endpoint or a parameter in it has no price that can be bounded in advance.
+ */
+export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): number | null {
+  let total = 0;
+  for (const raw of tasks) {
+    if (!raw || typeof raw !== "object") return null;
+    const task = raw as Record<string, unknown>;
+    let usd: number | null;
+    if (endpoint === "/serp/google/organic/live/advanced") usd = organicTaskUsd(task);
+    else if (endpoint === "/on_page/instant_pages") usd = instantPageUsd(task);
+    else usd = null;
+    if (usd === null) return null;
+    total += usd;
+  }
+  return Math.round(total * 1e9) / 1e9;
+}
+
+/**
+ * Spend accounting for one client's build. `reserve` runs before every HTTP
+ * call, retries included, and throws to refuse it; `settle` records the
+ * provider-reported cost of a call that returned one.
+ */
+export interface DataForSeoSpendGate {
+  reserve(endpoint: string, estimatedUsd: number | null): string;
+  settle(reservationId: string, reportedUsd: number): void;
+}
+
 /** Per-attempt telemetry; never contains credentials or auth headers. */
 export interface DataForSeoAttemptRecord {
   endpoint: string;
@@ -192,6 +322,8 @@ interface DataForSeoTaskContainer {
 }
 
 interface DataForSeoResponse {
+  /** Total cost of the request in USD, as DataForSEO reports it. */
+  cost?: number;
   status_code?: number;
   status_message?: string;
   tasks?: DataForSeoTaskContainer[];
@@ -228,7 +360,10 @@ export class DataForSeoClient {
   private readonly timeoutMs: number;
   private readonly attemptLog: DataForSeoAttemptRecord[] = [];
 
-  constructor(private readonly pause: (ms: number) => Promise<void> = sleep) {
+  constructor(
+    private readonly pause: (ms: number) => Promise<void> = sleep,
+    private readonly spend?: DataForSeoSpendGate,
+  ) {
     const config = getConfig();
     this.auth = Buffer.from(`${config.DATAFORSEO_LOGIN}:${config.DATAFORSEO_PASSWORD}`).toString(
       "base64",
@@ -278,6 +413,21 @@ export class DataForSeoClient {
   }
 
   /**
+   * Every HTTP call, retries included, is reserved at its price-table estimate
+   * before it is sent; a refusal propagates as is and nothing is dispatched.
+   */
+  private reserveCall(endpoint: string, data: unknown[]): string | undefined {
+    return this.spend?.reserve(endpoint, estimateDataForSeoCostUsd(endpoint, data));
+  }
+
+  /** Reconcile a reserved call to the cost the response reports, when it reports one. */
+  private settleCall(reservation: string | undefined, result: DataForSeoResponse): void {
+    if (reservation !== undefined && typeof result.cost === "number") {
+      this.spend?.settle(reservation, result.cost);
+    }
+  }
+
+  /**
    * `budget.remaining` is the number of HTTP calls the caller may still spend;
    * each call here consumes one, and a transport retry is taken only while the
    * budget allows it. Callers that pass no budget get MAX_DATAFORSEO_ATTEMPTS.
@@ -289,9 +439,11 @@ export class DataForSeoClient {
   ): Promise<DataForSeoResponse> {
     for (let attempt = 1; attempt <= MAX_DATAFORSEO_ATTEMPTS && budget.remaining > 0; attempt++) {
       budget.remaining--;
+      const reservation = this.reserveCall(endpoint, data);
       try {
         const result = await this.requestOnce(endpoint, data);
         this.attemptLog.push({ endpoint, attempt, status: "ok", retry: false });
+        this.settleCall(reservation, result);
         return result;
       } catch (error) {
         // Provider/task-level errors (the 20000-status guard above) are
