@@ -166,6 +166,35 @@ export async function runTransportVerification(
 
 const ALERT_SEVERITY = { critical: "critical", warning: "warning", info: "info" } as const;
 
+/**
+ * Routes a contract 1.2.0 run's advisories (transport warnings and records,
+ * which fail nothing) to the existing notification path. Silent when there are
+ * none; their failures already went out with the verification outcome.
+ */
+export async function notifyDiscoverabilityAdvisories(
+  clientDomain: string,
+  report: DiscoverabilityReport,
+): Promise<void> {
+  if (report.advisories.length === 0) return;
+  const severity = report.advisories.some((a) => a.severity === "warning") ? "warning" : "info";
+  const lines = report.advisories
+    .slice(0, 20)
+    .map((a) => `[${a.checkId} ${a.severity.toUpperCase()}] ${a.url}: ${a.detail}`);
+  const more = report.advisories.length > 20 ? [`…and ${report.advisories.length - 20} more`] : [];
+  await getNotificationService().sendAlert({
+    title: `Discoverability advisories: ${clientDomain}`,
+    message: [
+      `${report.advisories.length} advisory result(s) on ${report.origin} (contract ${report.contractVersion})`,
+      ...lines,
+      ...more,
+    ].join("\n"),
+    severity,
+    clientDomain,
+    module: "web-vitals",
+    data: { advisories: report.advisories, transport: report.transport },
+  });
+}
+
 /** Routes transport findings to the existing notification path. Silent when there are none. */
 export async function notifyTransportReport(
   clientDomain: string,
@@ -191,18 +220,28 @@ export async function notifyTransportReport(
 async function verifyClientDiscoverability(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId || !capabilityGate(job.data, "verify")) return;
+  const config = getConfig();
+  const stateStore = new JobExecutionTransportStateStore();
   const outcome = await runDiscoverabilityVerification(
     clientConfig,
-    getConfig().DISCOVERABILITY_CONTRACT_SOURCE,
+    config.DISCOVERABILITY_CONTRACT_SOURCE,
+    { transport: { clientId, stateStore } },
   );
   const findings = outcome.status === "verified" ? outcome.report.findings.length : 1;
   logger.info({ clientId, status: outcome.status, findings }, "Discoverability verified");
   await notifyVerificationOutcome(clientDomain, outcome);
 
-  const config = getConfig();
+  // Contract 1.2.0: the transport checks ran inside the verifier, under their
+  // contract ids and the contract's thresholds; they are not run twice.
+  if (outcome.status === "verified" && outcome.report.transport) {
+    await notifyDiscoverabilityAdvisories(clientDomain, outcome.report);
+    return;
+  }
+  // A contract without transport checks (1.1.0), or none loaded: the
+  // standalone transport surveillance run (#213), with configured windows.
   const transport = await runTransportVerification(clientConfig, {
     clientId,
-    stateStore: new JobExecutionTransportStateStore(),
+    stateStore,
     warnDays: config.DISCOVERABILITY_CERT_WARN_DAYS,
     criticalDays: config.DISCOVERABILITY_CERT_CRITICAL_DAYS,
   });
