@@ -158,11 +158,15 @@ export interface SchemaFailure {
 }
 
 /** Schema path of an issue, with array indexes collapsed to `[]` (`sections.6` → `sections[]`). */
-function schemaPathOf(path: readonly (string | number)[]): string {
+function schemaPathOf(path: readonly PropertyKey[]): string {
   let rendered = "";
   for (const segment of path) {
     if (typeof segment === "number") rendered += "[]";
-    else rendered = rendered ? `${rendered}.${segment}` : segment;
+    else {
+      // zod 4 types issue paths as PropertyKey; a symbol key renders by its description.
+      const name = String(segment);
+      rendered = rendered ? `${rendered}.${name}` : name;
+    }
   }
   return rendered;
 }
@@ -180,7 +184,7 @@ function describePlacement(path: string): string {
  */
 function placementHint(
   keys: readonly string[],
-  issuePath: readonly (string | number)[],
+  issuePath: readonly PropertyKey[],
   placements: ReadonlyMap<string, readonly string[]>,
 ): string {
   const here = schemaPathOf(issuePath);

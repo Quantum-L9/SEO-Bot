@@ -385,7 +385,8 @@ describe("structured-content repair — unrecognized keys name where they belong
     if (parsed.success) return;
     const [failure] = schemaFailureDetails(parsed.error, structuredContentRouteSchema);
     expect(failure?.path).toBe("sections.0");
-    expect(failure?.message).toContain("Unrecognized key(s) in object: 'faqs'");
+    // zod 4's own unrecognized-key message, forwarded verbatim ahead of the hint.
+    expect(failure?.message).toContain('Unrecognized key: "faqs"');
     expect(failure?.message).toContain(FAQ_PLACEMENT_HINT);
   });
 
@@ -401,7 +402,7 @@ describe("structured-content repair — unrecognized keys name where they belong
     });
     if (parsed.success) throw new Error("expected failure");
     const [failure] = schemaFailureDetails(parsed.error, structuredContentRouteSchema);
-    expect(failure?.message).toBe("Unrecognized key(s) in object: 'content'");
+    expect(failure?.message).toBe('Unrecognized key: "content"');
   });
 
   it("regression (QAP canary): a model that nests faqs in the faq section is corrected by the one repair", async () => {
