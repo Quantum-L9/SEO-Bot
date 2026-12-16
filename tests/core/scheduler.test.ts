@@ -14,6 +14,10 @@ vi.mock("../../src/core/logger.js", () => ({
 // Capturing BullMQ / ioredis doubles.
 const bull = vi.hoisted(() => ({
   queueAdds: [] as Array<{ queueName: string; name: string; data: any; opts: any }>,
+  schedulers: [] as Array<{ queueName: string; id: string; repeat: any; template: any }>,
+  // Legacy repeatable entries each queue reports, and the keys start() removed.
+  legacyRepeatables: new Map<string, Array<{ key: string }>>(),
+  removedRepeatableKeys: [] as Array<{ queueName: string; key: string }>,
   workers: [] as Array<{ queueName: string; opts: any }>,
   processors: new Map<string, (job: any) => Promise<void>>(),
   closed: { queues: 0, workers: 0, redisQuit: 0 },
@@ -26,6 +30,16 @@ vi.mock("bullmq", () => {
     ) {}
     async add(name: string, data: any, opts: any) {
       bull.queueAdds.push({ queueName: this.name, name, data, opts });
+    }
+    async upsertJobScheduler(id: string, repeat: any, template: any) {
+      bull.schedulers.push({ queueName: this.name, id, repeat, template });
+    }
+    async getRepeatableJobs() {
+      return bull.legacyRepeatables.get(this.name) ?? [];
+    }
+    async removeRepeatableByKey(key: string) {
+      bull.removedRepeatableKeys.push({ queueName: this.name, key });
+      return true;
     }
     async close() {
       bull.closed.queues++;
@@ -80,6 +94,9 @@ import {
 
 beforeEach(() => {
   bull.queueAdds.length = 0;
+  bull.schedulers.length = 0;
+  bull.legacyRepeatables.clear();
+  bull.removedRepeatableKeys.length = 0;
   bull.workers.length = 0;
   bull.processors.clear();
   bull.closed.queues = 0;
@@ -134,19 +151,44 @@ describe("fanoutChildJobId", () => {
 
 // ── GAP-006: prove scheduling/fan-out/lifecycle, not just the id helper ────────
 describe("Scheduler.start — schedules only enabled jobs on their cron (GAP-006)", () => {
-  it("creates a repeat job for every enabled definition and skips disabled ones", async () => {
+  it("creates a job scheduler for every enabled definition and skips disabled ones", async () => {
     await new Scheduler().start();
 
-    const repeatAdds = bull.queueAdds.filter((a) => a.opts?.repeat);
     const enabled = jobDefinitions.filter((j) => j.enabled);
-    expect(repeatAdds).toHaveLength(enabled.length);
+    expect(bull.schedulers).toHaveLength(enabled.length);
+    // No cron job goes through the legacy `repeat` option BullMQ 6 removed.
+    expect(bull.queueAdds.filter((a) => a.opts?.repeat)).toHaveLength(0);
 
     // The disabled site-mutating job must NOT be scheduled.
-    expect(repeatAdds.some((a) => a.name === "serp:execute-surpass-plans")).toBe(false);
+    expect(bull.schedulers.some((s) => s.id === "serp:execute-surpass-plans")).toBe(false);
 
-    // Each enabled job carries its authored cron pattern.
-    const vitals = repeatAdds.find((a) => a.name === "vitals:check-all-sources");
-    expect(vitals?.opts.repeat.pattern).toBe("0 */6 * * *");
+    // Each enabled job carries its authored cron pattern, keyed on its name, and
+    // the jobs it produces keep the name, definition and retention they had.
+    const vitals = bull.schedulers.find((s) => s.id === "vitals:check-all-sources");
+    const vitalsDef = jobDefinitions.find((j) => j.name === "vitals:check-all-sources");
+    expect(vitals?.queueName).toBe("l9-web-vitals");
+    expect(vitals?.repeat).toEqual({ pattern: "0 */6 * * *" });
+    expect(vitals?.template).toEqual({
+      name: "vitals:check-all-sources",
+      data: { definition: vitalsDef },
+      opts: { removeOnComplete: { count: 100 }, removeOnFail: { count: 50 } },
+    });
+  });
+
+  it("removes the legacy repeatable entries a 5.x build left in each queue", async () => {
+    bull.legacyRepeatables.set("l9-web-vitals", [
+      { key: "vitals:check-all-sources::::0 */6 * * *" },
+      { key: "vitals:old-cron::::0 1 * * *" },
+    ]);
+
+    await new Scheduler().start();
+
+    expect(bull.removedRepeatableKeys).toEqual([
+      { queueName: "l9-web-vitals", key: "vitals:check-all-sources::::0 */6 * * *" },
+      { queueName: "l9-web-vitals", key: "vitals:old-cron::::0 1 * * *" },
+    ]);
+    // Removal happens before the scheduler is upserted on that queue.
+    expect(bull.schedulers.some((s) => s.queueName === "l9-web-vitals")).toBe(true);
   });
 
   it("starts each worker with concurrency 2 and a 5-per-minute limiter", async () => {
@@ -336,11 +378,10 @@ describe("discoverability jobs — verifier enabled, external-call jobs disabled
   });
 
   it("schedules the verifier on its cron and none of the disabled jobs", async () => {
-    bull.queueAdds.length = 0;
+    bull.schedulers.length = 0;
     await new Scheduler().start();
-    const repeats = bull.queueAdds.filter((a) => a.opts?.repeat);
-    expect(repeats.find((a) => a.name === VERIFIER)?.opts.repeat.pattern).toBe("30 */12 * * *");
-    const scheduled = repeats.map((a) => a.name);
+    expect(bull.schedulers.find((s) => s.id === VERIFIER)?.repeat.pattern).toBe("30 */12 * * *");
+    const scheduled = bull.schedulers.map((s) => s.id);
     for (const name of DISABLED_JOBS) expect(scheduled).not.toContain(name);
   });
 

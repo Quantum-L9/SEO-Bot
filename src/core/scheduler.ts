@@ -52,6 +52,34 @@ const logger = createModuleLogger("scheduler");
  */
 export { deterministicJobId, isBullMqSafeJobId } from "./job-id.js";
 
+/**
+ * Remove every legacy repeatable-job entry from a queue.
+ *
+ * Cron jobs used to be `queue.add(..., { repeat })`. BullMQ 6 removes that API
+ * and refuses to run against a queue that still holds legacy repeatable
+ * metadata, so the entries this scheduler created under 5.x must be gone before
+ * a 6.x process starts. Every repeatable in an `l9-*` queue was created by
+ * start(), and start() now recreates each enabled one as a job scheduler, so
+ * clearing them all loses nothing. A disabled job's old entry is removed too,
+ * which is what disabling it was meant to do.
+ *
+ * Delete this once a 5.x build with it has started against every Redis: the
+ * methods it calls do not exist in BullMQ 6.
+ */
+export async function removeLegacyRepeatables(queue: Queue): Promise<number> {
+  const legacy = await queue.getRepeatableJobs();
+  for (const entry of legacy) {
+    await queue.removeRepeatableByKey(entry.key);
+  }
+  if (legacy.length > 0) {
+    logger.info(
+      { queue: queue.name, removed: legacy.length },
+      "Removed legacy repeatable jobs (replaced by job schedulers)",
+    );
+  }
+  return legacy.length;
+}
+
 export function fanoutChildJobId(parentJobId: string, clientId: string): string {
   return deterministicJobId("child", parentJobId, clientId);
 }
@@ -326,19 +354,26 @@ export class Scheduler {
 
       if (!this.queues.has(queueName)) {
         const queue = new Queue(queueName, { connection: this.connection as ConnectionOptions });
+        await removeLegacyRepeatables(queue);
         this.queues.set(queueName, queue);
       }
 
       const queue = this.queues.get(queueName);
       if (!queue) throw new Error(`queue ${queueName} is not registered`);
 
-      await queue.add(
+      // A job scheduler keyed on the job name: re-running start() (every boot)
+      // updates the one scheduler in place instead of stacking a new repeatable
+      // entry, and a changed cron replaces the old one rather than leaving it.
+      await queue.upsertJobScheduler(
         jobDef.name,
-        { definition: jobDef },
+        { pattern: jobDef.cron },
         {
-          repeat: { pattern: jobDef.cron },
-          removeOnComplete: { count: 100 },
-          removeOnFail: { count: 50 },
+          name: jobDef.name,
+          data: { definition: jobDef },
+          opts: {
+            removeOnComplete: { count: 100 },
+            removeOnFail: { count: 50 },
+          },
         },
       );
 
