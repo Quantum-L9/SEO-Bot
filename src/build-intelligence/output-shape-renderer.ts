@@ -109,20 +109,38 @@ function ruleHint(state: RenderState, hint: FieldHint, path: string): void {
   if (text) state.rules.push(`${at(path)}: ${text}.`);
 }
 
-function enumOptions(schema: z.ZodEnum<[string, ...string[]]>): string[] {
-  return [...(schema.options as string[])];
+/** Enum options in declaration order, as the strings the model must emit. */
+function enumOptions(schema: z.ZodEnum): string[] {
+  return schema.options.map(String);
 }
 
-/** Variants of a discriminated union, in declaration order. */
-function unionVariants(
-  union: z.ZodDiscriminatedUnion<string, z.ZodDiscriminatedUnionOption<string>[]>,
-): z.ZodObject<z.ZodRawShape>[] {
-  return [...union.options] as z.ZodObject<z.ZodRawShape>[];
+/**
+ * Variants of a discriminated union, in declaration order. zod only builds a
+ * discriminated union from objects, so a non-object variant is drift.
+ */
+function unionVariants(union: z.ZodDiscriminatedUnion, path: string): z.ZodObject[] {
+  return union.options.map((variant) => {
+    if (!(variant instanceof z.ZodObject)) {
+      throw new OutputContractDriftError(`non-object union variant at ${at(path)}`);
+    }
+    return variant;
+  });
+}
+
+/** The one exact value a variant's discriminator literal accepts. */
+function discriminatorValue(variant: z.ZodObject, discriminator: string, path: string): string {
+  const field = variant.shape[discriminator];
+  if (!(field instanceof z.ZodLiteral) || field.values.size !== 1) {
+    throw new OutputContractDriftError(
+      `union variant at ${at(path)} has no single literal "${discriminator}" value`,
+    );
+  }
+  return String([...field.values][0]);
 }
 
 /** One example object per variant, plus the sentence naming the allowed values. */
 function renderUnion(
-  union: z.ZodDiscriminatedUnion<string, z.ZodDiscriminatedUnionOption<string>[]>,
+  union: z.ZodDiscriminatedUnion,
   hint: FieldHint,
   path: string,
   state: RenderState,
@@ -130,11 +148,9 @@ function renderUnion(
   if (hint !== undefined) {
     throw new OutputContractDriftError(`hints are not supported on union ${at(path)}`);
   }
-  const variants = unionVariants(union);
-  const discriminator = union.discriminator;
-  const values = variants.map((variant) =>
-    String((variant.shape[discriminator] as z.ZodLiteral<unknown>).value),
-  );
+  const variants = unionVariants(union, path);
+  const discriminator = union.def.discriminator;
+  const values = variants.map((variant) => discriminatorValue(variant, discriminator, path));
   state.rules.push(
     `${at(path)}: each entry is exactly one of the ${variants.length} example objects shown, ` +
       `chosen by its "${discriminator}" value, which must be exactly one of: ${values.join(", ")}. ` +
@@ -144,12 +160,12 @@ function renderUnion(
 }
 
 function renderArray(
-  schema: z.ZodArray<z.ZodTypeAny>,
+  schema: z.ZodArray,
   hint: FieldHint,
   path: string,
   state: RenderState,
 ): unknown[] {
-  const element = schema.element as z.ZodTypeAny;
+  const element = schema.element;
   const elementPath = `${path}[]`;
   if (element instanceof z.ZodString) return [placeholder(leafHint(hint, path))];
   if (element instanceof z.ZodEnum) {
@@ -172,7 +188,7 @@ function renderArray(
 }
 
 function renderNode(
-  schema: z.ZodTypeAny,
+  schema: z.core.$ZodType,
   hint: FieldHint,
   path: string,
   state: RenderState,
@@ -180,7 +196,7 @@ function renderNode(
 ): unknown {
   if (schema instanceof z.ZodOptional) {
     state.optional.push(at(path));
-    const inner = renderNode(schema.unwrap() as z.ZodTypeAny, hint, path, state);
+    const inner = renderNode(schema.unwrap(), hint, path, state);
     return typeof inner === "string" && inner.startsWith(STRING_PLACEHOLDER)
       ? `${inner} (optional)`
       : inner;
@@ -200,10 +216,13 @@ function renderNode(
     return 0;
   }
   if (schema instanceof z.ZodLiteral) {
+    if (schema.values.size !== 1) {
+      throw new OutputContractDriftError(`multi-value literal at ${at(path)} is unsupported`);
+    }
+    const value = [...schema.values][0];
     ruleHint(state, hint, path);
-    if (!discriminator)
-      state.rules.push(`${at(path)}: always exactly ${JSON.stringify(schema.value)}.`);
-    return exactValue(schema.value, path);
+    if (!discriminator) state.rules.push(`${at(path)}: always exactly ${JSON.stringify(value)}.`);
+    return exactValue(value, path);
   }
   if (schema instanceof z.ZodEnum) {
     const options = enumOptions(schema);
@@ -222,7 +241,7 @@ function renderNode(
 }
 
 function renderObject(
-  object: z.ZodObject<z.ZodRawShape>,
+  object: z.ZodObject,
   hint: FieldHint,
   path: string,
   state: RenderState,
@@ -243,7 +262,7 @@ function renderObject(
   const rendered: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(shape)) {
     rendered[key] = renderNode(
-      child as z.ZodTypeAny,
+      child,
       hint?.[key],
       childPath(path, key),
       state,
@@ -254,7 +273,7 @@ function renderObject(
 }
 
 function render(
-  schema: z.ZodTypeAny,
+  schema: z.ZodType,
   hints?: OutputShapeHints,
 ): {
   shape: unknown;
@@ -265,7 +284,7 @@ function render(
 }
 
 /** Render the prompt-facing example document of `schema`, with optional field guidance. */
-export function renderOutputShape(schema: z.ZodTypeAny, hints?: OutputShapeHints): unknown {
+export function renderOutputShape(schema: z.ZodType, hints?: OutputShapeHints): unknown {
   return render(schema, hints).shape;
 }
 
@@ -273,7 +292,7 @@ export function renderOutputShape(schema: z.ZodTypeAny, hints?: OutputShapeHints
  * The guidance that is not a value, one plain sentence each: allowed enum and
  * discriminator values, hints on non-string fields, and the optional fields.
  */
-export function renderOutputRules(schema: z.ZodTypeAny, hints?: OutputShapeHints): string[] {
+export function renderOutputRules(schema: z.ZodType, hints?: OutputShapeHints): string[] {
   const { state } = render(schema, hints);
   const optional = [...new Set(state.optional)];
   return [
@@ -291,28 +310,28 @@ export function renderOutputRules(schema: z.ZodTypeAny, hints?: OutputShapeHints
  * `[]` marking an array element (e.g. `faqs`, `sections[].blocks[].items`).
  * Used to tell a model where an unrecognized key actually belongs.
  */
-export function keyPlacements(schema: z.ZodTypeAny): ReadonlyMap<string, readonly string[]> {
+export function keyPlacements(schema: z.ZodType): ReadonlyMap<string, readonly string[]> {
   const placements = new Map<string, string[]>();
-  const visit = (node: z.ZodTypeAny, path: string): void => {
+  const visit = (node: z.core.$ZodType, path: string): void => {
     if (node instanceof z.ZodOptional) {
-      visit(node.unwrap() as z.ZodTypeAny, path);
+      visit(node.unwrap(), path);
       return;
     }
     if (node instanceof z.ZodArray) {
-      visit(node.element as z.ZodTypeAny, `${path}[]`);
+      visit(node.element, `${path}[]`);
       return;
     }
     if (node instanceof z.ZodDiscriminatedUnion) {
-      for (const variant of unionVariants(node)) visit(variant, path);
+      for (const variant of unionVariants(node, path)) visit(variant, path);
       return;
     }
     if (!(node instanceof z.ZodObject)) return;
-    for (const [key, child] of Object.entries(node.shape as z.ZodRawShape)) {
+    for (const [key, child] of Object.entries(node.shape)) {
       const at = childPath(path, key);
       const list = placements.get(key) ?? [];
       if (!list.includes(at)) list.push(at);
       placements.set(key, list);
-      visit(child as z.ZodTypeAny, at);
+      visit(child, at);
     }
   };
   visit(schema, "");
