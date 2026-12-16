@@ -550,7 +550,7 @@ export function routeActionPath(action: string): string | undefined {
   // Strip trailing slashes without a regex: CodeQL flags the equivalent
   // `/\/+$/` as a potential polynomial scan on attacker-shaped input.
   let end = path.length;
-  while (end > 1 && path.charCodeAt(end - 1) === 47) end -= 1;
+  while (end > 1 && path[end - 1] === "/") end -= 1;
   return path.slice(0, end);
 }
 /* ------------------------------------------------------------------ */
