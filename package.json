@@ -40,6 +40,7 @@
     "@fastify/cors": "^10.1.0",
     "@fastify/formbody": "^8.0.2",
     "@fastify/helmet": "^12.0.1",
+    "@fastify/rate-limit": "11.3.0",
     "@quantum-l9/bot-interop": "file:packages/bot-interop",
     "@quantum-l9/graphiti-memory-client": "file:packages/graphiti-memory-client",
     "@quantum-l9/infisical-config": "file:packages/infisical-config",
