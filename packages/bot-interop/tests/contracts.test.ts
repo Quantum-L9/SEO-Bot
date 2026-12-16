@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   assertWebsiteFactoryHandoffV3,
   buildSeoBotRegistrationAck,
+  DISCOVERABILITY_SITE_SPEC_SCHEMA,
   sealWebsiteFactoryHandoff,
   validateSeoBotRegistrationAck,
 } from "../src/index.js";
@@ -93,4 +94,82 @@ test("rejects duplicate acknowledgement probes", () => {
   const ack = buildSeoBotRegistrationAck(value, probes);
   ack.probes[3] = { name: "credential", ok: true };
   assert.throws(() => validateSeoBotRegistrationAck(ack), /must be unique/);
+});
+
+// Campaign 10 P-3 (bot-interop 1.9.0, additive): the handoff can carry the
+// discoverability site spec, exactly l9.discoverability-site-spec/v1, so
+// SEO-Bot's verifier judges the spec Website-Bot's gate judged.
+function siteSpec() {
+  return {
+    schema: "l9.discoverability-site-spec/v1" as const,
+    origin: "https://www.example.com",
+    pages: [
+      { path: "/", indexable: true },
+      { path: "/thank-you/", indexable: false },
+      { path: "/account/", indexable: false, protected: true, access: "vercel-password" },
+    ],
+    organization: { name: "Example", url: "https://www.example.com" },
+    website: { name: "Example", url: "https://www.example.com" },
+    blocked_crawlers: [],
+    aliases: ["example.com"],
+  };
+}
+
+function withSiteSpec(spec: unknown) {
+  const { integrity: _integrity, ...payload } = contract();
+  return { ...payload, discoverability_site_spec: spec };
+}
+
+test("seals a handoff carrying the discoverability site spec, inside the payload digest", () => {
+  const plain = contract();
+  const carrying = sealWebsiteFactoryHandoff(
+    withSiteSpec(siteSpec()) as Parameters<typeof sealWebsiteFactoryHandoff>[0],
+  );
+  assert.doesNotThrow(() => assertWebsiteFactoryHandoffV3(carrying));
+  assert.deepEqual(carrying.discoverability_site_spec, siteSpec());
+  assert.notEqual(carrying.integrity.payload_digest, plain.integrity.payload_digest);
+  assert.equal(DISCOVERABILITY_SITE_SPEC_SCHEMA, "l9.discoverability-site-spec/v1");
+  // Additive: a handoff without the field is unchanged and still valid.
+  assert.equal("discoverability_site_spec" in plain, false);
+});
+
+test("rejects a malformed discoverability site spec", () => {
+  for (const [mutate, pattern] of [
+    [(spec: ReturnType<typeof siteSpec>) => ({ ...spec, schema: "other/v1" }), /schema/],
+    [
+      (spec: ReturnType<typeof siteSpec>) => ({ ...spec, origin: "https://www.example.com/x" }),
+      /origin/,
+    ],
+    [
+      (spec: ReturnType<typeof siteSpec>) => ({ ...spec, origin: "http://www.example.com" }),
+      /origin/,
+    ],
+    [(spec: ReturnType<typeof siteSpec>) => ({ ...spec, pages: [] }), /pages/],
+    [
+      (spec: ReturnType<typeof siteSpec>) => ({
+        ...spec,
+        pages: [
+          { path: "/", indexable: true },
+          { path: "/", indexable: true },
+        ],
+      }),
+      /duplicate/,
+    ],
+    [
+      (spec: ReturnType<typeof siteSpec>) => ({
+        ...spec,
+        pages: [{ path: "/a/", indexable: true, protected: true }],
+      }),
+      /protected/,
+    ],
+    [(spec: ReturnType<typeof siteSpec>) => ({ ...spec, aliases: [""] }), /aliases/],
+  ] as Array<[(spec: ReturnType<typeof siteSpec>) => unknown, RegExp]>) {
+    assert.throws(
+      () =>
+        sealWebsiteFactoryHandoff(
+          withSiteSpec(mutate(siteSpec())) as Parameters<typeof sealWebsiteFactoryHandoff>[0],
+        ),
+      pattern,
+    );
+  }
 });

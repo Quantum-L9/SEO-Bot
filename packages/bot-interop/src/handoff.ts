@@ -10,6 +10,34 @@ export const DEFAULT_REQUIRED_PATHS = [
 
 export type KeywordPriority = "critical" | "high" | "medium" | "low";
 
+/** Schema id of the discoverability site spec (Website-Bot DISCOVERABILITY_SPEC.md). */
+export const DISCOVERABILITY_SITE_SPEC_SCHEMA = "l9.discoverability-site-spec/v1" as const;
+
+/**
+ * The discoverability site spec, exactly `l9.discoverability-site-spec/v1`
+ * (SEO-Bot src/modules/web-vitals/discoverability-site-spec.ts reads the same
+ * shape). Added in 1.9.0, additive: the spec Website-Bot's discoverability
+ * gate judged, handed to SEO-Bot so its verifier judges the same one. SEO-Bot's
+ * own extensions (search_console_property, capabilities) are not part of it.
+ */
+export interface DiscoverabilitySiteSpecV1 {
+  schema: typeof DISCOVERABILITY_SITE_SPEC_SCHEMA;
+  /** Bare https production origin, no path. */
+  origin: string;
+  pages: Array<{
+    path: string;
+    indexable: boolean;
+    protected?: boolean;
+    /** Access mechanism of a private page that ships in the artifact. */
+    access?: string;
+  }>;
+  organization?: Record<string, unknown>;
+  website?: Record<string, unknown>;
+  blocked_crawlers?: string[];
+  /** Other hosts the site serves or redirects through. */
+  aliases?: string[];
+}
+
 export interface WebsiteFactoryHandoffV3 {
   protocol: typeof WEBSITE_FACTORY_HANDOFF_PROTOCOL;
   schema_version: typeof WEBSITE_FACTORY_HANDOFF_VERSION;
@@ -56,6 +84,8 @@ export interface WebsiteFactoryHandoffV3 {
       required_paths: string[];
     };
   };
+  /** 1.9.0, additive: the discoverability site spec the release was gated against. */
+  discoverability_site_spec?: DiscoverabilitySiteSpecV1;
   proof: {
     receipt_id: string;
     receipt_status: "succeeded";
@@ -217,6 +247,66 @@ function assertHandoffProofAndIntegrity(contract: WebsiteFactoryHandoffV3): void
     throw new Error("handoff payload digest mismatch");
 }
 
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string" && item.length > 0);
+}
+
+function isPlainRecord(value: unknown): boolean {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function assertSiteSpecPage(page: Record<string, unknown>): void {
+  if (typeof page?.path !== "string" || !page.path.startsWith("/"))
+    throw new Error("discoverability_site_spec.pages[].path must start with /");
+  if (typeof page.indexable !== "boolean")
+    throw new Error(`discoverability_site_spec page ${page.path} needs indexable: boolean`);
+  if (page.protected !== undefined && typeof page.protected !== "boolean")
+    throw new Error(`discoverability_site_spec page ${page.path} protected must be boolean`);
+  if (page.protected && page.indexable)
+    throw new Error(
+      `discoverability_site_spec page ${page.path} cannot be protected and indexable`,
+    );
+  if (page.access !== undefined && (typeof page.access !== "string" || !page.access))
+    throw new Error(
+      `discoverability_site_spec page ${page.path} access must be a non-empty string`,
+    );
+}
+
+function assertSiteSpecPages(pages: unknown): void {
+  if (!Array.isArray(pages) || pages.length === 0)
+    throw new Error("discoverability_site_spec.pages must be a non-empty array");
+  const paths = new Set<string>();
+  for (const page of pages as Array<Record<string, unknown>>) {
+    assertSiteSpecPage(page);
+    const path = page.path as string;
+    if (paths.has(path)) throw new Error(`discoverability_site_spec has a duplicate page ${path}`);
+    paths.add(path);
+  }
+}
+
+function assertHandoffSiteSpec(contract: WebsiteFactoryHandoffV3): void {
+  const spec = contract.discoverability_site_spec;
+  if (spec === undefined) return;
+  if (!isPlainRecord(spec)) throw new Error("discoverability_site_spec must be an object");
+  if (spec.schema !== DISCOVERABILITY_SITE_SPEC_SCHEMA)
+    throw new Error(`discoverability_site_spec.schema must be ${DISCOVERABILITY_SITE_SPEC_SCHEMA}`);
+  let origin: URL;
+  try {
+    origin = new URL(spec.origin);
+  } catch {
+    throw new Error("discoverability_site_spec.origin must be an absolute URL");
+  }
+  if (origin.protocol !== "https:" || origin.origin !== spec.origin.replace(/\/$/, ""))
+    throw new Error("discoverability_site_spec.origin must be a bare https origin");
+  assertSiteSpecPages(spec.pages);
+  for (const key of ["organization", "website"] as const)
+    if (spec[key] !== undefined && !isPlainRecord(spec[key]))
+      throw new Error(`discoverability_site_spec.${key} must be an object`);
+  for (const key of ["blocked_crawlers", "aliases"] as const)
+    if (spec[key] !== undefined && !isStringList(spec[key]))
+      throw new Error(`discoverability_site_spec.${key} must be a list of non-empty strings`);
+}
+
 export function assertWebsiteFactoryHandoffV3(
   value: unknown,
 ): asserts value is WebsiteFactoryHandoffV3 {
@@ -225,5 +315,6 @@ export function assertWebsiteFactoryHandoffV3(
   assertHandoffIdentity(contract);
   assertHandoffSeo(contract);
   assertHandoffSite(contract);
+  assertHandoffSiteSpec(contract);
   assertHandoffProofAndIntegrity(contract);
 }
