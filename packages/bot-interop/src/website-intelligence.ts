@@ -827,7 +827,26 @@ export function assertIntelligenceArtifactIntegrity(artifact: WebsiteIntelligenc
 const CONCRETE_COLOR = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|color-mix|lab|lch|oklch|oklab)\s*\(/i;
 /** Raw expression markers: markup, CSS declarations/blocks, and embedded assets. */
 const RAW_MARKUP = /<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*)?>/;
-const RAW_CSS_BLOCK = /\{[^}:]*:[^}]*\}/;
+/**
+ * A `{ ... : ... }` block: a "{", then a ":" before the next "}", then that "}". This is what
+ * `/\{[^}:]*:[^}]*\}/` matched, scanned once instead of backtracking from every "{"
+ * (SonarCloud S8786).
+ */
+const RAW_CSS_BLOCK = {
+  test(value: string): boolean {
+    let opened = false;
+    let declared = false;
+    for (const char of value) {
+      if (char === "{") opened = true;
+      else if (char === ":" && opened) declared = true;
+      else if (char === "}") {
+        if (declared) return true;
+        opened = false;
+      }
+    }
+    return false;
+  },
+};
 const RAW_CSS_DECLARATION =
   /\b(?:color|background|background-color|background-image|font-family|font-size|border-radius|box-shadow|letter-spacing|line-height)\s*:/i;
 const RAW_ASSET_REF = /\burl\s*\(|\bdata:[a-z]+\//i;
