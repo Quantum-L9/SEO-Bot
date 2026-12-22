@@ -252,11 +252,12 @@ describe("build-intelligence — producer failure never becomes a fake success",
     const res = await postWith(
       new DataForSeoTaskError(
         "DataForSEO task error for \"roof repair\": Invalid Field: 'location_name'. (status 40501)",
+        40501,
       ),
     );
     expect(res.statusCode).toBe(422);
     expect(res.json().error).toBe("DATAFORSEO_TASK_ERROR");
-    // A message that names no provider status is not classed as transient.
+    // An error that carries no provider status is not classed as transient.
     const unnamed = await postWith(new DataForSeoTaskError("invalid location_name"));
     expect(unnamed.statusCode).toBe(422);
   });
@@ -265,6 +266,7 @@ describe("build-intelligence — producer failure never becomes a fake success",
     const res = await postWith(
       new DataForSeoTaskError(
         'DataForSEO task error for "roof repair": No Search Results. (status 40101, after 2 attempts)',
+        40101,
       ),
     );
     expect(res.statusCode).toBe(502);

@@ -7,6 +7,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,6 +21,9 @@ vi.mock("../../src/core/config.js", () => ({
     SEO_BOT_API_KEY: "machine-key",
     TRUST_PROXY: false,
     DASHBOARD_ALLOWED_ORIGINS: undefined,
+    DATAFORSEO_LOGIN: "dfs-login@example.test",
+    DATAFORSEO_PASSWORD: "dfs-pass-4c1e9a7b3d",
+    DATAFORSEO_TIMEOUT_MS: 90_000,
   }),
 }));
 
@@ -58,6 +62,12 @@ import { createDeepSeekBuildIntelligenceLlm } from "../../src/build-intelligence
 import { _resetRunEvidenceStore } from "../../src/build-intelligence/run-evidence-store.js";
 import { runIdFor } from "../../src/build-intelligence/run-llm-audit.js";
 import * as blueprint from "../../src/build-intelligence/seo-content-blueprint.js";
+import {
+  DataForSeoClient,
+  DataForSeoProviderAuthError,
+  DataForSeoTaskError,
+  DataForSeoUnavailableError,
+} from "../../src/services/dataforseo.js";
 import type { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 
 const AUTH = { authorization: "Bearer machine-key" };
@@ -484,6 +494,184 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
       batch: "global-intent",
       attempt: "repair",
     });
+  });
+});
+
+describe("build-intelligence — DataForSEO failures answer retryable statuses only when transient", () => {
+  const DFS_LOGIN = "dfs-login@example.test";
+  const DFS_PASSWORD = "dfs-pass-4c1e9a7b3d";
+  const DFS_BASIC = Buffer.from(`${DFS_LOGIN}:${DFS_PASSWORD}`).toString("base64");
+
+  function expectNoDataForSeoCredential(...texts: string[]): void {
+    for (const text of texts) {
+      expect(text).not.toContain(DFS_LOGIN);
+      expect(text).not.toContain(DFS_PASSWORD);
+      expect(text).not.toContain(DFS_BASIC);
+      expect(text).not.toMatch(/basic |authorization/i);
+    }
+  }
+
+  /** The error axios raises for a non-2xx reply; its config carries the sent header. */
+  function httpFailure(status: number, data: unknown = {}): AxiosError {
+    const config = {
+      headers: { Authorization: `Basic ${DFS_BASIC}` },
+    } as unknown as InternalAxiosRequestConfig;
+    return new AxiosError(
+      `Request failed with status code ${status}`,
+      "ERR_BAD_RESPONSE",
+      config,
+      {},
+      { status, statusText: "", headers: {}, config, data },
+    );
+  }
+
+  /** Drive the REAL DataForSEO client over a faked axios.post. No network call. */
+  function serpScenario(): void {
+    scenario.run = async () => {
+      await new DataForSeoClient(() => Promise.resolve()).getOrganicSerp({ keyword: "roofing" });
+      throw new Error("unreachable");
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([401, 403])(
+    "maps a refused DataForSEO login (HTTP %i) to a non-retryable 500 DATAFORSEO_PROVIDER_AUTH_FAILED with no credential text",
+    async (status) => {
+      const post = vi.spyOn(axios, "post").mockRejectedValue(
+        // The provider's own body echoes the login; it is never relayed.
+        httpFailure(status, { status_message: `not authorized: ${DFS_LOGIN} / ${DFS_PASSWORD}` }),
+      );
+      serpScenario();
+      const res = await postBlueprint();
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toMatchObject({
+        error: "DATAFORSEO_PROVIDER_AUTH_FAILED",
+        provider_fault: "credential",
+        retryable: false,
+      });
+      expect(res.json().message).toContain(`status code ${status}`);
+      // A refused login is not retried: one billable dispatch.
+      expect(post).toHaveBeenCalledTimes(1);
+      expectNoDataForSeoCredential(res.body, (await attempts()).body);
+    },
+  );
+
+  it("maps a login refused in the reply body (top-level status 40100) to the same non-retryable 500", async () => {
+    vi.spyOn(axios, "post").mockResolvedValue({
+      data: { status_code: 40100, status_message: "You are not authorized." },
+    });
+    serpScenario();
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DATAFORSEO_PROVIDER_AUTH_FAILED",
+      provider_fault: "credential",
+      retryable: false,
+    });
+    expectNoDataForSeoCredential(res.body);
+  });
+
+  it("maps an account the operator must fix (top-level status 40210) to a non-retryable 500 DATAFORSEO_UNAVAILABLE", async () => {
+    vi.spyOn(axios, "post").mockResolvedValue({
+      data: { status_code: 40210, status_message: "Insufficient Funds." },
+    });
+    serpScenario();
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DATAFORSEO_UNAVAILABLE",
+      provider_fault: "configuration",
+      retryable: false,
+    });
+  });
+
+  it("maps another permanent HTTP refusal (404) to a non-retryable 500 request_refused", async () => {
+    const post = vi.spyOn(axios, "post").mockRejectedValue(httpFailure(404));
+    serpScenario();
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DATAFORSEO_UNAVAILABLE",
+      provider_fault: "request_refused",
+      retryable: false,
+    });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([429, 500, 503])(
+    "keeps 502 DATAFORSEO_UNAVAILABLE for a transient provider status (HTTP %i)",
+    async (status) => {
+      vi.spyOn(axios, "post").mockRejectedValue(httpFailure(status));
+      serpScenario();
+      const res = await postBlueprint();
+      expect(res.statusCode).toBe(502);
+      expect(res.json()).toMatchObject({ error: "DATAFORSEO_UNAVAILABLE" });
+      expect(res.json().retryable).toBeUndefined();
+      expect(res.json().provider_fault).toBeUndefined();
+      expectNoDataForSeoCredential(res.body);
+    },
+  );
+
+  it("keeps 502 DATAFORSEO_UNAVAILABLE for a timeout", async () => {
+    const post = vi
+      .spyOn(axios, "post")
+      .mockRejectedValue(new AxiosError("timeout of 90000ms exceeded", "ECONNABORTED"));
+    serpScenario();
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toMatchObject({ error: "DATAFORSEO_UNAVAILABLE" });
+    expect(res.json().retryable).toBeUndefined();
+    // The client's own bounded transport retry, then the answer.
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps 502 for a transient top-level status (40202 rate limit)", async () => {
+    vi.spyOn(axios, "post").mockResolvedValue({
+      data: { status_code: 40202, status_message: "Rate limit exceeded." },
+    });
+    serpScenario();
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(502);
+    expect(res.json().error).toBe("DATAFORSEO_UNAVAILABLE");
+  });
+
+  it("classes a task failure by its typed status, never by its message", async () => {
+    const answer = async (error: Error) => {
+      scenario.run = async () => {
+        throw error;
+      };
+      return postBlueprint();
+    };
+    // Typed transient status, message that names none.
+    const transient = await answer(new DataForSeoTaskError("task failed", 40101));
+    expect(transient.statusCode).toBe(502);
+    expect(transient.json().error).toBe("DATAFORSEO_TASK_ERROR");
+    // A message that names a transient status does not make the failure one.
+    const named = await answer(new DataForSeoTaskError("task failed (status 40101)", 40501));
+    expect(named.statusCode).toBe(422);
+    const untyped = await answer(new DataForSeoTaskError("task failed (status 40101)"));
+    expect(untyped.statusCode).toBe(422);
+    // The real client sets the status where it raises the error.
+    vi.spyOn(axios, "post").mockResolvedValue({
+      data: {
+        status_code: 20000,
+        tasks: [{ status_code: 40101, status_message: "Internal SE Server Error.", result: null }],
+      },
+    });
+    serpScenario();
+    const real = await postBlueprint();
+    expect(real.statusCode).toBe(502);
+    expect(real.json().message).toContain("(status 40101, after 3 attempts)");
+  });
+
+  it("types the errors the mapping reads", () => {
+    const auth = new DataForSeoProviderAuthError("refused", { httpStatus: 401 });
+    expect(auth).toBeInstanceOf(DataForSeoUnavailableError);
+    expect(auth).toMatchObject({ retryable: false, providerFault: "credential", httpStatus: 401 });
+    expect(new DataForSeoUnavailableError("connect ETIMEDOUT").retryable).toBe(true);
   });
 });
 

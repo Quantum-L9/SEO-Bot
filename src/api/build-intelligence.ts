@@ -938,12 +938,6 @@ function transportFailure(error: DeepSeekTransportError): ProducerFailure {
   });
 }
 
-/** The provider's task status in a DataForSeoTaskError message, when it names one. */
-function taskStatusOf(error: DataForSeoTaskError): number | undefined {
-  const match = /\(status (\d+)/.exec(error.message);
-  return match ? Number(match[1]) : undefined;
-}
-
 /**
  * Classify a producer failure into a stable HTTP status and a typed body. A
  * producer failure is NEVER answered with a fabricated success: every branch
@@ -1039,8 +1033,14 @@ function classifyProducerError(error: unknown, recorder: LlmRunRecorder): Produc
  */
 function typedProducerFailure(error: unknown): ProducerFailure | null {
   // Upstream evidence provider is unreachable or refused the request.
+  // Website-Bot re-runs the paid leg on 502, so 502 is answered only when the
+  // DataForSEO client classed the failure as transient (timeout, network, 429,
+  // 5xx). A refused login or another permanent refusal is a non-retryable 500.
+  // The body carries the code and the status-naming message, never the login.
   if (error instanceof DataForSeoUnavailableError) {
-    return failure(502, { error: error.code, message: error.message });
+    const body = { error: error.code, message: error.message };
+    if (error.retryable) return failure(502, body);
+    return failure(500, { ...body, provider_fault: error.providerFault, retryable: false });
   }
   if (error instanceof DeepSeekTransportError) return transportFailure(error);
   // Provider reached, but the individual task failed. The DataForSEO client
@@ -1048,7 +1048,7 @@ function typedProducerFailure(error: unknown): ProducerFailure | null {
   // that is still transient stays a retryable 502, any other is the same
   // answer for the same request.
   if (error instanceof DataForSeoTaskError) {
-    return failure(isRetryableTaskStatus(taskStatusOf(error)) ? 502 : 422, {
+    return failure(isRetryableTaskStatus(error.status) ? 502 : 422, {
       error: error.code,
       message: error.message,
     });

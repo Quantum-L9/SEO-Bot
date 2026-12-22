@@ -28,16 +28,23 @@ vi.mock("../../src/core/config.js", () => ({ getConfig: () => config }));
 
 import {
   DataForSeoClient,
+  DataForSeoProviderAuthError,
   DataForSeoTaskError,
   DataForSeoUnavailableError,
   failureClass,
   isRetryableTaskStatus,
   isRetryableTransportFailure,
   normalizeSerpDatetime,
+  providerFaultOfHttpStatus,
+  providerFaultOfStatusCode,
   retryAfterDelayMs,
 } from "../../src/services/dataforseo.js";
 
-beforeEach(() => post.mockReset());
+// Braces matter: a hook that returns the mock hands vitest a teardown function,
+// which would call `post` once more after each test.
+beforeEach(() => {
+  post.mockReset();
+});
 
 describe("DataForSeoClient.getOrganicSerp", () => {
   it("returns organic-only items with canonical domains and provider datetime", async () => {
@@ -364,6 +371,109 @@ describe("DataForSeoClient search-engine task errors (40101)", () => {
     for (const status of [20000, 40000, 40006, 40106, 40501, undefined]) {
       expect(isRetryableTaskStatus(status)).toBe(false);
     }
+  });
+});
+
+describe("DataForSeoClient typed failure classification", () => {
+  const httpError = (status: number, data: unknown = {}) =>
+    axiosError(`Request failed with status code ${status}`, {
+      response: { status, headers: {}, data },
+    });
+  const failureOf = async (run: Promise<unknown>): Promise<unknown> =>
+    run.then(
+      () => {
+        throw new Error("expected a failure");
+      },
+      (error: unknown) => error,
+    );
+
+  it("sets the task status on the error it raises, message unchanged", async () => {
+    post.mockResolvedValue({
+      data: {
+        status_code: 20000,
+        tasks: [{ status_code: 40501, status_message: "Invalid Field.", result: null }],
+      },
+    });
+    const error = await failureOf(new DataForSeoClient().getOrganicSerp({ keyword: "x" }));
+    expect(error).toBeInstanceOf(DataForSeoTaskError);
+    expect(error).toMatchObject({
+      status: 40501,
+      message: 'DataForSEO task error for "x": Invalid Field. (status 40501)',
+    });
+    expect(isRetryableTaskStatus((error as DataForSeoTaskError).status)).toBe(false);
+    expect(new DataForSeoTaskError("task failed (status 40101)").status).toBeUndefined();
+  });
+
+  it.each([401, 403])(
+    "raises a non-retryable auth error for HTTP %i, once, without the login",
+    async (status) => {
+      post.mockRejectedValue(
+        httpError(status, { status_message: `bad login ${config.DATAFORSEO_PASSWORD}` }),
+      );
+      const c = new DataForSeoClient();
+      const error = await failureOf(c.getOrganicSerp({ keyword: "x" }));
+      expect(error).toBeInstanceOf(DataForSeoProviderAuthError);
+      expect(error).toBeInstanceOf(DataForSeoUnavailableError);
+      expect(error).toMatchObject({
+        code: "DATAFORSEO_PROVIDER_AUTH_FAILED",
+        retryable: false,
+        providerFault: "credential",
+        httpStatus: status,
+      });
+      const text = `${(error as Error).message} ${JSON.stringify(error)} ${JSON.stringify(c.getProviderAttemptLog())}`;
+      expect(text).not.toContain(String(config.DATAFORSEO_PASSWORD));
+      expect(text).not.toContain(String(config.DATAFORSEO_LOGIN));
+      expect(text).not.toMatch(/basic |authorization/i);
+      expect(post).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps a 503 and a timeout retryable under the unchanged code", async () => {
+    for (const failure of [
+      httpError(503),
+      axiosError("timeout of 90000ms exceeded", { code: "ECONNABORTED" }),
+    ]) {
+      post.mockReset();
+      post.mockRejectedValue(failure);
+      const error = await failureOf(
+        new DataForSeoClient(() => Promise.resolve()).getOrganicSerp({ keyword: "x" }),
+      );
+      expect(error).not.toBeInstanceOf(DataForSeoProviderAuthError);
+      expect(error).toMatchObject({
+        code: "DATAFORSEO_UNAVAILABLE",
+        retryable: true,
+        providerFault: undefined,
+      });
+    }
+  });
+
+  it("classifies a top-level status code in the reply body", async () => {
+    const cases: Array<[number, string, boolean, string | undefined]> = [
+      [40100, "DATAFORSEO_PROVIDER_AUTH_FAILED", false, "credential"],
+      [40210, "DATAFORSEO_UNAVAILABLE", false, "configuration"],
+      [40400, "DATAFORSEO_UNAVAILABLE", false, "request_refused"],
+      [40202, "DATAFORSEO_UNAVAILABLE", true, undefined],
+      [50301, "DATAFORSEO_UNAVAILABLE", true, undefined],
+    ];
+    for (const [status, code, retryable, providerFault] of cases) {
+      post.mockReset();
+      post.mockResolvedValue({ data: { status_code: status, status_message: "m" } });
+      const error = await failureOf(new DataForSeoClient().getOrganicSerp({ keyword: "x" }));
+      expect(error).toMatchObject({ code, retryable, providerFault, providerStatus: status });
+      expect((error as Error).message).toBe(`DataForSEO error: m (status ${status})`);
+    }
+  });
+
+  it("maps HTTP and provider statuses to a permanent fault or none", () => {
+    expect(providerFaultOfHttpStatus(401)).toBe("credential");
+    expect(providerFaultOfHttpStatus(402)).toBe("configuration");
+    expect(providerFaultOfHttpStatus(400)).toBe("request_refused");
+    for (const status of [408, 429, 500, 502, 503, 504]) {
+      expect(providerFaultOfHttpStatus(status)).toBeUndefined();
+    }
+    expect(providerFaultOfStatusCode(undefined)).toBeUndefined();
+    expect(providerFaultOfStatusCode(50000)).toBeUndefined();
+    expect(providerFaultOfStatusCode(50100)).toBe("request_refused");
   });
 });
 
