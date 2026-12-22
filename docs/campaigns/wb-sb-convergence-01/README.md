@@ -26,14 +26,14 @@ is `docs/campaigns/wb-sb-convergence-01/README.md` in that repository (#517).
 | F5  | High     | A failed re-registration deactivated a verified client and overwrote its config.               | SB    | Fixed, SEO-Bot #229                 |
 | F6  | Med      | Surveillance activation was gated on a write probe that assumes hand-editable source.          | SB    | Fixed, SEO-Bot #229                 |
 | F7  | High     | Website-Bot's default credential reference was outside SEO-Bot's allow-list.                   | SB    | Fixed, SEO-Bot #229                 |
-| F8  | Med      | A timed-out paid POST was re-sent; SEO-Bot returned deterministic failures as 502/503.         | WB+SB | Fixed, #515 and SEO-Bot #230        |
+| F8  | Med      | A timed-out paid POST was re-sent; SEO-Bot returned deterministic failures as 502/503.         | WB+SB | Fixed, #515 and SEO-Bot #232        |
 | F9  | Med      | Website-Bot accepted artifacts without checking type, schema, producer, client or build.       | WB    | Fixed, #515                         |
 | F10 | High     | The parity validator ran in no CI path in either repository.                                   | both  | Fixed, Website-Bot #517 and this PR |
 | F11 | Med      | The handoff JSON schema rejected Website-Bot's own handoff; the lock named a nonexistent file. | WB    | Fixed, Website-Bot #517             |
 | F12 | Med      | A re-emitted handoff got a new digest and re-queued paid baselines.                            | WB+SB | Fixed, #516 and SEO-Bot #229        |
 | F13 | Med      | Discoverability surveillance was not reconciled at registration.                               | SB    | Fixed, SEO-Bot #229                 |
-| F14 | Med      | FAQ optimization looked up the content plan under the wrong client id.                         | SB    | Fixed, SEO-Bot #230                 |
-| F15 | Low      | Redundant second preflight; missing-API-key status mismatch; unbounded preflight files.        | WB/SB | Fixed, #515, SEO-Bot #229, #230     |
+| F14 | Med      | FAQ optimization looked up the content plan under the wrong client id.                         | SB    | Fixed, SEO-Bot #232                 |
+| F15 | Low      | Redundant second preflight; missing-API-key status mismatch; unbounded preflight files.        | WB/SB | Fixed, #515, SEO-Bot #229, #232     |
 | F16 | Low      | Stale documents: unrelated `website_factory_integration.yaml`, obsolete publish workflow.      | both  | Fixed, Website-Bot #517 and this PR |
 
 ## Before and after
@@ -87,7 +87,7 @@ Website-Bot branch. SEO-Bot adds one `package.json` script entry
 | ----------- | ------- | ---------------------------------------- | --------- |
 | SEO-Bot     | #228    | Retire site-source mutation              | `main`    |
 | SEO-Bot     | #229    | Registration correctness                 | `main`    |
-| SEO-Bot     | #230    | Error classification and lookups         | `main`    |
+| SEO-Bot     | #232    | Error classification and lookups         | `main`    |
 | SEO-Bot     | this PR | Contract hygiene                         | `main`    |
 | Website-Bot | #515    | Resume independence, intelligence client | #511 head |
 | Website-Bot | #516    | Registration decoupled from publication  | #515      |
