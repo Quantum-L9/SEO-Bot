@@ -651,9 +651,10 @@ describe("build-intelligence — DataForSEO failures answer retryable statuses o
     expect(transient.json().error).toBe("DATAFORSEO_TASK_ERROR");
     // A message that names a transient status does not make the failure one.
     const named = await answer(new DataForSeoTaskError("task failed (status 40101)", 40501));
-    expect(named.statusCode).toBe(422);
+    expect(named.statusCode).toBe(500);
+    expect(named.json()).toMatchObject({ provider_fault: "request_refused", retryable: false });
     const untyped = await answer(new DataForSeoTaskError("task failed (status 40101)"));
-    expect(untyped.statusCode).toBe(422);
+    expect(untyped.statusCode).toBe(500);
     // The real client sets the status where it raises the error.
     vi.spyOn(axios, "post").mockResolvedValue({
       data: {

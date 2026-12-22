@@ -248,18 +248,22 @@ describe("build-intelligence — producer failure never becomes a fake success",
 
   // A caller re-runs the whole paid leg on 502: a task the provider refuses
   // for this request (bad location) is deterministic, so it is not a 502.
-  it("maps a deterministic task-level provider error to 422 DATAFORSEO_TASK_ERROR", async () => {
+  it("maps a deterministic task-level provider error to a non-retryable 500 DATAFORSEO_TASK_ERROR", async () => {
     const res = await postWith(
       new DataForSeoTaskError(
         "DataForSEO task error for \"roof repair\": Invalid Field: 'location_name'. (status 40501)",
         40501,
       ),
     );
-    expect(res.statusCode).toBe(422);
-    expect(res.json().error).toBe("DATAFORSEO_TASK_ERROR");
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DATAFORSEO_TASK_ERROR",
+      provider_fault: "request_refused",
+      retryable: false,
+    });
     // An error that carries no provider status is not classed as transient.
     const unnamed = await postWith(new DataForSeoTaskError("invalid location_name"));
-    expect(unnamed.statusCode).toBe(422);
+    expect(unnamed.statusCode).toBe(500);
   });
 
   it("keeps 502 for a task status the provider classes as transient", async () => {
@@ -273,10 +277,14 @@ describe("build-intelligence — producer failure never becomes a fake success",
     expect(res.json().error).toBe("DATAFORSEO_TASK_ERROR");
   });
 
-  it("maps malformed SERP evidence to 422 SERP_EVIDENCE_INVALID", async () => {
+  it("maps malformed SERP evidence to a non-retryable 500 SERP_EVIDENCE_INVALID", async () => {
     const res = await postWith(new SerpEvidenceInvalidError("no usable rank"));
-    expect(res.statusCode).toBe(422);
-    expect(res.json().error).toBe("SERP_EVIDENCE_INVALID");
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "SERP_EVIDENCE_INVALID",
+      provider_fault: "request_refused",
+      retryable: false,
+    });
   });
 
   it("maps a truncated LLM reply to 422 LLM_OUTPUT_TRUNCATED, not 500, with measurements only", async () => {

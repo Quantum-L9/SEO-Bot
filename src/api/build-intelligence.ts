@@ -1046,17 +1046,25 @@ function typedProducerFailure(error: unknown): ProducerFailure | null {
   // Provider reached, but the individual task failed. The DataForSEO client
   // has already retried a task status the provider classes as transient; one
   // that is still transient stays a retryable 502, any other is the same
-  // answer for the same request.
+  // answer for the same request. That answer is a provider-side fault, not a
+  // defect in the caller's spec facts or contract, so it is the typed
+  // non-retryable 500 and never a 422 (Website-Bot reads every 422 as
+  // rejected content).
   if (error instanceof DataForSeoTaskError) {
-    return failure(isRetryableTaskStatus(error.status) ? 502 : 422, {
-      error: error.code,
-      message: error.message,
-    });
+    const body = { error: error.code, message: error.message };
+    if (isRetryableTaskStatus(error.status)) return failure(502, body);
+    return failure(500, { ...body, provider_fault: "request_refused", retryable: false });
   }
   // The task succeeded and its payload is not usable ranking evidence:
   // deterministic for this request, so asking again buys the same payload.
+  // The payload is the provider's, so this is the same non-retryable 500.
   if (error instanceof SerpEvidenceInvalidError) {
-    return failure(422, { error: error.code, message: error.message });
+    return failure(500, {
+      error: error.code,
+      message: error.message,
+      provider_fault: "request_refused",
+      retryable: false,
+    });
   }
   // The upstream model stopped at its output cap. The same request stops at
   // the same cap, so it is answered like an output budget the request cannot
