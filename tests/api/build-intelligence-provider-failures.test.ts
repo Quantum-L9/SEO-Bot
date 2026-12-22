@@ -22,7 +22,7 @@ vi.mock("../../src/core/config.js", () => ({
     TRUST_PROXY: false,
     DASHBOARD_ALLOWED_ORIGINS: undefined,
     DATAFORSEO_LOGIN: "dfs-login@example.test",
-    DATAFORSEO_PASSWORD: "dfs-pass-4c1e9a7b3d",
+    DATAFORSEO_PASSWORD: "fixture-password",
     DATAFORSEO_TIMEOUT_MS: 90_000,
   }),
 }));
@@ -499,7 +499,7 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
 
 describe("build-intelligence — DataForSEO failures answer retryable statuses only when transient", () => {
   const DFS_LOGIN = "dfs-login@example.test";
-  const DFS_PASSWORD = "dfs-pass-4c1e9a7b3d";
+  const DFS_PASSWORD = "fixture-password";
   const DFS_BASIC = Buffer.from(`${DFS_LOGIN}:${DFS_PASSWORD}`).toString("base64");
 
   function expectNoDataForSeoCredential(...texts: string[]): void {
