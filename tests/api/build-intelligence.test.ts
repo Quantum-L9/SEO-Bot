@@ -4,7 +4,9 @@
  * status: active
  */
 
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -244,19 +246,48 @@ describe("build-intelligence — producer failure never becomes a fake success",
     expect(res.json().error).toBe("DATAFORSEO_UNAVAILABLE");
   });
 
-  it("maps a task-level provider error to 502 DATAFORSEO_TASK_ERROR", async () => {
-    const res = await postWith(new DataForSeoTaskError("invalid location_name"));
+  // A caller re-runs the whole paid leg on 502: a task the provider refuses
+  // for this request (bad location) is deterministic, so it is not a 502.
+  it("maps a deterministic task-level provider error to a non-retryable 500 DATAFORSEO_TASK_ERROR", async () => {
+    const res = await postWith(
+      new DataForSeoTaskError(
+        "DataForSEO task error for \"roof repair\": Invalid Field: 'location_name'. (status 40501)",
+        40501,
+      ),
+    );
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DATAFORSEO_TASK_ERROR",
+      provider_fault: "request_refused",
+      retryable: false,
+    });
+    // An error that carries no provider status is not classed as transient.
+    const unnamed = await postWith(new DataForSeoTaskError("invalid location_name"));
+    expect(unnamed.statusCode).toBe(500);
+  });
+
+  it("keeps 502 for a task status the provider classes as transient", async () => {
+    const res = await postWith(
+      new DataForSeoTaskError(
+        'DataForSEO task error for "roof repair": No Search Results. (status 40101, after 2 attempts)',
+        40101,
+      ),
+    );
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toBe("DATAFORSEO_TASK_ERROR");
   });
 
-  it("maps malformed SERP evidence to 502 SERP_EVIDENCE_INVALID", async () => {
+  it("maps malformed SERP evidence to a non-retryable 500 SERP_EVIDENCE_INVALID", async () => {
     const res = await postWith(new SerpEvidenceInvalidError("no usable rank"));
-    expect(res.statusCode).toBe(502);
-    expect(res.json().error).toBe("SERP_EVIDENCE_INVALID");
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "SERP_EVIDENCE_INVALID",
+      provider_fault: "request_refused",
+      retryable: false,
+    });
   });
 
-  it("maps a truncated LLM reply to 502 LLM_OUTPUT_TRUNCATED, not 500, with measurements only", async () => {
+  it("maps a truncated LLM reply to 422 LLM_OUTPUT_TRUNCATED, not 500, with measurements only", async () => {
     const res = await postWith(
       new LlmOutputTruncatedError({
         operation: "SEO_CONTENT_BLUEPRINT",
@@ -268,7 +299,7 @@ describe("build-intelligence — producer failure never becomes a fake success",
         responseLength: 65_000,
       }),
     );
-    expect(res.statusCode).toBe(502);
+    expect(res.statusCode).toBe(422);
     const body = res.json();
     expect(body.error).toBe("LLM_OUTPUT_TRUNCATED");
     // No model output is echoed: the body is the code plus the measured message.
@@ -444,6 +475,39 @@ describe("GET /api/build-intelligence/preflight", () => {
     const serialized = res.body;
     expect(serialized).not.toContain("machine-key");
     expect(serialized).not.toContain("op-key");
+  });
+
+  it("keeps a bounded number of preflight evidence files, the newest ones", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "bi-preflight-evidence-"));
+    const dir = join(cwd, ".l9", "build-intelligence");
+    vi.spyOn(process, "cwd").mockReturnValue(cwd);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-01T00:00:00.000Z") });
+    try {
+      mkdirSync(dir, { recursive: true });
+      // Another kind's evidence and an unrelated file are never pruned.
+      writeFileSync(join(dir, "llm-audit-2026-01-01T00-00-00-000Z.json"), "{}\n");
+      writeFileSync(join(dir, "preflight-notes.txt"), "kept\n");
+      for (let call = 0; call < 25; call++) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 11, 1, 0, call, 0)));
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/build-intelligence/preflight",
+          headers: AUTH,
+        });
+        expect(res.statusCode).toBe(200);
+      }
+      const names = readdirSync(dir).sort();
+      const preflight = names.filter((name) => /^preflight-.*\.json$/.test(name));
+      expect(preflight).toHaveLength(20);
+      expect(preflight[0]).toBe("preflight-2026-12-01T00-05-00-000Z.json");
+      expect(preflight.at(-1)).toBe("preflight-2026-12-01T00-24-00-000Z.json");
+      expect(names).toContain("llm-audit-2026-01-01T00-00-00-000Z.json");
+      expect(names).toContain("preflight-notes.txt");
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
 

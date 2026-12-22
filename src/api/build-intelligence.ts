@@ -27,7 +27,14 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path, { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -60,9 +67,11 @@ import {
 import {
   BudgetExhaustedError,
   DeepSeekOutputTruncatedError,
+  DeepSeekProviderAuthError,
   DeepSeekTransportError,
   type ProviderFailureSite,
   ProviderRequestError,
+  SpendLedgerIoError,
   TaskValidationError,
 } from "../build-intelligence/deepseek-llm.js";
 import { judgeEnforcement } from "../build-intelligence/judge-enforcement.js";
@@ -144,6 +153,7 @@ const BOT_INTEROP_VERSION: string = versionAt(scopedPkgPath("@quantum-l9", "bot-
 import {
   DataForSeoTaskError,
   DataForSeoUnavailableError,
+  isRetryableTaskStatus,
   SerpEvidenceInvalidError,
 } from "../services/dataforseo.js";
 
@@ -708,6 +718,22 @@ export async function registerBuildIntelligenceRoutes(app: FastifyInstance): Pro
 }
 
 /**
+/** Preflight evidence files kept; a caller polling preflight cannot fill the disk. */
+const AUDIT_EVIDENCE_KEEP = 20;
+
+/**
+ * Remove all but the newest AUDIT_EVIDENCE_KEEP files of one kind. The stamp in
+ * the name is an ISO time, so name order is age order.
+ */
+function pruneAuditEvidence(dir: string, kind: "preflight"): void {
+  const pattern = new RegExp(`^${kind}-\\d{4}-\\d{2}-\\d{2}T[\\d-]+Z\\.json$`);
+  const stale = readdirSync(dir)
+    .filter((name) => pattern.test(name))
+    .sort()
+    .slice(0, -AUDIT_EVIDENCE_KEEP);
+  for (const name of stale) unlinkSync(path.join(dir, name));
+}
+
 /**
  * Persist audit/preflight evidence under `.l9/build-intelligence/` (gitignored)
  * so the golden oracle can attach disk evidence without changing the sealed
@@ -724,6 +750,9 @@ function persistAuditEvidence(kind: "preflight" | "llm-audit", value: unknown): 
       `${JSON.stringify(value, null, 2)}\n`,
       "utf8",
     );
+    // Preflight is written once per call with no natural bound; an llm-audit
+    // file is one run's evidence and is kept.
+    if (kind === "preflight") pruneAuditEvidence(dir, kind);
   } catch (error) {
     logger.warn(
       { kind, error: error instanceof Error ? error.message : String(error) },
@@ -886,6 +915,30 @@ function failure(status: number, body: Record<string, unknown>): ProducerFailure
 }
 
 /**
+ * A reply cut at the provider's output cap. Re-sending the request re-runs a
+ * paid leg into the same cap, so the status is one callers do not retry.
+ */
+const TRUNCATED_STATUS = 422;
+
+/**
+ * A DeepSeek transport failure. Callers (Website-Bot) re-run the whole paid
+ * leg on 429/502/503/504, so 502 is answered only when the client's own
+ * classification says the request could succeed if sent again. A refused
+ * credential and any other permanent provider status are a non-retryable 500.
+ * The body carries the error's code, message and site only: the message names
+ * the provider status and operation, never a credential or a header.
+ */
+function transportFailure(error: DeepSeekTransportError): ProducerFailure {
+  const body = { error: error.code, message: error.message, ...siteFields(error.site) };
+  if (error.retryable) return failure(502, body);
+  return failure(500, {
+    ...body,
+    provider_fault: error instanceof DeepSeekProviderAuthError ? "credential" : "request_refused",
+    retryable: false,
+  });
+}
+
+/**
  * Classify a producer failure into a stable HTTP status and a typed body. A
  * producer failure is NEVER answered with a fabricated success: every branch
  * here is a 4xx/5xx. Provider failures carry the failing operation and batch.
@@ -899,7 +952,7 @@ function classifyProducerError(error: unknown, recorder: LlmRunRecorder): Produc
   // measurements only, never model output.
   if (error instanceof DeepSeekOutputTruncatedError) {
     return {
-      status: 502,
+      status: TRUNCATED_STATUS,
       body: {
         error: error.code,
         message: error.message,
@@ -913,22 +966,35 @@ function classifyProducerError(error: unknown, recorder: LlmRunRecorder): Produc
       },
     };
   }
-  if (error instanceof DeepSeekTransportError) {
-    return {
-      status: 502,
-      body: { error: error.code, message: error.message, ...siteFields(error.site) },
-    };
-  }
+  if (error instanceof DeepSeekTransportError) return transportFailure(error);
   if (error instanceof BudgetExhaustedError) {
     return {
       status: 402,
       body: { error: error.code, message: error.message, ...siteFields(error.site) },
     };
   }
-  if (error instanceof ProviderRequestError || error instanceof TaskValidationError) {
+  // The local spend ledger could not be read or written: infrastructure that
+  // can recover on its own, so the caller may try again.
+  if (error instanceof SpendLedgerIoError) {
     return {
       status: 503,
       body: { error: error.code, message: error.message, ...siteFields(error.site) },
+    };
+  }
+  // The provider is not configured, or its configuration is invalid
+  // (PROVIDER_NOT_CONFIGURED, DEEPSEEK_PROVIDER_CONFIG_INVALID). Nothing was
+  // dispatched and the same request fails the same way until an operator
+  // fixes the deployment: a server-side fault that is never retried.
+  if (error instanceof ProviderRequestError || error instanceof TaskValidationError) {
+    return {
+      status: 500,
+      body: {
+        error: error.code,
+        message: error.message,
+        ...siteFields(error.site),
+        provider_fault: "configuration",
+        retryable: false,
+      },
     };
   }
   if (error instanceof SeoContentBlueprintBatchInvalidError) {
@@ -967,21 +1033,45 @@ function classifyProducerError(error: unknown, recorder: LlmRunRecorder): Produc
  */
 function typedProducerFailure(error: unknown): ProducerFailure | null {
   // Upstream evidence provider is unreachable or refused the request.
+  // Website-Bot re-runs the paid leg on 502, so 502 is answered only when the
+  // DataForSEO client classed the failure as transient (timeout, network, 429,
+  // 5xx). A refused login or another permanent refusal is a non-retryable 500.
+  // The body carries the code and the status-naming message, never the login.
   if (error instanceof DataForSeoUnavailableError) {
-    return failure(502, { error: error.code, message: error.message });
+    const body = { error: error.code, message: error.message };
+    if (error.retryable) return failure(502, body);
+    return failure(500, { ...body, provider_fault: error.providerFault, retryable: false });
   }
-  if (error instanceof DeepSeekTransportError) {
-    return failure(502, { error: error.code, message: error.message });
+  if (error instanceof DeepSeekTransportError) return transportFailure(error);
+  // Provider reached, but the individual task failed. The DataForSEO client
+  // has already retried a task status the provider classes as transient; one
+  // that is still transient stays a retryable 502, any other is the same
+  // answer for the same request. That answer is a provider-side fault, not a
+  // defect in the caller's spec facts or contract, so it is the typed
+  // non-retryable 500 and never a 422 (Website-Bot reads every 422 as
+  // rejected content).
+  if (error instanceof DataForSeoTaskError) {
+    const body = { error: error.code, message: error.message };
+    if (isRetryableTaskStatus(error.status)) return failure(502, body);
+    return failure(500, { ...body, provider_fault: "request_refused", retryable: false });
   }
-  // Provider reached, individual task failed, or its payload is unusable.
-  if (error instanceof DataForSeoTaskError || error instanceof SerpEvidenceInvalidError) {
-    return failure(502, { error: error.code, message: error.message });
+  // The task succeeded and its payload is not usable ranking evidence:
+  // deterministic for this request, so asking again buys the same payload.
+  // The payload is the provider's, so this is the same non-retryable 500.
+  if (error instanceof SerpEvidenceInvalidError) {
+    return failure(500, {
+      error: error.code,
+      message: error.message,
+      provider_fault: "request_refused",
+      retryable: false,
+    });
   }
-  // The upstream model stopped at its output cap: the reply is unusable, so
-  // this is a bad upstream response, not a server fault. The message carries
+  // The upstream model stopped at its output cap. The same request stops at
+  // the same cap, so it is answered like an output budget the request cannot
+  // fit (422), never as a retryable upstream fault. The message carries
   // measurements only (operation, purpose, cap, finish reason) — never output.
   if (error instanceof LlmOutputTruncatedError) {
-    return failure(502, { error: error.code, message: error.message });
+    return failure(TRUNCATED_STATUS, { error: error.code, message: error.message });
   }
   // The request needs more output than the governed ceiling allows. Raised
   // before any LLM call; the request as sized cannot be served.

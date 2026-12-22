@@ -245,9 +245,29 @@ const OUTPUT_CEILING = 16_000;
  */
 export class DeepSeekTransportError extends ProviderRequestError {
   override readonly code: string = "DEEPSEEK_TRANSPORT_ERROR";
+  /**
+   * Whether the same request could succeed if sent again: the classification
+   * the transport retry loop used (429, 5xx, timeout, network, unreadable
+   * body). False for a status the provider documents as permanent for this
+   * request and for the caller's own cancellation.
+   */
+  retryable = true;
   constructor(message: string) {
     super(message);
     this.name = "DeepSeekTransportError";
+  }
+}
+/**
+ * DeepSeek refused the configured credential (HTTP 401 or 403). Sending the
+ * request again cannot succeed until an operator fixes the key, so it is never
+ * retried. The message names the status and operation only, never the key.
+ */
+export class DeepSeekProviderAuthError extends DeepSeekTransportError {
+  override readonly code = "DEEPSEEK_PROVIDER_AUTH_FAILED";
+  override retryable = false;
+  constructor(message: string) {
+    super(message);
+    this.name = "DeepSeekProviderAuthError";
   }
 }
 /**
@@ -282,7 +302,8 @@ export class SpendLedgerIoError extends ProviderRequestError {
 /**
  * The provider configuration (DEEPSEEK_PROVIDER_CONFIG_PATH) is unreadable or
  * invalid, so the client cannot price or bound a request. A typed provider
- * failure (503), never a generic one; nothing is dispatched.
+ * failure (non-retryable 500 at the API), never a generic one; nothing is
+ * dispatched.
  */
 export class DeepSeekProviderConfigInvalidError extends ProviderRequestError {
   override readonly code = "DEEPSEEK_PROVIDER_CONFIG_INVALID";
@@ -736,9 +757,14 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         message: string,
         retryable: boolean,
         hint: number | null = null,
+        providerStatus: number | null = null,
       ): FailedDispatch => {
         record(args, { ...dispatched, duration_ms: elapsed(), outcome: "TRANSPORT_ERROR" });
-        const error = new DeepSeekTransportError(message);
+        const error =
+          providerStatus === 401 || providerStatus === 403
+            ? new DeepSeekProviderAuthError(message)
+            : new DeepSeekTransportError(message);
+        error.retryable = retryable;
         error.site = site;
         return { error, retryable, retryAfterMs: hint };
       };
@@ -772,6 +798,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
           `DeepSeek HTTP ${response.status} for ${operation}`,
           isRetryableStatus(response.status),
           retryAfterMs(response),
+          response.status,
         );
       }
       let completion: Completion;
