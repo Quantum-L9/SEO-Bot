@@ -331,8 +331,8 @@ export async function buildApiServer(): Promise<FastifyInstance> {
       const { module } = request.body as { module?: string };
       const scheduler = getScheduler();
       // Single allow-list, shared with the intelligence plane's action planner
-      // (src/core/scheduler.ts). Two copies of this list is how the gated
-      // live-site job ends up reachable from one caller but not the other.
+      // (src/core/scheduler.ts). Two copies of this list is how an excluded
+      // job ends up reachable from one caller but not the other.
       if (!module || !isTriggerableJob(module))
         return { error: `Invalid module. Valid: ${TRIGGERABLE_JOBS.join(", ")}` };
       const db = getDb();

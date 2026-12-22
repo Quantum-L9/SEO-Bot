@@ -119,11 +119,12 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     enabled: true,
   },
   {
-    // GAP-07 (C-02): executes status='planned' surpass plans via site-deployment.
-    // DISABLED by default — it mutates the live site, so the operator must first
-    // configure the site-write env vars (GITHUB_TOKEN with repo:write,
-    // VERCEL_DEPLOY_HOOK, WEBSITE_BOT_REPO, SITE_SOURCE_BRANCH) and then flip
-    // `enabled: true`. Handler is registered via registerPlanExecutorHandlers.
+    // GAP-07 (C-02): records status='planned' surpass plans as improvement
+    // PROPOSALS (execution-policy action log). It applies nothing: the site-source
+    // write path is retired in code (AGENTS §9) — no site write, deploy hook or
+    // build dispatch exists behind this job, and no env var or `enabled` flip
+    // brings one back. It still ships disabled; enabling it only starts the
+    // proposal records. Handler is registered via registerPlanExecutorHandlers.
     name: "serp:execute-surpass-plans",
     module: "serp-intelligence",
     cron: "0 9 * * 1",
@@ -535,9 +536,9 @@ export function getScheduler(): Scheduler {
  * planner.
  *
  * This is the single allow-list for both callers. It deliberately EXCLUDES
- * `serp:execute-surpass-plans` (the gated live-site write path, AGENTS §9) and
- * `reports:weekly-summary`, neither of which should be reachable by an
- * on-demand trigger.
+ * `serp:execute-surpass-plans` (it only records proposals and ships disabled,
+ * AGENTS §9) and `reports:weekly-summary`, neither of which should be reachable
+ * by an on-demand trigger.
  */
 export const TRIGGERABLE_JOBS: readonly string[] = [
   "serp:check-rankings",

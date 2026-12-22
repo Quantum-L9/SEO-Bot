@@ -204,9 +204,11 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((v) => v === "true" || v === "1"),
-  // Out-of-ladder capability: queueing work that writes to a client's live site.
-  // The live-write job stays off TRIGGERABLE_JOBS regardless (AGENTS §9); this
-  // flag is the second lock, not a replacement for the first.
+  // Out-of-ladder capability: queueing jobs classed as site-mutating. No such
+  // job writes today: the site-source write path is retired in code and site
+  // source is mutated only by Website-Bot (AGENTS §9). The surpass-plan job stays
+  // off TRIGGERABLE_JOBS regardless; this flag is the second lock, not a
+  // replacement for the first.
   INTELLIGENCE_ALLOW_SITE_MUTATION: z
     .string()
     .optional()
@@ -260,9 +262,12 @@ const envSchema = z.object({
   AUTO_EXECUTE_THRESHOLD: z.enum(["low", "medium", "high"]).default("high"),
   REQUIRE_APPROVAL_ONLY_FOR: z.string().default("critical"),
 
-  // Site Deployment Transport (C-01 / GAP-08) — only used when the
-  // serp:execute-surpass-plans job is enabled. All optional so startup never
-  // fails when the feature is off; validated here so typos surface clearly.
+  // Site target (C-01 / GAP-08). The site-source write transport is retired in
+  // code (AGENTS §9): SEO-Bot records improvement proposals only, and site source
+  // is owned and mutated only by Website-Bot. WEBSITE_BOT_REPO and
+  // SITE_SOURCE_BRANCH still name the target on those proposal records; no key
+  // here enables a write, and SITE_DEPLOY_DRY_RUN no longer switches anything
+  // (every run is dry-run). All optional so startup never fails.
   GITHUB_TOKEN: z.string().optional(),
   VERCEL_DEPLOY_HOOK: z.string().optional(),
   WEBSITE_BOT_REPO: z.string().optional(),

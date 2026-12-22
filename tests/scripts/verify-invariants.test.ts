@@ -192,6 +192,21 @@ describe("the action vocabulary tracks the plan templates", () => {
   });
 });
 
+describe("INTEL-06 matches the proposal-only job", () => {
+  it("flags a surpass row logged as executed, not the job having run", () => {
+    // Enabling `serp:execute-surpass-plans` only records proposals (ADR-0021), so
+    // a job_executions row is no violation; an executed surpass action is.
+    const intel06 = INVARIANTS.find((invariant) => invariant.id === "INTEL-06");
+    expect(relationsIn(intel06?.sql ?? "")).toEqual(["action_log"]);
+    expect(intel06?.sql).toContain("status = 'auto_executed'");
+    // The prefix the recorder writes; a drift here would match no row forever.
+    const recorder = readFileSync(join(process.cwd(), "src/services/plan-executor.ts"), "utf8");
+    expect(intel06?.sql).toContain("triggered_by LIKE 'gap-analysis:%'");
+    expect(recorder).toContain("triggeredBy: `gap-analysis:${gap.keyword}`");
+    expect(recorder).toContain('module: "serp-intelligence"');
+  });
+});
+
 describe("every invariant is phrased so that rows mean a violation", () => {
   it("gives each one an id, a title and a stated meaning", () => {
     for (const invariant of INVARIANTS) {

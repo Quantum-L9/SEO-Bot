@@ -63,7 +63,7 @@ curl -X POST http://localhost:3100/api/clients/<client-id>/trigger \
 
 Valid modules (the `TRIGGERABLE_JOBS` allow-list in `src/core/scheduler.ts`, shared with the intelligence plane's action planner): `serp:check-rankings`, `serp:competitor-analysis`, `serp:generate-surpass-plan`, `vitals:check-all-sources`, `aeo:check-citations`, `aeo:optimize-faqs`, `links:discover-prospects`, `links:process-outreach`, `behavior:pull-engagement`, `behavior:generate-insights`.
 
-`serp:execute-surpass-plans` is deliberately absent: it writes the client's live site and is gated (AGENTS §9).
+`serp:execute-surpass-plans` is deliberately absent and ships disabled. It only records each surpass action as a proposal on `/dashboard/approvals`; it writes to no site, repository or deployment. Website-Bot owns site changes (AGENTS §9, ADR-0021).
 
 ## Reporting SQL Plane
 
@@ -231,7 +231,7 @@ both are irreversible and neither should follow from a mode name:
 | Flag | Grants | Also requires |
 |---|---|---|
 | `INTELLIGENCE_ALLOW_OUTREACH_ROUTING` | queueing `links:process-outreach` | `route_safe` or above |
-| `INTELLIGENCE_ALLOW_SITE_MUTATION` | queueing live-site writes | `route_safe` or above, plus the job being on `TRIGGERABLE_JOBS` — it is not |
+| `INTELLIGENCE_ALLOW_SITE_MUTATION` | queueing jobs classed as site-mutating; none exists today | `route_safe` or above, plus the job being on `TRIGGERABLE_JOBS` — `serp:execute-surpass-plans` is not |
 
 `INTELLIGENCE_LLM_PLANNING_ENABLED` remains decisive at every mode: unset or
 `false` stops all token spend, and raising the mode never re-enables it.
@@ -396,8 +396,9 @@ Only after Phase 3 has produced measured outcomes you trust:
 INTELLIGENCE_ALLOW_OUTREACH_ROUTING=true
 ```
 
-Leave these as they are. Live-site mutation is a separate decision with its own
-operator sign-off, and the live-write job is not on `TRIGGERABLE_JOBS`:
+Leave these as they are. SEO-Bot has no site-source write path to enable
+(AGENTS §9, ADR-0021): neither value switches a write on, and
+`SITE_DEPLOY_DRY_RUN` no longer switches anything:
 
 ```bash
 INTELLIGENCE_ALLOW_SITE_MUTATION=false
@@ -408,9 +409,9 @@ SITE_DEPLOY_DRY_RUN=true
 
 Each phase above ends by verifying what the database actually holds, not what
 the logs said. The pack asks the questions a phase gate depends on: did every
-run finish, did anything auto-execute outside the plane's vocabulary, did the
-live-write job ever run, did any statistic get published below the anonymity
-floor.
+run finish, did anything auto-execute outside the plane's vocabulary, was any
+surpass proposal logged as executed, did any statistic get published below the
+anonymity floor.
 
 ```bash
 DATABASE_URL=postgres://... npx tsx scripts/intelligence/verify-invariants.ts
@@ -430,7 +431,7 @@ run against production.
 
 Add `--json` for machine-readable output, or `--only=INTEL-04` to re-run one
 check after a fix. Each finding prints its id; `INTEL-04` and `INTEL-05` are the
-approval-boundary checks, `INTEL-06` is the live-write check, and `REPORT-01`
+approval-boundary checks, `INTEL-06` checks that surpass plans stayed proposals, and `REPORT-01`
 and `REPORT-02` are the two levels of the k-anonymity floor.
 
 **Do not advance a phase with an open finding.** A violation at any rung means
@@ -521,7 +522,7 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `REPORTING_AGENT_API_KEY` | No | Opt-in agent audience for `/api/reporting/*` (masked projections only). Must differ from `OPERATOR_API_KEY` — startup fails if they match |
 | `INTELLIGENCE_MODE` | No | Default `off`. Rollout ladder: `off` / `observe` / `recommend` / `route_safe` / `route_llm` / `full`. See **Intelligence Plane — Staged Cutover** |
 | `INTELLIGENCE_ALLOW_OUTREACH_ROUTING` | No | Default off. Permits queueing `links:process-outreach`. Needs `route_safe`+ as well; no mode grants it alone. Only `true`/`1` enable |
-| `INTELLIGENCE_ALLOW_SITE_MUTATION` | No | Default off. Permits queueing live-site writes. Needs `route_safe`+ as well; the live-write job is separately excluded from `TRIGGERABLE_JOBS`. Only `true`/`1` enable |
+| `INTELLIGENCE_ALLOW_SITE_MUTATION` | No | Default off. Permits queueing jobs classed as site-mutating; none exists today, because SEO-Bot writes to no site. Needs `route_safe`+ as well; `serp:execute-surpass-plans` is separately excluded from `TRIGGERABLE_JOBS`. Only `true`/`1` enable |
 | `INTELLIGENCE_MIN_OPPORTUNITY_SCORE` | No | Default `20`. Minimum score eligible to become a proposal |
 | `INTELLIGENCE_MAX_ACTIONS_PER_RUN` | No | Default `3`. Per-client proposal ceiling per run; `0` stops proposals, keeps observation |
 | `INTELLIGENCE_SIGNAL_COOLDOWN_DAYS` | No | Default `7`. Fingerprint suppression window (CRITICAL findings are never suppressed) |
