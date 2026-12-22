@@ -10,7 +10,7 @@
  * running JavaScript. No I/O here.
  */
 
-import * as cheerio from "cheerio";
+import { attr, byTag, type MarkupElement, parseHtml, parseXml, remove, text } from "./markup.js";
 
 // ─── robots.txt (RFC 9309) ───────────────────────────────────────────────────
 
@@ -104,16 +104,22 @@ export interface ParsedSitemap {
   locs: string[];
 }
 
+/** The tag name of a node's parent element, if it has one. */
+function parentTag(node: MarkupElement["parent"] | MarkupElement): string | undefined {
+  const parent = node?.parent;
+  return parent && "name" in parent ? parent.name : undefined;
+}
+
 export function parseSitemap(xml: string): ParsedSitemap {
-  const $ = cheerio.load(xml, { xml: true });
-  const read = (selector: string) =>
-    $(selector)
-      .map((_, el) => $(el).text().trim())
-      .get()
-      .filter((v: string) => v.length > 0);
-  if ($("urlset").length > 0) return { kind: "urlset", locs: read("urlset > url > loc") };
-  if ($("sitemapindex").length > 0) {
-    return { kind: "sitemapindex", locs: read("sitemapindex > sitemap > loc") };
+  const doc = parseXml(xml);
+  const read = (root: string, entry: string) =>
+    byTag(doc, "loc")
+      .filter((loc) => parentTag(loc) === entry && parentTag(loc.parent) === root)
+      .map((loc) => text(loc).trim())
+      .filter((v) => v.length > 0);
+  if (byTag(doc, "urlset").length > 0) return { kind: "urlset", locs: read("urlset", "url") };
+  if (byTag(doc, "sitemapindex").length > 0) {
+    return { kind: "sitemapindex", locs: read("sitemapindex", "sitemap") };
   }
   return { kind: "invalid", locs: [] };
 }
@@ -132,28 +138,24 @@ export interface PageSignals {
 }
 
 export function extractPageSignals(html: string): PageSignals {
-  const $ = cheerio.load(html);
-  const canonicals = $("link[rel]")
-    .filter((_, el) => ($(el).attr("rel") ?? "").toLowerCase().split(/\s+/).includes("canonical"))
-    .map((_, el) => $(el).attr("href") ?? "")
-    .get();
-  const metaRobots = $("meta[name]")
-    .filter((_, el) =>
-      ["robots", "googlebot", "bingbot"].includes(($(el).attr("name") ?? "").toLowerCase()),
-    )
-    .map((_, el) => ($(el).attr("content") ?? "").toLowerCase())
-    .get();
-  const jsonLd = $('script[type="application/ld+json"]')
-    .map((_, el) => $(el).text())
-    .get();
-  const title = $("title").first().text().trim();
-  const h1 = $("h1").first().text().trim();
-  const hasPasswordInput = $('input[type="password"]').length > 0;
-  const links = $("a[href]")
-    .map((_, el) => $(el).attr("href") ?? "")
-    .get();
-  $("script, style, template").remove();
-  const visibleText = $("body").text().replace(/\s+/g, " ").trim();
+  const doc = parseHtml(html);
+  const lowerAttr = (el: MarkupElement, name: string) => (attr(el, name) ?? "").toLowerCase();
+  const firstText = (tag: string) => text(byTag(doc, tag).slice(0, 1)).trim();
+  const canonicals = byTag(doc, "link")
+    .filter((el) => lowerAttr(el, "rel").split(/\s+/).includes("canonical"))
+    .map((el) => attr(el, "href") ?? "");
+  const metaRobots = byTag(doc, "meta")
+    .filter((el) => ["robots", "googlebot", "bingbot"].includes(lowerAttr(el, "name")))
+    .map((el) => lowerAttr(el, "content"));
+  const jsonLd = byTag(doc, "script")
+    .filter((el) => lowerAttr(el, "type") === "application/ld+json")
+    .map((el) => text(el));
+  const title = firstText("title");
+  const h1 = firstText("h1");
+  const hasPasswordInput = byTag(doc, "input").some((el) => lowerAttr(el, "type") === "password");
+  const links = byTag(doc, "a").flatMap((el) => attr(el, "href") ?? []);
+  for (const el of byTag(doc, "script", "style", "template")) remove(el);
+  const visibleText = text(byTag(doc, "body")).replace(/\s+/g, " ").trim();
   return { canonicals, metaRobots, visibleText, jsonLd, title, h1, hasPasswordInput, links };
 }
 
