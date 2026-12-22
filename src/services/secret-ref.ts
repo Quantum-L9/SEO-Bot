@@ -13,7 +13,8 @@
  * client's GitHub API. Only names on the site-credential allow-list resolve:
  *
  *  - built in: `GITHUB_TOKEN`, `VERCEL_DEPLOY_HOOK` (the fleet's shared site
- *    credentials);
+ *    credentials) and `SEO_BOT_SITE_GITHUB_TOKEN` (the name Website-Bot's
+ *    handoff references by default);
  *  - per client: the names an operator lists in `SITE_CREDENTIAL_ENV_NAMES`
  *    (comma-separated), never one of this bot's own core secrets.
  *
@@ -23,7 +24,11 @@
 
 export const ENV_SECRET_REF = /^env:\/\/([A-Z][A-Z0-9_]*)$/;
 
-export const BUILT_IN_SITE_CREDENTIAL_NAMES = ["GITHUB_TOKEN", "VERCEL_DEPLOY_HOOK"] as const;
+export const BUILT_IN_SITE_CREDENTIAL_NAMES = [
+  "GITHUB_TOKEN",
+  "VERCEL_DEPLOY_HOOK",
+  "SEO_BOT_SITE_GITHUB_TOKEN",
+] as const;
 
 /**
  * This bot's own secrets. Never resolvable through a reference, even if an

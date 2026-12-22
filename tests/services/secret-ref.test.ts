@@ -59,7 +59,27 @@ describe("env:// references resolve only allowed site credentials", () => {
     const allowed = siteCredentialAllowList({
       SITE_CREDENTIAL_ENV_NAMES: "DATABASE_URL,INFISICAL_PROJECT_ID,client-lowercase,OK_NAME",
     });
-    expect([...allowed].sort()).toEqual(["GITHUB_TOKEN", "OK_NAME", "VERCEL_DEPLOY_HOOK"]);
+    expect([...allowed].sort()).toEqual([
+      "GITHUB_TOKEN",
+      "OK_NAME",
+      "SEO_BOT_SITE_GITHUB_TOKEN",
+      "VERCEL_DEPLOY_HOOK",
+    ]);
+  });
+
+  it("resolves Website-Bot's default credential reference with no operator list", () => {
+    const resolved = resolveSecretRef("env://SEO_BOT_SITE_GITHUB_TOKEN", {
+      SEO_BOT_SITE_GITHUB_TOKEN: "site-token",
+    });
+    expect(resolved).toEqual({
+      ref: "env://SEO_BOT_SITE_GITHUB_TOKEN",
+      key: "SEO_BOT_SITE_GITHUB_TOKEN",
+      value: "site-token",
+    });
+    // Its neighbour by name, this bot's own machine key, stays a core secret.
+    expect(() => resolveSecretRef("env://SEO_BOT_API_KEY", { SEO_BOT_API_KEY: "k" })).toThrow(
+      /not an allowed site credential/,
+    );
   });
 
   it("still reports an allowed but unset name as unresolved", () => {
