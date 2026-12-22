@@ -8,7 +8,7 @@ emitted by Website-Bot `src/stages/HandoffEmitterStage.ts`. Both repos vendor th
 
 | Request part | Value | Checked by |
 |---|---|---|
-| `Authorization` | `Bearer <SEO_BOT_API_KEY>` | constant-time compare; 503 if unset, 401 if wrong |
+| `Authorization` | `Bearer <SEO_BOT_API_KEY>` | constant-time compare; 401 if unset (not configured) or wrong |
 | `Idempotency-Key` | `contract_id` | 409 on mismatch |
 | body | sealed v3 handoff | `assertWebsiteFactoryHandoffV3` (digest-sealed); 400 on failure |
 
@@ -17,13 +17,20 @@ Outcomes:
 | Status | Meaning |
 |---|---|
 | `201` + `SeoBotRegistrationAck` | maintenance readiness verified (repo, branch, commit, editable paths); client `active` |
-| `202` `{registered:true, maintenance_ready:false, probes}` | stored inactive; Website-Bot treats the non-ack body as `HANDOFF_ACK_MISMATCH` |
+| `202` `{registered:true, maintenance_ready:false, clientId, error, probes}` | maintenance probe failed; the client is still registered and `active` (surveillance runs), maintenance is not ready. Website-Bot treats the non-ack body as `HANDOFF_ACK_MISMATCH` |
 
 Idempotency:
 
 - The client row is upserted on the normalized domain — one row per site.
 - `clients.config` is **merged** (`config || excluded.config`): handoff-owned keys are
   replaced, operator-set keys (`ownerEmail`, `aeoQueries`, …) survive a redeploy.
+- Re-handoff is ordered by `emitted_at` (stored as `website_factory_handoff.emittedAt`):
+  a newer handoff replaces the stored site spec, keywords, competitor URLs and release
+  whether or not its probe passes (a failed probe stores it unverified, without the earlier
+  handoff's `verifiedAt` / probes). With a failed probe, an older handoff, or a different one
+  with the same `emitted_at`, changes nothing but `maintenance_readiness`. An older handoff
+  whose probe passes is acknowledged (`201`) but not stored. A legacy row without `emittedAt`
+  is treated as older than any handoff.
 - On `201`, one baseline run of each monitoring job is queued —
   `serp:check-rankings`, `vitals:check-all-sources`, `aeo:check-citations`,
   `behavior:pull-engagement` — with BullMQ job id

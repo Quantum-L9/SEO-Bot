@@ -55,12 +55,12 @@ const commit = "d".repeat(40);
 const sourceDigest = "e".repeat(64);
 
 /** The shape HandoffEmitterStage builds (Website-Bot buildWebsiteFactoryHandoffV3). */
-function handoff(commitSha = commit) {
+function handoff(commitSha = commit, emittedAt = "2026-11-16T12:00:00.000Z") {
   return sealWebsiteFactoryHandoff({
     protocol: "l9.website-factory.handoff",
     schema_version: "3.0",
     contract_id: `quantumaipartners_com:build:${commitSha}`,
-    emitted_at: "2026-11-16T12:00:00.000Z",
+    emitted_at: emittedAt,
     client: {
       id: "quantumaipartners_com",
       domain: "https://quantumaipartners.com",
@@ -483,5 +483,158 @@ describe("maintenance readiness is information, not the surveillance switch", ()
       expect(config.site_deployment).toEqual(verified.site_deployment);
     }
     expect(enqueue.mock.calls.map(([name]) => name)).toEqual([...RELEASE_BASELINE_MONITORING_JOBS]);
+  });
+
+  /** The JSON an update merges into the stored config when it keeps the stored registration. */
+  function keptMerge(): Record<string, Record<string, unknown>> {
+    const set = (onConflictDoUpdateMock.mock.calls[0][0] as { set: { config: SQL } }).set;
+    expect(set).not.toHaveProperty("name");
+    const params = set.config.queryChunks.filter(
+      (chunk) => typeof chunk === "string" && chunk !== "clients.config",
+    );
+    expect(params).toHaveLength(1);
+    return JSON.parse(params[0] as string) as Record<string, Record<string, unknown>>;
+  }
+
+  it("stores a newer handoff whose probe fails, without the earlier handoff's verification", async () => {
+    const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
+    let github = readyGithub();
+    const server = await build((input, init) => github(input, init), enqueue);
+    expect((await post(server, handoff())).statusCode).toBe(201);
+    const verified = storeLastWrite();
+    expect(verified.website_factory_handoff.verifiedAt).toEqual(expect.any(String));
+    valuesMock.mockClear();
+    onConflictDoUpdateMock.mockClear();
+    enqueue.mockClear();
+
+    github = unreachableGithub;
+    const release = handoff("9".repeat(40), "2026-11-17T08:00:00.000Z");
+    const res = await post(server, release);
+
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({ registered: true, maintenance_ready: false });
+    const written = valuesMock.mock.calls[0][0] as {
+      config: Record<string, Record<string, unknown>>;
+    };
+    expect(written.config.website_factory_handoff).toMatchObject({
+      contractDigest: release.integrity.payload_digest,
+      emittedAt: "2026-11-17T08:00:00.000Z",
+    });
+    expect(written.config.website_factory_handoff).not.toHaveProperty("verifiedAt");
+    expect(written.config.website_factory_handoff).not.toHaveProperty("probes");
+    expect(written.config.site_deployment.status).toBe("inactive");
+    // The update merges the handoff's own keys over the stored config (operator keys survive).
+    const set = (
+      onConflictDoUpdateMock.mock.calls[0][0] as {
+        set: { active: boolean; config: SQL; name?: string };
+      }
+    ).set;
+    expect(set.active).toBe(true);
+    expect(set.name).toBe("Quantum AI Partners");
+    expect(set.config.queryChunks.filter((chunk) => typeof chunk === "string")).toContain(
+      "clients.config",
+    );
+    expect(JSON.stringify(set.config.queryChunks)).toContain("excluded.config");
+    // An already-active client earns its release baselines, nothing paid.
+    expect(enqueue.mock.calls.map(([name]) => name)).toEqual([...RELEASE_BASELINE_MONITORING_JOBS]);
+    for (const [, data] of enqueue.mock.calls) {
+      const config = data.clientConfig as Record<string, Record<string, unknown>>;
+      expect(config.website_factory_handoff.contractDigest).toBe(release.integrity.payload_digest);
+      expect(config.website_factory_handoff).not.toHaveProperty("verifiedAt");
+    }
+
+    // A replay of the new handoff is not acknowledged from the old handoff's probes.
+    storeLastWrite();
+    const replay = await post(server, release);
+    expect(replay.statusCode).toBe(202);
+    expect(replay.json()).toMatchObject({ registered: true, maintenance_ready: false });
+  });
+
+  it("leaves the stored registration untouched when an older handoff fails its probe", async () => {
+    const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
+    let github = unreachableGithub;
+    const server = await build((input, init) => github(input, init), enqueue);
+    // The stored registration is itself unverified: recency, not verification, protects it.
+    const current = handoff("9".repeat(40), "2026-11-17T08:00:00.000Z");
+    expect((await post(server, current)).statusCode).toBe(202);
+    const stored = storeLastWrite();
+    onConflictDoUpdateMock.mockClear();
+    enqueue.mockClear();
+
+    const stale = handoff(commit, "2026-11-16T12:00:00.000Z");
+    const res = await post(server, stale);
+
+    expect(res.statusCode).toBe(202);
+    const merged = keptMerge();
+    expect(Object.keys(merged)).toEqual(["maintenance_readiness"]);
+    expect(merged.maintenance_readiness.contractDigest).toBe(stale.integrity.payload_digest);
+    for (const [, data] of enqueue.mock.calls) {
+      const config = data.clientConfig as Record<string, Record<string, unknown>>;
+      expect(config.website_factory_handoff).toEqual(stored.website_factory_handoff);
+    }
+
+    // The same holds for a verified stored registration.
+    github = readyGithub("9".repeat(40));
+    expect((await post(server, current)).statusCode).toBe(201);
+    storeLastWrite();
+    onConflictDoUpdateMock.mockClear();
+    github = unreachableGithub;
+    expect((await post(server, stale)).statusCode).toBe(202);
+    expect(Object.keys(keptMerge())).toEqual(["maintenance_readiness"]);
+  });
+
+  it("acknowledges an older handoff whose probe passes without storing it", async () => {
+    const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
+    let github = readyGithub("9".repeat(40));
+    const server = await build((input, init) => github(input, init), enqueue);
+    const current = handoff("9".repeat(40), "2026-11-17T08:00:00.000Z");
+    expect((await post(server, current)).statusCode).toBe(201);
+    storeLastWrite();
+    valuesMock.mockClear();
+    enqueue.mockClear();
+
+    // The branch was put back on the earlier commit; the earlier handoff is re-sent.
+    github = readyGithub(commit);
+    const stale = handoff(commit, "2026-11-16T12:00:00.000Z");
+    const res = await post(server, stale);
+
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ maintenance_ready: true, verified_commit_sha: commit });
+    expect(valuesMock).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("treats a handoff as newer than a legacy row that records no emitted_at", async () => {
+    const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
+    let github = readyGithub();
+    const server = await build((input, init) => github(input, init), enqueue);
+    expect((await post(server, handoff())).statusCode).toBe(201);
+    const verified = storeLastWrite();
+    const { emittedAt: _emittedAt, ...legacyRecord } = verified.website_factory_handoff;
+    dbState.existing = [
+      {
+        id: CLIENT_ROW_ID,
+        active: true,
+        config: { ...verified, website_factory_handoff: legacyRecord },
+      },
+    ];
+    valuesMock.mockClear();
+    onConflictDoUpdateMock.mockClear();
+
+    github = unreachableGithub;
+    // Even a handoff dated before the legacy row was verified.
+    const release = handoff("9".repeat(40), "2026-01-01T00:00:00.000Z");
+    const res = await post(server, release);
+
+    expect(res.statusCode).toBe(202);
+    const set = (onConflictDoUpdateMock.mock.calls[0][0] as { set: { name?: string } }).set;
+    expect(set.name).toBe("Quantum AI Partners");
+    const written = valuesMock.mock.calls[0][0] as {
+      config: Record<string, Record<string, unknown>>;
+    };
+    expect(written.config.website_factory_handoff.contractDigest).toBe(
+      release.integrity.payload_digest,
+    );
+    expect(written.config.website_factory_handoff).not.toHaveProperty("verifiedAt");
   });
 });

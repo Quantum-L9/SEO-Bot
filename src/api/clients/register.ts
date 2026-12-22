@@ -225,6 +225,32 @@ function verifiedRegistration(
 }
 
 /**
+ * How an incoming handoff relates in time to the one the client row records.
+ *
+ *  - `same`: the stored handoff is this one (same contract digest).
+ *  - `newer`: emitted after the stored one, or there is nothing to compare
+ *    with (no row, no stored handoff, or a legacy row without `emittedAt`).
+ *  - `equal`: a different handoff carrying the stored one's `emitted_at`.
+ *  - `older`: emitted before the stored one.
+ */
+type HandoffRecency = "same" | "newer" | "equal" | "older";
+
+function handoffRecency(
+  contract: WebsiteFactoryHandoffV3,
+  config: Record<string, unknown> | undefined,
+): HandoffRecency {
+  const stored = asRecord(config?.website_factory_handoff);
+  if (typeof stored?.contractDigest !== "string") return "newer";
+  if (stored.contractDigest === contract.integrity.payload_digest) return "same";
+  const storedAt = typeof stored.emittedAt === "string" ? Date.parse(stored.emittedAt) : Number.NaN;
+  if (Number.isNaN(storedAt)) return "newer";
+  // bot-interop has already refused a handoff whose emitted_at does not parse.
+  const incomingAt = Date.parse(contract.emitted_at);
+  if (incomingAt > storedAt) return "newer";
+  return incomingAt === storedAt ? "equal" : "older";
+}
+
+/**
  * The acknowledgement already given for this exact handoff, rebuilt from the
  * client row. Only an active client whose stored verified registration carries
  * this handoff's digest and its probes qualifies; anything else (a legacy row
@@ -408,6 +434,26 @@ export async function registerClientRoutes(
         failure = error;
       }
 
+      const recency = handoffRecency(contract, existing?.config);
+
+      // An older handoff whose commit is (again, or still) the branch head
+      // passes its probe, but it does not describe the site the stored, newer
+      // registration does. Its readiness is acknowledged as probed; nothing is
+      // stored or queued, so the newer registration stands. A different handoff
+      // with the stored one's emitted_at is not held back here: the probe has
+      // just shown its commit is the branch head.
+      if (readiness && recency === "older" && existing) {
+        logger.warn(
+          { clientId: existing.id, domain, contractId: contract.contract_id },
+          "Older handoff verified but not stored; the newer registration stands",
+        );
+        return reply
+          .status(201)
+          .send(
+            buildSeoBotRegistrationAck(contract, ackProbes(readiness.probes), readiness.verifiedAt),
+          );
+      }
+
       const maintenance_readiness = readiness
         ? {
             ready: true,
@@ -423,10 +469,22 @@ export async function registerClientRoutes(
             probes: failure?.probes ?? [],
           };
 
-      // A failed probe never replaces what an earlier handoff verified: the
-      // stored config stays as it is and only the failed attempt is recorded.
-      const keepVerified = !readiness && verifiedRegistration(existing?.config) !== undefined;
-      // `config` is what a first insert stores. On conflict with a verified row
+      // What a failed probe may replace is decided by recency, not by the probe:
+      //  - a newer handoff is stored as a first registration with a failed
+      //    probe would be: its site spec, keywords and release replace the
+      //    stored ones, and `website_factory_handoff` / `site_deployment` are
+      //    replaced whole, so the earlier handoff's `verifiedAt` and probes
+      //    never stand beside a handoff they did not verify;
+      //  - an older handoff, or a different one with the stored `emitted_at`,
+      //    never overwrites the stored registration;
+      //  - a repeat of the stored handoff does not unverify it.
+      // In the kept cases only the failed attempt is recorded.
+      const keepVerified =
+        !readiness &&
+        (recency === "older" ||
+          recency === "equal" ||
+          (recency === "same" && verifiedRegistration(existing?.config) !== undefined));
+      // `config` is what a first insert stores. On conflict with a kept row
       // only the attempt record is merged in; otherwise the handoff's keys are.
       const config: Record<string, unknown> = {
         ...buildClientConfig(contract, discoverability.config, readiness),
@@ -511,7 +569,8 @@ export async function registerClientRoutes(
             clientId: client.id,
             domain,
             code: failure?.code,
-            keptVerifiedConfig: keepVerified,
+            keptStoredRegistration: keepVerified,
+            recency,
             baselineJobsQueued,
           },
           "Maintenance readiness failed; client is active under surveillance, maintenance not ready",

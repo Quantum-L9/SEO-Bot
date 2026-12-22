@@ -107,11 +107,14 @@ const VERIFY_JOB = "vitals:verify-discoverability";
 const queuedJobs = () => enqueue.mock.calls.map(([name]) => name);
 
 /** The route, with or without the verifier's contract source configured. */
-async function mount(contractSource: string | null = contractPath) {
+async function mount(
+  contractSource: string | null = contractPath,
+  fetchImpl: typeof fetch = githubFetch(REPO),
+) {
   await app?.close();
   app = Fastify();
   await registerClientRoutes(app, {
-    fetchImpl: githubFetch(REPO),
+    fetchImpl,
     env: {
       SEO_BOT_API_KEY: KEY,
       SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN",
@@ -147,6 +150,11 @@ async function register(payload: object | string) {
 function storedConfig(): Record<string, unknown> {
   const values = db.values.mock.calls[0]?.[0] as { config: Record<string, unknown> };
   return values.config;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  expect(value).toBeTypeOf("object");
+  return value as Record<string, unknown>;
 }
 
 /** Makes the config just written the active client's stored row. */
@@ -366,5 +374,71 @@ describe("re-registration", () => {
     const spec = siteSpecFromClient(storedConfig());
     expect(spec.search_console_property).toBe("sc-domain:site.example");
     expect(spec.capabilities).toEqual({ verify: true, submit: true });
+  });
+
+  it("a newer changed spec is stored and verified even when the maintenance probe fails", async () => {
+    const first = await registeredBlock(handoffSpec());
+    const verified = storedConfig();
+    expect(asRecord(verified.website_factory_handoff).verifiedAt).toEqual(expect.any(String));
+    // The operator set a key of their own between the two handoffs.
+    storeAsExisting({ ...verified, ownerEmail: "owner@site.example" });
+
+    // GitHub is unavailable when the next release is handed off.
+    await mount(contractPath, githubFetch(REPO, { repoStatus: 503 }));
+    vi.clearAllMocks();
+    const changedSpec = handoffSpec({ pages: [{ path: "/", indexable: true }] });
+    const newer = handoff(changedSpec, "2026-12-06T09:00:00.000Z");
+    const res = await register(newer);
+
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({ registered: true, maintenance_ready: false });
+    const values = db.values.mock.calls[0]?.[0] as { active: boolean };
+    expect(values.active).toBe(true);
+    const set = (
+      db.onConflictDoUpdate.mock.calls as unknown as Array<[{ set: Record<string, unknown> }]>
+    )[0][0].set;
+    expect(set.active).toBe(true);
+    expect(set.name).toBe("Site Example");
+
+    // The new spec replaced the stored one, and the change is recorded.
+    const stored = storedConfig();
+    const block = asRecord(stored.discoverability);
+    expect(block.site_spec).toMatchObject(changedSpec);
+    expect(block.site_spec_digest).not.toBe(first.site_spec_digest);
+    expect(block.site_spec_change).toMatchObject({
+      previous_digest: first.site_spec_digest,
+      digest: block.site_spec_digest,
+      changed_at: "2026-12-06T09:00:00.000Z",
+    });
+    // The stored handoff is the new one, and nothing claims it was verified.
+    const record = asRecord(stored.website_factory_handoff);
+    expect(record.contractDigest).toBe(newer.integrity.payload_digest);
+    expect(record.emittedAt).toBe("2026-12-06T09:00:00.000Z");
+    expect(record).not.toHaveProperty("verifiedAt");
+    expect(record).not.toHaveProperty("probes");
+    const deployment = asRecord(stored.site_deployment);
+    expect(deployment.status).toBe("inactive");
+    expect(deployment.verifiedCommitSha).toBeUndefined();
+    expect(deployment).not.toHaveProperty("verifiedAt");
+    expect(stored.maintenance_readiness).toMatchObject({ ready: false });
+    // Operator keys are not in what the handoff writes, so the JSONB merge keeps them.
+    expect(stored).not.toHaveProperty("ownerEmail");
+
+    // The changed spec is verified now; nothing paid is queued for an active client.
+    const verify = enqueue.mock.calls.filter(([name]) => name === VERIFY_JOB);
+    expect(verify).toHaveLength(1);
+    expect(verify[0][2].jobId).toContain(String(block.site_spec_digest).slice(0, 32));
+    expect(queuedJobs()).not.toContain("serp:check-rankings");
+    expect(queuedJobs()).not.toContain("aeo:check-citations");
+
+    // A replay of the new handoff is not acknowledged from the old handoff's probes.
+    storeAsExisting({ ...stored, ownerEmail: "owner@site.example" });
+    vi.clearAllMocks();
+    const replay = await register(newer);
+    expect(replay.statusCode).toBe(202);
+    expect(replay.json()).toMatchObject({ registered: true, maintenance_ready: false });
+    expect(replay.json()).not.toHaveProperty("verified_commit_sha");
+    expect(asRecord(storedConfig().website_factory_handoff)).not.toHaveProperty("verifiedAt");
+    expect(queuedJobs()).not.toContain(VERIFY_JOB);
   });
 });
