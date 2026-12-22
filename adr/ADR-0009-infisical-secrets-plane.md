@@ -6,7 +6,7 @@ Accepted.
 
 > **Note (2026-12-22):** `scripts/request-site-build.ts` is a retired stub, not an
 > entry point that runs `bootstrapEnvironment()`.
-> See ADR-0021 (proposed, operator acceptance pending).
+> See ADR-0021 (accepted 2026-12-22).
 
 ## Context
 SEO-Bot already consumed `@quantum-l9/infisical-config` at process boot, but GitHub

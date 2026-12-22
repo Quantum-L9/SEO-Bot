@@ -6,7 +6,7 @@ Accepted.
 
 > **Note (2026-12-22):** The "gated live-site write path" this ADR refers to is
 > removed from the code; `serp:execute-surpass-plans` only records proposals.
-> See ADR-0021 (proposed, operator acceptance pending).
+> See ADR-0021 (accepted 2026-12-22).
 
 ## Date
 2026-08-31

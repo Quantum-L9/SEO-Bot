@@ -1,8 +1,8 @@
-<!-- L9_META: layer=architecture, role=site_write_retirement_adr, status=proposed, version=1.0.0 -->
+<!-- L9_META: layer=architecture, role=site_write_retirement_adr, status=accepted, version=1.0.0 -->
 # ADR-0021: SEO-Bot Has No Site-Source Write Path
 
 ## Status
-Proposed. **Operator acceptance is pending.** Only the operator can accept it. It amends ADR-0009 and ADR-0016 when accepted.
+Accepted by the operator on 2026-12-22. It amends ADR-0009 and ADR-0016.
 
 ## Date
 2026-12-22
