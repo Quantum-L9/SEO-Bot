@@ -20,6 +20,7 @@
     "verify:db": "tsx src/core/database/migrate.ts --check",
     "verify:all": "npm run verify:preflight && npm run verify:source && npm run verify:build && npm test",
     "typecheck": "tsc -p tsconfig.check.json --noEmit",
+    "interop:parity": "node scripts/validate-interop-parity.mjs",
     "manifest:generate": "tsx scripts/manifest/generate.ts",
     "manifest:check": "tsx scripts/manifest/check.ts",
     "verify:assurance": "tsx scripts/validation/cli.ts run --profile ci",

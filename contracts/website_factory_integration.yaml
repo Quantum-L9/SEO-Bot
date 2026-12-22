@@ -1,31 +1,13 @@
-# Website Factory Integration Contract
-# CONVENIENCE COPY — not the live contract.
-# Live contract: @quantum-l9/bot-interop WebsiteFactoryHandoffV3 (schema_version: '3.0'),
-# validated by assertWebsiteFactoryHandoffV3 on POST /api/clients/register.
-# Do not recreate v2. The schema_version: "2.0" body below is archival convenience only.
-# Defines the historical handoff interface between the L9 Website Factory and the L9 SEO Bot.
-
-schema_version: "2.0"
-owner: "operator"
-contract_validator: "src/contracts/website_factory_v2.ts"
-
-handoff_trigger:
-  method: "webhook"
-  endpoint: "POST /api/clients/register"
-  command: "pnpm run add-client <domain> <client_id>"
-  future_state: "webhook_from_website_factory"
-
-content_update_mechanism:
-  primary: "wordpress_mcp"
-  fallback: "ssh_exec"
-  astro_sites: "git_commit_and_push_to_source_repo"
-
-required_from_website_factory:
-  - "domain_name"
-  - "target_keywords"
-  - "competitor_urls"
-  - "google_search_console_access"
-  - "posthog_project_api_key"
+# Website Factory Integration — convenience copy, not the live contract.
+# Live handoff contract: @quantum-l9/bot-interop WebsiteFactoryHandoffV3
+# (schema_version: '3.0'), validated by assertWebsiteFactoryHandoffV3 on
+# POST /api/clients/register.
+# Site source is owned by Website-Bot (contracts/WEBSITE_INTELLIGENCE_LOCK.json
+# authority.site_source_mutation; SEO_BOT_SITE_SOURCE_MUTATION is forbidden).
+# SEO-Bot does not write customer site source.
+# The archival v2 body was removed; only the block below is read, by
+# tests/contracts/posthog-events-parity.test.ts, which holds it in parity with
+# @quantum-l9/bot-interop posthog-events.
 
 posthog_event_alignment:
   pageview: "$pageview"
