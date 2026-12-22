@@ -290,13 +290,15 @@ export function createProposal(params: {
 /**
  * Log an action and its execution decision to the database.
  * Used by the weekly report to show "what was done and why."
+ *
+ * Pass `db` a transaction to commit the record together with the caller's own
+ * writes; by default it is written on the shared connection.
  */
 export async function logAction(
   proposal: ActionProposal,
   decision: ExecutionDecision,
+  db: Pick<ReturnType<typeof getDb>, "insert"> = getDb(),
 ): Promise<string> {
-  const db = getDb();
-
   const [record] = await db
     .insert(schema.actionLog)
     .values({
@@ -342,7 +344,8 @@ export async function logAction(
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * Get all pending approval items (only CRITICAL actions end up here).
+ * Get all pending approval items: CRITICAL actions, and the proposal-only records
+ * of `serp:execute-surpass-plans` at any risk level.
  */
 export async function getPendingApprovals(clientId?: string): Promise<unknown[]> {
   const db = getDb();

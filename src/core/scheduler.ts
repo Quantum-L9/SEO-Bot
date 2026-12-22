@@ -533,9 +533,9 @@ export function getScheduler(): Scheduler {
  * planner.
  *
  * This is the single allow-list for both callers. It deliberately EXCLUDES
- * `serp:execute-surpass-plans` (the gated live-site write path, AGENTS §9) and
- * `reports:weekly-summary`, neither of which should be reachable by an
- * on-demand trigger.
+ * `serp:execute-surpass-plans` (it only records proposals and ships disabled,
+ * AGENTS §9) and `reports:weekly-summary`, neither of which should be reachable
+ * by an on-demand trigger.
  */
 export const TRIGGERABLE_JOBS: readonly string[] = [
   "serp:check-rankings",

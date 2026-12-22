@@ -55,6 +55,19 @@ const metaTitleGap = () => ({
   status: "planned",
 });
 
+const twoActionGap = () => {
+  const gap = metaTitleGap();
+  gap.surpassPlan.push({
+    priority: 2,
+    action: 'Update meta description: "Licensed roofers in Austin"',
+    effort: "low",
+    impact: "medium",
+    autonomous: true,
+    status: "pending",
+  });
+  return gap;
+};
+
 const faqGap = () => ({
   id: "gap-faq",
   clientId: "client-1",
@@ -74,12 +87,58 @@ const faqGap = () => ({
   status: "planned",
 });
 
-const mockUpdateSet = vi.fn().mockReturnValue({
-  where: vi.fn().mockResolvedValue([]),
-});
-const mockUpdate = vi.fn().mockReturnValue({ set: mockUpdateSet });
+/** The committed action_log: one row per proposal that survived its transaction. */
+let actionLog: Array<{ action: string; triggeredBy: string }> = [];
+/** Fail this many transactions at commit time, as a worker lost before it would. */
+let failCommits = 0;
 
-const mockLogAction = vi.fn().mockResolvedValue("action-id-123");
+/**
+ * A transaction handle that stages its writes. `transaction` applies them only
+ * when the callback resolves, so a throw rolls everything back like Postgres.
+ */
+interface FakeTx {
+  rows: typeof actionLog;
+  claimed: MockGap[];
+  update: () => unknown;
+}
+const transaction = async (run: (tx: FakeTx) => Promise<unknown>) => {
+  // Each gap is claimed by its own transaction, in the order the job reads them.
+  const gap = mockGaps[txCount++ % mockGaps.length];
+  const tx: FakeTx = {
+    rows: [],
+    claimed: [],
+    update: () => ({
+      set: (values: { status: string }) => ({
+        where: () => ({
+          returning: async () => {
+            if (gap.status !== "planned") return [];
+            tx.claimed.push({ ...gap, status: values.status });
+            return [{ id: gap.id }];
+          },
+        }),
+      }),
+    }),
+  };
+  const result = await run(tx);
+  if (failCommits > 0) {
+    failCommits -= 1;
+    throw new Error("connection lost before commit");
+  }
+  actionLog.push(...tx.rows);
+  for (const claimed of tx.claimed) gap.status = claimed.status;
+  return result;
+};
+let txCount = 0;
+
+const stageRecord = async (
+  proposal: { action: string; triggeredBy: string },
+  _decision: { execute: boolean },
+  tx: FakeTx,
+) => {
+  tx.rows.push(proposal);
+  return "action-id-123";
+};
+const mockLogAction = vi.fn(stageRecord);
 const mockEvaluate = vi
   .fn()
   .mockReturnValue({ execute: true, reason: "auto", requiresApproval: false });
@@ -112,12 +171,15 @@ vi.mock("../../src/core/database/index.js", () => ({
         where: () => ({
           orderBy: () => ({
             // Plain fn (not a mock) so vi.clearAllMocks() can't drop the impl.
-            limit: () => Promise.resolve(mockGaps),
+            limit: async () => {
+              txCount = 0;
+              return mockGaps.filter((gap) => gap.status === "planned");
+            },
           }),
         }),
       }),
     }),
-    update: mockUpdate,
+    transaction,
   }),
   schema: { gapAnalyses: {} },
 }));
@@ -174,7 +236,9 @@ function expectNoOutboundRequest() {
 describe("executeSurpassPlans — GAP-07 (proposal records only)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockLogAction.mockResolvedValue("action-id-123");
+    mockLogAction.mockReset().mockImplementation(stageRecord);
+    actionLog = [];
+    failCommits = 0;
     mockGaps = [metaTitleGap()];
     vi.stubGlobal("fetch", fetchSpy);
     // Remove the test-env kill switches so nothing but the code itself stands
@@ -236,18 +300,96 @@ describe("executeSurpassPlans — GAP-07 (proposal records only)", () => {
 
     await executeSurpassPlans(job());
 
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(mockUpdateSet).toHaveBeenCalledWith({ status: "proposed" });
-    expect(mockUpdateSet).not.toHaveBeenCalledWith({ status: "executing" });
+    expect(mockGaps[0].status).toBe("proposed");
+    expect(actionLog.map((row) => row.action)).toEqual(["meta_title_update"]);
   });
 
-  it("leaves the gap 'planned' when no proposal could be recorded", async () => {
-    mockLogAction.mockRejectedValue(new Error("db down"));
+  describe("a gap and its proposals commit together (F-228-1, F-228-2)", () => {
+    const actions = () => actionLog.map((row) => row.action);
+
+    it("keeps the gap 'planned' and fails the job when one of two inserts fails", async () => {
+      mockGaps = [twoActionGap()];
+      mockLogAction.mockImplementationOnce(stageRecord).mockRejectedValueOnce(new Error("db down"));
+      const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
+
+      await expect(executeSurpassPlans(job())).rejects.toThrow(/1 of 1 gap.*db down/);
+      expect(mockGaps[0].status).toBe("planned");
+      expect(actions()).toEqual([]);
+
+      // The next run records the whole gap, once.
+      await executeSurpassPlans(job());
+      expect(mockGaps[0].status).toBe("proposed");
+      expect(actions()).toEqual(["meta_title_update", "meta_description_update"]);
+    });
+
+    it("leaves one row per action after a run that was lost before its commit", async () => {
+      mockGaps = [twoActionGap()];
+      failCommits = 1;
+      const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
+
+      await expect(executeSurpassPlans(job())).rejects.toThrow(/connection lost before commit/);
+      await executeSurpassPlans(job());
+
+      expect(actions()).toEqual(["meta_title_update", "meta_description_update"]);
+    });
+
+    it("records nothing for a gap another run claimed after this one read it", async () => {
+      const gap = metaTitleGap();
+      mockGaps = [gap];
+      const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
+      const run = executeSurpassPlans(job());
+      gap.status = "proposed";
+      // The read happens on the first tick, before the claim is attempted.
+      await run;
+
+      expect(actions()).toEqual([]);
+    });
+
+    it("still records the other gaps, then fails the job", async () => {
+      mockGaps = [metaTitleGap(), faqGap()];
+      mockLogAction.mockRejectedValueOnce(new Error("db down"));
+      const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
+
+      await expect(executeSurpassPlans(job())).rejects.toThrow(/1 of 2 gap/);
+      expect(mockGaps.map((gap) => gap.status)).toEqual(["planned", "proposed"]);
+      expect(actions()).toEqual(["faq_content_update"]);
+    });
+  });
+
+  // action_log.estimated_impact is varchar(20) and the plan is unvalidated LLM JSON.
+  it.each([
+    ["high", "high"],
+    ["High - closes the content gap against the top result", "high"],
+    ["Medium", "medium"],
+    ["Substantial improvement in rankings expected", undefined],
+    [undefined, undefined],
+  ])("stores impact %j as %j", async (impact, stored) => {
+    const gap = metaTitleGap();
+    gap.surpassPlan[0].impact = impact as string;
+    mockGaps = [gap];
     const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
 
     await executeSurpassPlans(job());
 
-    expect(mockUpdate).not.toHaveBeenCalled();
+    const [proposal] = mockCreateProposal.mock.calls[0];
+    expect(proposal.estimatedImpact).toBe(stored);
+    expect(proposal.rationale).toContain(`Impact: ${impact}`);
+  });
+
+  it.each([
+    ["no client config", undefined],
+    ["a client config that names no repository", { site_deployment: { sourceBranch: "release" } }],
+  ])("names the env target on the proposal with %s", async (_label, clientConfig) => {
+    vi.stubEnv("WEBSITE_BOT_REPO", "Quantum-L9/env-repo");
+    vi.stubEnv("SITE_SOURCE_BRANCH", "env-branch");
+    const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
+
+    await executeSurpassPlans(job({ clientConfig }));
+
+    expect(mockCreateProposal.mock.calls[0][0].metadata).toMatchObject({
+      targetRepo: "Quantum-L9/env-repo",
+      sourceBranch: "env-branch",
+    });
   });
 
   // The retired behavior: a configured tenant used to get a live GitHub Contents

@@ -25,11 +25,20 @@
 import type { Job } from "bullmq";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
-import { createProposal, type ExecutionDecision, logAction } from "../core/execution-policy.js";
+import {
+  type ActionProposal,
+  createProposal,
+  type ExecutionDecision,
+  logAction,
+} from "../core/execution-policy.js";
 import { createModuleLogger } from "../core/logger.js";
 import type { Scheduler } from "../core/scheduler.js";
 import type { SurpassAction } from "../types/index.js";
-import { type SiteDeploymentConfig, siteConfigFromClient } from "./site-deployment.js";
+import {
+  type SiteDeploymentConfig,
+  siteConfigFromClient,
+  siteConfigFromEnv,
+} from "./site-deployment.js";
 
 const logger = createModuleLogger("plan-executor");
 
@@ -94,28 +103,40 @@ function extractValue(actionText: string): string | null {
   return null;
 }
 
+/**
+ * The high/medium/low level an action's `impact` states, or undefined.
+ *
+ * The plan is unvalidated LLM JSON, so `impact` may be a sentence, and
+ * `action_log.estimated_impact` is varchar(20): stored raw, one long value would
+ * fail the insert on every run. The rationale keeps the original wording.
+ */
+function impactLevel(impact: unknown): string | undefined {
+  if (typeof impact !== "string") return undefined;
+  return /^\s*(high|medium|low)\b/i.exec(impact)?.[1].toLowerCase();
+}
+
 type GapAnalysisRow = typeof schema.gapAnalyses.$inferSelect;
 
 /**
- * Record a single autonomous surpass action as a proposal. Returns whether the
- * record was persisted. Nothing is dispatched: the page path and proposed value
- * are carried in the record's metadata for whoever applies it.
+ * Describe a single autonomous surpass action as a proposal. Nothing is
+ * dispatched: the page path and proposed value are carried in the record's
+ * metadata for whoever applies it.
  */
-async function recordSurpassProposal(
+function surpassProposal(
   action: SurpassAction,
   gap: GapAnalysisRow,
   clientId: string,
   siteTarget: SiteDeploymentConfig,
-): Promise<"recorded" | "failed"> {
+): ActionProposal {
   const actionType = inferActionType(action.action);
-  const proposal = createProposal({
+  return createProposal({
     clientId,
     module: "serp-intelligence",
     action: actionType,
     description: action.action,
     rationale: `Surpass plan for keyword: ${gap.keyword}. Impact: ${action.impact}, Effort: ${action.effort}`,
     triggeredBy: `gap-analysis:${gap.keyword}`,
-    estimatedImpact: action.impact,
+    estimatedImpact: impactLevel(action.impact),
     metadata: {
       proposalOnly: true,
       keyword: gap.keyword,
@@ -126,24 +147,55 @@ async function recordSurpassProposal(
       proposedValue: VALUE_BEARING_ACTIONS.has(actionType) ? extractValue(action.action) : null,
     },
   });
+}
 
-  try {
-    await logAction(proposal, PROPOSAL_ONLY_DECISION);
-    logger.info({ actionType, keyword: gap.keyword }, "Surpass proposal recorded (not applied)");
-    return "recorded";
-  } catch (err: unknown) {
-    logger.error(
-      { actionType, keyword: gap.keyword, error: err instanceof Error ? err.message : String(err) },
-      "Recording the surpass proposal failed",
-    );
-    return "failed";
-  }
+/**
+ * Record every autonomous action of one gap and move the gap to 'proposed', in
+ * one transaction. A failed insert rolls the gap back to 'planned' with none of
+ * its proposals recorded, so the next run starts it clean, and a worker lost
+ * before the commit leaves nothing behind for a re-run to duplicate.
+ *
+ * The status change goes first because it is also the claim: a concurrent run
+ * waits on the row, then matches nothing and records nothing.
+ */
+async function recordGapProposals(
+  gap: GapAnalysisRow,
+  clientId: string,
+  siteTarget: SiteDeploymentConfig,
+): Promise<void> {
+  const surpassPlan = (gap.surpassPlan as SurpassAction[]) ?? [];
+  const proposals = surpassPlan
+    .filter((action) => action.autonomous && action.status === "pending")
+    .map((action) => surpassProposal(action, gap, clientId, siteTarget));
+
+  const recorded = await getDb().transaction(async (tx) => {
+    const claimed = await tx
+      .update(schema.gapAnalyses)
+      .set({ status: "proposed" })
+      .where(
+        and(
+          eq(schema.gapAnalyses.id, gap.id),
+          eq(schema.gapAnalyses.clientId, clientId),
+          eq(schema.gapAnalyses.status, "planned"),
+        ),
+      )
+      .returning({ id: schema.gapAnalyses.id });
+    if (claimed.length === 0) return 0;
+
+    for (const proposal of proposals) {
+      await logAction(proposal, PROPOSAL_ONLY_DECISION, tx);
+    }
+    return proposals.length;
+  });
+
+  logger.info({ keyword: gap.keyword, recorded }, "Surpass proposals recorded (not applied)");
 }
 
 /**
  * BullMQ job handler. Reads the client's status='planned' gap analyses, records
  * each autonomous action as a proposal, and marks the gap 'proposed'. It makes
- * no outbound request and applies nothing.
+ * no outbound request and applies nothing. A gap that cannot be recorded stays
+ * 'planned' and does not stop the others, but the job then fails.
  */
 export async function executeSurpassPlans(job: Job): Promise<void> {
   const { clientId, clientDomain } = job.data;
@@ -151,8 +203,10 @@ export async function executeSurpassPlans(job: Job): Promise<void> {
 
   // Names the site the proposals are about (non-secret, `dryRun` always true).
   // The scheduler fan-out attaches `clients.config` as `job.data.clientConfig`;
-  // never assume it is present.
-  const siteTarget = siteConfigFromClient(job.data.clientConfig);
+  // never assume it is present. A client that names no repository falls back to
+  // the single-tenant env target (WEBSITE_BOT_REPO, SITE_SOURCE_BRANCH).
+  const clientTarget = siteConfigFromClient(job.data.clientConfig);
+  const siteTarget = clientTarget.websiteBotRepo ? clientTarget : siteConfigFromEnv();
 
   const db = getDb();
 
@@ -170,32 +224,31 @@ export async function executeSurpassPlans(job: Job): Promise<void> {
 
   logger.info({ clientDomain, count: plannedGaps.length }, "Recording surpass plan proposals");
 
+  const failures: Array<{ keyword: string; error: unknown }> = [];
   for (const gap of plannedGaps) {
-    const surpassPlan = (gap.surpassPlan as SurpassAction[]) ?? [];
-    const autonomousActions = surpassPlan.filter((a) => a.autonomous && a.status === "pending");
-
-    let recorded = 0;
-    for (const action of autonomousActions) {
-      if ((await recordSurpassProposal(action, gap, clientId, siteTarget)) === "recorded") {
-        recorded += 1;
-      }
-    }
-
-    // If there were proposals to record and none persisted, do NOT advance the
-    // gap — the next run only re-selects status='planned', so advancing would
-    // silently lose the planned work. Leave it 'planned' so it is retried.
-    if (autonomousActions.length > 0 && recorded === 0) {
+    try {
+      await recordGapProposals(gap, clientId, siteTarget);
+    } catch (error: unknown) {
+      failures.push({ keyword: gap.keyword, error });
       logger.error(
-        { gapId: gap.id, keyword: gap.keyword, attempts: autonomousActions.length },
-        "No proposal could be recorded for gap — leaving status=planned for retry",
+        {
+          gapId: gap.id,
+          keyword: gap.keyword,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Recording the gap's surpass proposals failed — left status=planned",
       );
-      continue;
     }
+  }
 
-    await db
-      .update(schema.gapAnalyses)
-      .set({ status: "proposed" })
-      .where(eq(schema.gapAnalyses.id, gap.id));
+  if (failures.length > 0) {
+    const [{ error }] = failures;
+    throw new Error(
+      `Surpass proposals not recorded for ${failures.length} of ${plannedGaps.length} gap(s) ` +
+        `(${failures.map((f) => f.keyword).join(", ")}): ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 }
 

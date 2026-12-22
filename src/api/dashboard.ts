@@ -520,6 +520,7 @@ interface DashboardApprovalRow {
   aiRecommendation?: string | null;
   aiConfidence?: number | null;
   options?: unknown;
+  metadata?: unknown;
 }
 
 interface DashboardOptionRow {
@@ -807,6 +808,48 @@ function renderIntelligence(data: IntelligencePageData): string {
   return baseLayout("Intelligence", content);
 }
 
+/**
+ * The metadata of a proposal-only record (`serp:execute-surpass-plans`), or null
+ * for any other row. Nothing applies such a record: SEO-Bot has no site write
+ * path, and the change itself is Website-Bot's (AGENTS §9).
+ */
+function proposalOnlyMetadata(metadata: unknown): Record<string, unknown> | null {
+  if (metadata === null || typeof metadata !== "object") return null;
+  const record = metadata as Record<string, unknown>;
+  return record.proposalOnly === true ? record : null;
+}
+
+/** What a proposal is about: its target and value. All of it is LLM/DB text. */
+function renderProposalTarget(proposal: Record<string, unknown>): string {
+  const branch = proposal.sourceBranch ? ` @ ${esc(proposal.sourceBranch)}` : "";
+  const rows: Array<[label: string, html: string]> = [
+    ["Page", esc(proposal.clientUrl) || "not recorded"],
+    [
+      "Target repo",
+      proposal.targetRepo ? `${esc(proposal.targetRepo)}${branch}` : "not configured",
+    ],
+    ["Target path", esc(proposal.targetPath) || "not recorded"],
+    ["Proposed value", esc(proposal.proposedValue) || "none stated — see the description"],
+  ];
+  return rows
+    .map(
+      ([label, html]) =>
+        `<p style="margin: 8px 0; color: #94a3b8;"><strong>${label}:</strong> ${html}</p>`,
+    )
+    .join("");
+}
+
+/** A proposal-only record has no options, so it gets one control of its own. */
+function renderAcknowledgeForm(actionId: string): string {
+  return `
+          <form method="POST" action="/dashboard/approve/${encodeURIComponent(actionId)}">
+            <button type="submit" class="btn btn-approve">Acknowledge (record only)</button>
+          </form>`;
+}
+
+const PROPOSAL_ONLY_NOTICE = `
+        <p style="margin: 12px 0; color: #93c5fd;"><strong>Proposal only.</strong> Acknowledging records that you accept this proposal and clears it from this queue. SEO-Bot changes nothing on the site: the change is made by Website-Bot.</p>`;
+
 function renderApprovals(pending: DashboardApprovalRow[]): string {
   if (pending.length === 0) {
     const content = `
@@ -845,6 +888,7 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
       </ul>
     `
           : "";
+      const proposal = proposalOnlyMetadata(a.metadata);
 
       return `
       <div class="approval-card">
@@ -853,14 +897,17 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
             <h3 style="color: #fbbf24;">${esc(a.action)}</h3>
             <p style="color: #94a3b8; font-size: 12px;">${esc(a.clientDomain)} | ${esc(a.module)} | ${esc(a.riskLevel)} risk${a.reversible ? "" : " | IRREVERSIBLE"}</p>
           </div>
-          <span class="badge badge-${a.riskLevel === "medium" ? "warning" : "critical"}">${esc(a.riskLevel)}</span>
+          <span class="badge badge-${riskBadgeClass(a.riskLevel)}">${esc(a.riskLevel)}</span>
         </div>
         <p style="margin: 12px 0;">${esc(a.description)}</p>
+        ${proposal ? renderProposalTarget(proposal) : ""}
         <p style="margin: 8px 0; color: #94a3b8;"><strong>Rationale:</strong> ${esc(a.rationale)}</p>
         <p style="margin: 8px 0; color: #94a3b8;"><strong>Triggered by:</strong> ${esc(a.triggeredBy)}</p>
         ${a.aiRecommendation ? `<p style="margin: 8px 0; color: #38bdf8;"><strong>AI Recommendation:</strong> ${esc(a.aiRecommendation)} (${((Number(a.aiConfidence) || 0) * 100).toFixed(0)}% confidence)</p>` : ""}
         ${optionsHtml}
+        ${proposal ? PROPOSAL_ONLY_NOTICE : ""}
         <div style="margin-top: 16px; display: flex; gap: 8px;">
+          ${proposal ? renderAcknowledgeForm(a.id) : ""}
           ${options
             .map(
               (o: DashboardOptionRow) => `

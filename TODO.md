@@ -14,31 +14,34 @@ trigger that unblocks it.
 
 ---
 
-## 1. Enable multi-tenant `serp:execute-surpass-plans` (the enable-flip)
+## 1. `serp:execute-surpass-plans` — the enable-flip is RETIRED (ADR-0021)
 
-**Status:** deferred — code merged, job still `enabled: false`.
-**Where:** `src/core/scheduler.ts` (the `serp:execute-surpass-plans` job definition).
+**Status:** retired — there is no site write left to enable.
+**Where:** `src/core/scheduler.ts` (the job definition, still `enabled: false`),
+`src/services/plan-executor.ts`.
 
-The multi-tenant `site_deployment` wiring is fully merged: each client's
-autonomous surpass-plan edits resolve their own repo / deploy hook via
-`siteConfigFromClient(job.data.clientConfig)`, and safety is enforced at that
-boundary — any absent or blank github token / target repo (plus the
-`NODE_ENV`/`SITE_DEPLOY_DRY_RUN` kills) forces `dryRun: true`, so an
-unconfigured client is a true no-op (no outbound GitHub call).
+The job records each autonomous surpass action as a proposal
+(`pending_approval`, shown on `/dashboard/approvals`) and applies nothing. Site
+source, repositories and deployments are changed only by Website-Bot (AGENTS §9).
+No `site_deployment` value, environment variable or `enabled` flip makes SEO-Bot
+write to a site, so there are no per-client write credentials to populate:
+`scripts/add-client.ts` asks only for the repository and branch that proposals
+name.
 
-**Deliberately NOT flipped.** The plan gates the `enabled: false → true` flip
-behind an operational precondition, not code: **real per-client
-`config.site_deployment` must exist in the DB** (set via `scripts/add-client.ts`).
-Because safety is enforced at the `siteConfigFromClient` boundary, flipping it
-later is safe-by-construction once that config exists.
+**If proposals are wanted:** setting `enabled: true` starts the records and
+nothing else. That is an operator decision. The production gate assertion
+`tenant.live-mutation-gate` expects the job disabled, so it changes in the same PR.
 
-**Unblock trigger:** real per-client `site_deployment` config is populated in
-`clients.config` for the tenants that should write live → then flip
-`enabled: false → true` (its own small PR, separate from the code merge) and
-redeploy.
+**Still open:**
 
-**Rollback:** flip `enabled: true → false`, redeploy, confirm no job re-enqueues
-next cycle, and audit recent `gapAnalyses` rows at `status='executing'`.
+- Operator acceptance of ADR-0021 (status: Proposed).
+- `.env.example`, sections "Site Deployment Transport" and
+  `INTELLIGENCE_ALLOW_SITE_MUTATION`: the comments still describe the retired
+  write path and ask for a `GITHUB_TOKEN` with repo:write. No write scope is
+  needed.
+- Client rows created before this change may still hold a raw `githubToken` or
+  `vercelDeployHook` in `clients.config.site_deployment`. Nothing uses them to
+  write; remove and revoke them.
 
 ---
 
