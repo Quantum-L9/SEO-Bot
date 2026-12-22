@@ -56,9 +56,10 @@ async function main() {
     services.push(svc);
   }
 
-  // Per-client site-deployment target (multi-tenant). Leave any field blank to
-  // operate this client in dry-run — the executor logs mutations but writes
-  // nothing until both a GitHub token and target repo are present.
+  // Per-client site target (multi-tenant). Every client is dry-run whatever is
+  // entered here: the executor records improvement proposals and writes nothing,
+  // because site source is owned and mutated only by Website-Bot (AGENTS §9).
+  // The repo and branch only name the target on those proposal records.
   // Per AGENTS.md ("do not use console.log"), new output in this script writes
   // directly to the TTY rather than adding to the existing console.log footprint.
   process.stdout.write(

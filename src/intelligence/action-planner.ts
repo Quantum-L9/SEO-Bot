@@ -13,9 +13,11 @@
  * module allow-list.
  *
  * What this module deliberately cannot do:
- *   - write to a client site (that is site-deployment, gated by AGENTS §9);
+ *   - write to a client site (nothing in SEO-Bot can: proposals are recorded,
+ *     and site source is owned and mutated only by Website-Bot, AGENTS §9);
  *   - execute an action (that is the execution policy's call, then the worker's);
- *   - reach a job outside `TRIGGERABLE_JOBS` (which excludes the live-write job);
+ *   - reach a job outside `TRIGGERABLE_JOBS` (which excludes the surpass-plan
+ *     proposal job);
  *   - invent an action string (every template action must appear in the
  *     evidence pack's allow-list, asserted at import).
  *
