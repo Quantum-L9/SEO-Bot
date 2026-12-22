@@ -6,16 +6,15 @@
 
 /**
  * GAP-07 enforcement: executeSurpassPlans unit tests.
- * Verifies that planned gap analyses are dispatched to site-deployment
- * and status is updated to 'executing'.
  *
- * MT (multi-tenant) coverage: the per-client `site_deployment` config resolves
- * from `job.data.clientConfig` and threads through every dispatch + the final
- * Vercel deploy; an unconfigured client falls back to dry-run.
+ * The executor records each autonomous surpass action as a PROPOSAL through the
+ * execution policy and applies nothing. These tests pin both halves: the record
+ * is created (and is not reported as auto-executed), and no write, deploy
+ * trigger or dispatch leaves the process — for a configured tenant too.
  */
 
 import type { Job } from "bullmq";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface MockGap {
   id: string;
@@ -86,24 +85,25 @@ const mockEvaluate = vi
   .mockReturnValue({ execute: true, reason: "auto", requiresApproval: false });
 const mockCreateProposal = vi.fn().mockImplementation((p) => p);
 
-const mockUpdateMetaTitle = vi.fn().mockResolvedValue({ success: true, dryRun: true });
-const mockUpdateFaq = vi.fn().mockResolvedValue({ success: true, dryRun: true });
-const mockInjectSchema = vi.fn().mockResolvedValue({ success: true, dryRun: true });
-const mockTriggerDeploy = vi.fn().mockResolvedValue(undefined);
-
-// Mirror the real dry-run guard: absent OR blank token/repo ⇒ dryRun.
-const mockSiteConfigFromClient = vi.fn((clientConfig: Record<string, unknown>) => {
-  const sd = (clientConfig?.site_deployment ?? {}) as Record<string, unknown>;
-  const githubToken = String(sd?.githubToken ?? "");
-  const websiteBotRepo = String(sd?.websiteBotRepo ?? "");
+// Every outbound transport the retired write path could have used. The real
+// site-deployment module is loaded (not mocked), so a write reintroduced there
+// would reach one of these spies.
+const { axiosSpies, axiosRequest } = vi.hoisted(() => {
+  const axiosRequest = vi.fn();
   return {
-    githubToken,
-    vercelDeployHook: String(sd?.vercelDeployHook ?? ""),
-    websiteBotRepo,
-    sourceBranch: String(sd?.sourceBranch || "main"),
-    dryRun: !githubToken || !websiteBotRepo,
+    axiosRequest,
+    axiosSpies: {
+      get: vi.fn(),
+      post: vi.fn(),
+      put: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+      request: axiosRequest,
+    },
   };
 });
+vi.mock("axios", () => ({ default: Object.assign(axiosRequest, axiosSpies) }));
+const fetchSpy = vi.fn().mockRejectedValue(new Error("no network in the plan-executor"));
 
 vi.mock("../../src/core/database/index.js", () => ({
   getDb: () => ({
@@ -132,125 +132,166 @@ vi.mock("../../src/core/execution-policy.js", () => ({
   logAction: mockLogAction,
 }));
 
-vi.mock("../../src/services/site-deployment.js", () => ({
-  updateMetaTitle: mockUpdateMetaTitle,
-  updateMetaDescription: vi.fn().mockResolvedValue({ success: true, dryRun: true }),
-  injectSchema: mockInjectSchema,
-  updateHeading: vi.fn().mockResolvedValue({ success: true, dryRun: true }),
-  rewritePageContent: vi.fn().mockResolvedValue({ success: true, dryRun: true }),
-  updateFaq: mockUpdateFaq,
-  triggerVercelDeploy: mockTriggerDeploy,
-  getSiteDeploymentService: vi.fn(),
-  siteConfigFromClient: mockSiteConfigFromClient,
-}));
+const job = (extra: Record<string, unknown> = {}) =>
+  ({ data: { clientId: "client-1", clientDomain: "test.com", ...extra } }) as unknown as Job;
 
-describe("executeSurpassPlans — GAP-07", () => {
+/** A tenant that the retired path would have written to live. */
+const liveClientConfig = {
+  site_deployment: {
+    githubToken: "ghp_client1",
+    websiteBotRepo: "Quantum-L9/client1-site",
+    vercelDeployHook: "https://hook.vercel/client1",
+    sourceBranch: "release",
+  },
+};
+
+const canonicalV2ClientConfig = {
+  site_deployment: {
+    schemaVersion: "2.0",
+    status: "ready",
+    githubCredentialRef: "env://GITHUB_TOKEN",
+    vercelDeployHookRef: "env://VERCEL_DEPLOY_HOOK",
+    websiteBotRepo: "Quantum-L9/client1-site",
+    sourceBranch: "main",
+    verifiedCommitSha: "a".repeat(40),
+    sourceDigest: "b".repeat(64),
+    contractId: `client:build:${"a".repeat(40)}`,
+    contractDigest: "c".repeat(64),
+    verifiedAt: "2026-07-20T12:01:00.000Z",
+    managedManifestPath: ".l9/generated-manifest.json",
+    editableRoot: "src/pages",
+    pagePathStrategy: "directory-index-astro",
+  },
+};
+
+function expectNoOutboundRequest() {
+  expect(fetchSpy).not.toHaveBeenCalled();
+  for (const [method, spy] of Object.entries(axiosSpies)) {
+    expect(spy, `axios.${method}`).not.toHaveBeenCalled();
+  }
+}
+
+describe("executeSurpassPlans — GAP-07 (proposal records only)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockLogAction.mockResolvedValue("action-id-123");
     mockGaps = [metaTitleGap()];
+    vi.stubGlobal("fetch", fetchSpy);
+    // Remove the test-env kill switches so nothing but the code itself stands
+    // between a configured tenant and a write.
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SITE_DEPLOY_DRY_RUN", "false");
+    vi.stubEnv("GITHUB_TOKEN", "ghp_env");
+    vi.stubEnv("VERCEL_DEPLOY_HOOK", "https://hook.vercel/env");
+    vi.stubEnv("WEBSITE_BOT_REPO", "Quantum-L9/Website-Bot");
   });
 
-  it("dispatches meta_title_update action to site-deployment", async () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("records a meta_title_update proposal carrying its target and proposed value", async () => {
     const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const mockJob = { data: { clientId: "client-1", clientDomain: "test.com" } } as unknown as Job;
 
-    await executeSurpassPlans(mockJob);
+    await executeSurpassPlans(job({ clientConfig: liveClientConfig }));
 
-    // 4th arg is the per-client siteConfig (dry-run: no clientConfig on the job).
-    expect(mockUpdateMetaTitle).toHaveBeenCalledWith(
-      "src/pages/services/index.astro",
-      "Best Roofer Austin TX",
-      "test.com",
-      expect.objectContaining({ dryRun: true }),
+    expect(mockCreateProposal).toHaveBeenCalledTimes(1);
+    expect(mockCreateProposal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: "client-1",
+        module: "serp-intelligence",
+        action: "meta_title_update",
+        description: 'Update meta title: "Best Roofer Austin TX"',
+        triggeredBy: "gap-analysis:roofing austin tx",
+        metadata: {
+          proposalOnly: true,
+          keyword: "roofing austin tx",
+          clientUrl: "https://test.com/services/",
+          targetRepo: "Quantum-L9/client1-site",
+          sourceBranch: "release",
+          targetPath: "src/pages/services/index.astro",
+          proposedValue: "Best Roofer Austin TX",
+        },
+      }),
     );
   });
 
-  it("triggers Vercel deploy after dispatching actions", async () => {
+  it("logs the proposal as awaiting the operator, never as auto-executed", async () => {
     const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const mockJob = { data: { clientId: "client-1", clientDomain: "test.com" } } as unknown as Job;
 
-    await executeSurpassPlans(mockJob);
+    await executeSurpassPlans(job());
 
-    expect(mockTriggerDeploy).toHaveBeenCalled();
+    expect(mockLogAction).toHaveBeenCalledTimes(1);
+    const [proposal, decision] = mockLogAction.mock.calls[0];
+    expect(proposal).toMatchObject({ action: "meta_title_update" });
+    // logAction stores `execute: false` as status 'pending_approval'.
+    expect(decision).toMatchObject({ execute: false, requiresApproval: true });
+    // The auto-execute policy is not consulted: nothing here can execute.
+    expect(mockEvaluate).not.toHaveBeenCalled();
   });
 
-  it("sets gap status to executing after processing", async () => {
+  it("marks the gap 'proposed' once its proposals are recorded", async () => {
     const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const mockJob = { data: { clientId: "client-1", clientDomain: "test.com" } } as unknown as Job;
 
-    await executeSurpassPlans(mockJob);
+    await executeSurpassPlans(job());
 
-    expect(mockUpdate).toHaveBeenCalled();
-    expect(mockUpdateSet).toHaveBeenCalledWith({ status: "executing" });
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: "proposed" });
+    expect(mockUpdateSet).not.toHaveBeenCalledWith({ status: "executing" });
   });
 
-  it("logs action through execution-policy before dispatching", async () => {
+  it("leaves the gap 'planned' when no proposal could be recorded", async () => {
+    mockLogAction.mockRejectedValue(new Error("db down"));
     const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const mockJob = { data: { clientId: "client-1", clientDomain: "test.com" } } as unknown as Job;
 
-    await executeSurpassPlans(mockJob);
+    await executeSurpassPlans(job());
 
-    expect(mockLogAction).toHaveBeenCalled();
-    expect(mockEvaluate).toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  // ─── MT: multi-tenant site_deployment threading ──────────────────────────────
+  // The retired behavior: a configured tenant used to get a live GitHub Contents
+  // PUT and a Vercel deploy. It now gets a record and nothing else.
+  it.each([
+    ["raw-token tenant config", liveClientConfig],
+    ["canonical v2 'ready' tenant config", canonicalV2ClientConfig],
+    ["no tenant config (env target)", undefined],
+  ])(
+    "creates a proposal and makes NO write, deploy or dispatch — %s",
+    async (_label, clientConfig) => {
+      mockGaps = [metaTitleGap(), faqGap()];
+      const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
 
-  it("routes a configured client's edit to THAT client's repo (live config)", async () => {
-    const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const clientConfig = {
-      site_deployment: {
-        githubToken: "ghp_client1",
-        websiteBotRepo: "Quantum-L9/client1-site",
-        vercelDeployHook: "https://hook.vercel/client1",
-        sourceBranch: "main",
-      },
-    };
-    const mockJob = {
-      data: { clientId: "client-1", clientDomain: "test.com", clientConfig },
-    } as unknown as Job;
+      await executeSurpassPlans(job({ clientConfig }));
 
-    await executeSurpassPlans(mockJob);
+      expect(mockLogAction).toHaveBeenCalledTimes(2);
+      for (const [, decision] of mockLogAction.mock.calls) {
+        expect(decision.execute).toBe(false);
+      }
+      expectNoOutboundRequest();
+    },
+  );
 
-    expect(mockSiteConfigFromClient).toHaveBeenCalledWith(clientConfig);
-    expect(mockUpdateMetaTitle).toHaveBeenCalledWith(
-      "src/pages/services/index.astro",
-      "Best Roofer Austin TX",
-      "test.com",
-      expect.objectContaining({ websiteBotRepo: "Quantum-L9/client1-site", dryRun: false }),
-    );
-    // Final deploy fires against the same per-client target.
-    expect(mockTriggerDeploy).toHaveBeenCalledWith(
-      expect.objectContaining({ websiteBotRepo: "Quantum-L9/client1-site", dryRun: false }),
-    );
-  });
-
-  it("falls back to dry-run when the client has no site_deployment", async () => {
-    const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const mockJob = {
-      data: { clientId: "client-1", clientDomain: "test.com", clientConfig: {} },
-    } as unknown as Job;
-
-    await executeSurpassPlans(mockJob);
-
-    expect(mockUpdateMetaTitle).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.any(String),
-      expect.any(String),
-      expect.objectContaining({ dryRun: true }),
-    );
-  });
-
-  it("does NOT dispatch a write for faq_content_update (G3 — no FAQ payload)", async () => {
+  it("records a faq_content_update proposal without inventing a value", async () => {
     mockGaps = [faqGap()];
     const { executeSurpassPlans } = await import("../../src/services/plan-executor.js");
-    const mockJob = { data: { clientId: "client-1", clientDomain: "test.com" } } as unknown as Job;
 
-    await executeSurpassPlans(mockJob);
+    await executeSurpassPlans(job());
 
-    // The faq dispatcher is a documented no-op: neither updateFaq nor injectSchema runs.
-    expect(mockUpdateFaq).not.toHaveBeenCalled();
-    expect(mockInjectSchema).not.toHaveBeenCalled();
-    expect(mockUpdateMetaTitle).not.toHaveBeenCalled();
+    expect(mockCreateProposal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "faq_content_update",
+        metadata: expect.objectContaining({ proposalOnly: true, proposedValue: null }),
+      }),
+    );
+    expectNoOutboundRequest();
+  });
+
+  it("exposes no apply/deploy/dispatch entry point from the site-deployment module", async () => {
+    const siteDeployment = await import("../../src/services/site-deployment.js");
+    expect(Object.keys(siteDeployment).sort()).toEqual([
+      "siteConfigFromClient",
+      "siteConfigFromEnv",
+    ]);
   });
 });
