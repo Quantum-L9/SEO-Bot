@@ -283,7 +283,7 @@ true. The command that answers each is beside it.
 | ☐ | No client B data appears in client A's outputs | `INTEL-10` |
 | ☐ | A BullMQ retry does not duplicate an action | `adversarial.test.ts`, `INTEL-03`, and `queue.live.test.ts` against real Redis |
 | ☐ | Site deployment stays dry-run in test | `site-deployment-config.test.ts` |
-| ☐ | The live-write job stayed disabled | `INTEL-06` |
+| ☐ | Surpass plans were only recorded as proposals, never executed | `INTEL-06` |
 | ☐ | The LLM spend cap blocks the planner loop | `policy-engine.test.ts`, `INTEL-07` |
 | ☐ | The API exposes no credential | `client-projection.test.ts`, `reporting.test.ts` |
 | ☐ | Backup and restore rehearsed on staging | `RUNBOOK.md` → Maintenance |

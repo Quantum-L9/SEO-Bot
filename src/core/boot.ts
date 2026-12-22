@@ -7,7 +7,8 @@
 /**
  * The one boot sequence every entry point runs before reading configuration:
  * server start (`src/index.ts`), migrations (`src/core/database/migrate.ts`),
- * `scripts/request-site-build.ts` and `scripts/add-client.ts`.
+ * and `scripts/add-client.ts`. (`scripts/request-site-build.ts` is a retired
+ * stub that loads no secret: site builds are owned by Website-Bot.)
  *
  *   1. apply the local `.env` file under the vault-first rule (secrets-plane.ts);
  *   2. hydrate from Infisical, failing closed when the bootstrap is set;

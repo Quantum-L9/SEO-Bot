@@ -38,26 +38,30 @@ export interface ClientConfig {
   contentStrategy: ContentStrategyConfig;
   notifications: NotificationConfig;
   /**
-   * Per-client site-deployment target (multi-tenant). When present, the surpass-plan
-   * executor writes this client's autonomous edits to THIS repo/hook instead of the
-   * single-tenant WEBSITE_BOT_REPO env fallback. Absent/blank ⇒ dry-run (no writes).
+   * Per-client site target (multi-tenant). SEO-Bot never writes to it: site source
+   * is owned and mutated only by Website-Bot (AGENTS §9). When present, the
+   * surpass-plan executor names THIS repo/branch on the improvement proposals it
+   * records, instead of the single-tenant WEBSITE_BOT_REPO env fallback.
    */
   site_deployment?: ClientSiteDeploymentConfig;
 }
 
 export interface ClientSiteDeploymentConfig {
   // All optional: this is persisted in the `clients.config` JSONB, so existing
-  // clients may have the block absent or partially filled. `siteConfigFromClient`
-  // treats any missing/blank token or repo as a forced dry-run.
+  // clients may have the block absent or partially filled. Every config is
+  // dry-run: no token, hook or repo value here enables a site write, because
+  // SEO-Bot has no site-source write path (AGENTS §9). `githubToken` and
+  // `vercelDeployHook` are stored-shape fields only; nothing reads them to write.
   githubToken?: string;
   vercelDeployHook?: string;
   websiteBotRepo?: string;
   sourceBranch?: string;
 
   // ── Canonical v2 provenance (written by the enriched-v2 registration path) ─────
-  // When `schemaVersion === '2.0'` and `status === 'ready'`, credentials are
-  // resolved from env:// references (githubCredentialRef / vercelDeployHookRef)
-  // rather than raw tokens, and the deploy target is treated as verified.
+  // A v2 record carries env:// references (githubCredentialRef /
+  // vercelDeployHookRef) rather than raw tokens. `schemaVersion === '2.0'` with
+  // `status === 'ready'` records that Website-Bot verified the target; it does
+  // not enable a write from SEO-Bot, which only records proposals against it.
   schemaVersion?: "2.0";
   status?: "unverified" | "ready";
   transport?: "github-contents-api";

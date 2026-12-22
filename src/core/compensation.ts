@@ -2,7 +2,8 @@
  * CompensationRegistry — saga-pattern rollback for external mutations in SEO Bot.
  *
  * Covers: external SEO provider writes, outreach API calls, Postgres state writes,
- * client-snippet pushes, and any future live-site mutations.
+ * and client-snippet pushes. Customer site source is not among them: SEO-Bot
+ * records proposals and site source is mutated only by Website-Bot (AGENTS §9).
  *
  * Rule: register compensation BEFORE executing the mutating step.
  * On failure, call compensate() to reverse registered actions in LIFO order.

@@ -1311,7 +1311,10 @@ async function tenantReadinessGate(context: GateContext): Promise<GateResult> {
       const hasRepo =
         typeof deployment.websiteBotRepo === "string" &&
         deployment.websiteBotRepo.trim().length > 0;
-      if (hasToken !== hasRepo) incomplete.push(client.domain);
+      // A repo alone is a complete target: SEO-Bot has no site write path, so
+      // the repo only names where a proposal belongs (AGENTS §9). A stored token
+      // that names no repo is still a half-configured client.
+      if (hasToken && !hasRepo) incomplete.push(client.domain);
     }
     const scheduler = await readFile(path.join(context.root, "src/core/scheduler.ts"), "utf8");
     const disabled = /serp:execute-surpass-plans[\s\S]{0,1500}enabled:\s*false/.test(scheduler);
@@ -1325,7 +1328,7 @@ async function tenantReadinessGate(context: GateContext): Promise<GateResult> {
       ),
       assertion(
         "tenant.deploy-config",
-        "Deployment credentials are complete pairs",
+        "Every stored site credential names its repository",
         [],
         incomplete,
         incomplete.length === 0 ? "PASS" : "FAIL",
