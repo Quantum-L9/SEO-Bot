@@ -59,16 +59,18 @@ describe("env:// references resolve only allowed site credentials", () => {
     const allowed = siteCredentialAllowList({
       SITE_CREDENTIAL_ENV_NAMES: "DATABASE_URL,INFISICAL_PROJECT_ID,client-lowercase,OK_NAME",
     });
-    expect([...allowed].sort()).toEqual([
-      "GITHUB_TOKEN",
-      "OK_NAME",
-      "SEO_BOT_SITE_GITHUB_TOKEN",
-      "VERCEL_DEPLOY_HOOK",
-    ]);
+    expect([...allowed].sort()).toEqual(["GITHUB_TOKEN", "OK_NAME", "VERCEL_DEPLOY_HOOK"]);
   });
 
-  it("resolves Website-Bot's default credential reference with no operator list", () => {
+  it("resolves Website-Bot's default credential reference only when the operator lists it", () => {
+    // ADR-0009 names the whole built-in list; this name is not on it.
+    expect(() =>
+      resolveSecretRef("env://SEO_BOT_SITE_GITHUB_TOKEN", {
+        SEO_BOT_SITE_GITHUB_TOKEN: "site-token",
+      }),
+    ).toThrow(/not an allowed site credential/);
     const resolved = resolveSecretRef("env://SEO_BOT_SITE_GITHUB_TOKEN", {
+      SITE_CREDENTIAL_ENV_NAMES: "SEO_BOT_SITE_GITHUB_TOKEN",
       SEO_BOT_SITE_GITHUB_TOKEN: "site-token",
     });
     expect(resolved).toEqual({

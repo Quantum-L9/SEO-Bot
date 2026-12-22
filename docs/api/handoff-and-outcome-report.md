@@ -11,14 +11,30 @@ emitted by Website-Bot `src/stages/HandoffEmitterStage.ts`. Both repos vendor th
 | `Authorization` | `Bearer <SEO_BOT_API_KEY>` | constant-time compare; 401 if unset (not configured) or wrong |
 | `Idempotency-Key` | `contract_id` | 409 on mismatch |
 | body | sealed v3 handoff | `assertWebsiteFactoryHandoffV3` (digest-sealed); 400 on failure |
+| body `emitted_at` | ISO timestamp string | 400 if it is not a string, does not parse, or is more than 5 minutes ahead of the server clock (`error:"invalid emitted_at"` with a `detail`); nothing is stored |
 
 Outcomes:
 
 | Status | Meaning |
 |---|---|
 | `201` + `SeoBotRegistrationAck` | maintenance readiness verified (repo, branch, commit, editable paths); client `active` |
-| `202` `{registered:true, maintenance_ready:false, clientId, error, probes}` | maintenance probe failed; the client is still registered and `active` (surveillance runs), maintenance is not ready. Website-Bot treats the non-ack body as `HANDOFF_ACK_MISMATCH` |
-| `409` `{registered:false, superseded:true, error:"handoff superseded by a newer registration", clientId, stored_contract_id?}` | the handoff was emitted before the stored registration (different digest). Nothing is probed, stored or queued; surveillance follows the stored registration. `stored_contract_id` is that registration's `contract_id`, when recorded |
+| `202` `{registered:true, maintenance_ready:false, clientId, error, probes}` | maintenance probe failed; the client is still registered and `active` (surveillance runs), maintenance is not ready. Website-Bot treats the non-ack body as `HANDOFF_ACK_MISMATCH`. `error: "SECRET_UNRESOLVED"` names a credential reference that is not allowed or not set (see Credential references) |
+| `409` `{registered:false, superseded:true, error:"handoff superseded by a newer registration", clientId, stored_contract_id?}` | the handoff was emitted before the stored registration (different digest). Nothing is stored or queued; surveillance follows the stored registration. `stored_contract_id` is that registration's `contract_id`, when recorded |
+| `409` `{registered:false, error:"domain registered to another client"}` | the domain's row belongs to a different `client.id`. Nothing is probed, stored or queued. To move a domain to another client on purpose, an operator changes `clients.config.canonicalClientId` on that row first; a row without one (added by an operator) is claimed by its first handoff |
+
+Credential references: `site.maintenance.github_credential_ref` and `vercel_deploy_hook_ref`
+are `env://NAME` references. `GITHUB_TOKEN` and `VERCEL_DEPLOY_HOOK` are always
+allowed (ADR-0009). Every other name resolves only when an operator lists it in
+`SITE_CREDENTIAL_ENV_NAMES` and sets the variable. That includes Website-Bot's default,
+`env://SEO_BOT_SITE_GITHUB_TOKEN`: until it is listed, a handoff that uses it is registered and
+monitored, but every one is answered `202` with `SECRET_UNRESOLVED`.
+
+Discoverability: a handoff that carries `discoverability_site_spec` stores the spec and sets
+`discoverability.capabilities.verify` to `true`, whether or not `DISCOVERABILITY_CONTRACT_SOURCE`
+is set. Without the source, every verifier run raises the critical
+`seo-bot.discoverability.contract_unavailable` finding (ADR-0020). Once the source is set, the next
+scheduled run verifies the site; no new handoff is needed. A handoff that drops the spec an earlier
+handoff stored switches `verify` off.
 
 Idempotency:
 
@@ -27,30 +43,39 @@ Idempotency:
   replaced, operator-set keys (`ownerEmail`, `aeoQueries`, …) survive a redeploy.
 - Re-handoff is ordered by `emitted_at` (stored as `website_factory_handoff.emittedAt`):
   - a repeat of the stored handoff (same contract digest) that was verified is answered
-    with the recorded `201` acknowledgement: no probe, no write, nothing queued;
+    with the recorded `201` acknowledgement: no probe, and no write and nothing queued unless a
+    baseline of that registration is still pending (see enrollment below);
   - a newer handoff replaces the stored site spec, keywords, competitor URLs and release
     whether or not its probe passes (a failed probe stores it unverified, without the
     earlier handoff's `verifiedAt` / probes);
   - a strictly older handoff (different digest, earlier `emitted_at`) is superseded: `409`
-    (see the outcomes table), decided before the maintenance probe, so GitHub is not
-    probed, nothing is stored and nothing is queued;
+    (see the outcomes table), nothing is stored and nothing is queued. It is decided before
+    the maintenance probe, so GitHub is not probed, and again by the write itself: the upsert
+    replaces a row only while the row still records the handoff the decision was made against.
+    When another handoff stored in the meantime, the registration is decided again against that
+    one, without a second probe;
   - a different handoff with the same `emitted_at` is not ordered (known limitation): it is
     stored when its probe passes, and changes nothing but `maintenance_readiness` when its
     probe fails;
-  - a legacy row without `emittedAt` is treated as older than any handoff.
-- Monitoring enrollment runs on every stored registration (`201` and `202`), not on `409`
-  or a repeated acknowledgement. BullMQ job ids are `baseline~<job>~<clientId>~<key>`:
+  - a legacy row without a usable `emittedAt` is treated as older than any handoff. A row
+    stored with a far-future one before the 5-minute bound existed is cleared by an operator
+    removing `clients.config.website_factory_handoff.emittedAt`.
+- Monitoring enrollment runs on every stored registration (`201` and `202`), not on `409`. BullMQ job ids are `baseline~<job>~<clientId>~<key>`:
   - paid baselines (`serp:check-rankings`, `aeo:check-citations`) are queued only when the
     client is first activated (no row, or an inactive one), keyed on the client alone, so
     no later release or retry queues a second;
   - free per-release jobs (`vitals:check-all-sources`, `behavior:pull-engagement`) are
     queued once per handoff, keyed on the contract digest; a retry of the same handoff
     queues nothing;
-  - `vitals:verify-discoverability` is queued when the handoff carries a new or changed site spec
-    and `DISCOVERABILITY_CONTRACT_SOURCE` is set, keyed on the site spec digest.
+  - `vitals:verify-discoverability` is queued when the handoff carries a new or changed site spec,
+    keyed on the site spec digest.
 
-  Enqueue failure is logged and does not fail the handoff: the active client is still
-  picked up by every cron fan-out.
+  The planned jobs are stored in `clients.config.monitoring_enrollment.pending` by the same
+  upsert that activates the client, and each is removed once queued. Enqueue failure is logged
+  and does not fail the handoff: the active client is still picked up by every cron fan-out,
+  and a repeat of the handoff queues what is still pending, under the same job ids and without
+  probing GitHub. A newer handoff also queues pending paid baselines. A row registered before
+  this record existed has nothing pending.
 
 ## 2. Client outcome report
 

@@ -3,23 +3,37 @@ import { SQL } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { dbState, valuesMock, onConflictDoUpdateMock, returningMock, initClientMock } = vi.hoisted(
-  () => {
-    /** The stored `clients` row for the handoff's domain, when a test sets one. */
-    const dbState = { existing: [] as Array<{ id: string; active: boolean; config: unknown }> };
-    const returningMock = vi.fn();
-    const onConflictDoUpdateMock = vi.fn((..._args: unknown[]) => ({ returning: returningMock }));
-    const valuesMock = vi.fn((..._args: unknown[]) => ({
-      onConflictDoUpdate: onConflictDoUpdateMock,
-    }));
-    const initClientMock = vi.fn();
-    return { dbState, valuesMock, onConflictDoUpdateMock, returningMock, initClientMock };
-  },
-);
+const {
+  dbState,
+  valuesMock,
+  onConflictDoUpdateMock,
+  returningMock,
+  updateSetMock,
+  initClientMock,
+} = vi.hoisted(() => {
+  /** The stored `clients` row for the handoff's domain, when a test sets one. */
+  const dbState = { existing: [] as Array<{ id: string; active: boolean; config: unknown }> };
+  const returningMock = vi.fn();
+  const onConflictDoUpdateMock = vi.fn((..._args: unknown[]) => ({ returning: returningMock }));
+  const valuesMock = vi.fn((..._args: unknown[]) => ({
+    onConflictDoUpdate: onConflictDoUpdateMock,
+  }));
+  const updateSetMock = vi.fn((_set: { config: unknown }) => ({ where: async () => {} }));
+  const initClientMock = vi.fn();
+  return {
+    dbState,
+    valuesMock,
+    onConflictDoUpdateMock,
+    returningMock,
+    updateSetMock,
+    initClientMock,
+  };
+});
 
 vi.mock("../../src/core/database/index.js", () => ({
   getDb: () => ({
     insert: () => ({ values: valuesMock }),
+    update: () => ({ set: updateSetMock }),
     select: () => ({ from: () => ({ where: () => ({ limit: async () => dbState.existing }) }) }),
   }),
   schema: {
@@ -48,6 +62,7 @@ import {
   RELEASE_BASELINE_MONITORING_JOBS,
 } from "../../src/api/clients/monitoring-enrollment.js";
 import { registerClientRoutes } from "../../src/api/clients/register.js";
+import { settled } from "./fixtures/clients-table.js";
 
 const KEY = "handoff-key";
 const CLIENT_ROW_ID = "22222222-2222-2222-2222-222222222222";
@@ -140,7 +155,7 @@ async function build(fetchImpl: typeof fetch, enqueueJob: EnqueueMonitoringJob) 
       CLIENT_GITHUB_TOKEN: "token",
     } as NodeJS.ProcessEnv,
     enqueueJob,
-    now: () => new Date("2026-11-16T12:05:00.000Z"),
+    now: () => new Date("2026-11-18T00:00:00.000Z"),
   });
   await app.ready();
   return app;
@@ -148,9 +163,13 @@ async function build(fetchImpl: typeof fetch, enqueueJob: EnqueueMonitoringJob) 
 
 /** Stores what the last registration wrote, as the row the next one reads. */
 function storeLastWrite(active = true) {
-  const written = valuesMock.mock.calls.at(-1)?.[0] as { config: unknown };
-  dbState.existing = [{ id: CLIENT_ROW_ID, active, config: written.config }];
-  return written.config as Record<string, Record<string, unknown>>;
+  const written = valuesMock.mock.calls.at(-1)?.[0] as {
+    config: Record<string, Record<string, unknown>>;
+  };
+  const settle = updateSetMock.mock.calls.at(-1)?.[0];
+  const config = settle ? settled(written.config, settle) : written.config;
+  dbState.existing = [{ id: CLIENT_ROW_ID, active, config }];
+  return config;
 }
 
 /** The expected job id of each queued job: paid baselines per client, the rest per release. */
@@ -470,7 +489,8 @@ describe("maintenance readiness is information, not the surveillance switch", ()
     );
     expect(params).toHaveLength(1);
     const merged = JSON.parse(params[0] as string) as Record<string, Record<string, unknown>>;
-    expect(Object.keys(merged)).toEqual(["maintenance_readiness"]);
+    // (Beside it, the jobs this attempt queues: bookkeeping, not handoff content.)
+    expect(Object.keys(merged)).toEqual(["maintenance_readiness", "monitoring_enrollment"]);
     expect(merged.maintenance_readiness).toMatchObject({
       ready: false,
       code: "REPOSITORY_NOT_FOUND",

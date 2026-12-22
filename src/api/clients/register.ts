@@ -5,6 +5,7 @@
  * version: 3.0.0
  */
 
+import { isDeepStrictEqual } from "node:util";
 import rateLimit from "@fastify/rate-limit";
 import {
   assertWebsiteFactoryHandoffV3,
@@ -13,7 +14,7 @@ import {
   type SeoBotRegistrationAck,
   type WebsiteFactoryHandoffV3,
 } from "@quantum-l9/bot-interop";
-import { eq, sql } from "drizzle-orm";
+import { eq, type SQL, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
@@ -32,7 +33,18 @@ import {
   verifyMaintenanceReadiness,
 } from "../../services/maintenance-readiness.js";
 import { constantTimeEqual } from "../security.js";
-import { type EnqueueMonitoringJob, enrollClientMonitoring } from "./monitoring-enrollment.js";
+import {
+  type EnqueueMonitoringJob,
+  enrollClientMonitoring,
+  enrollmentPlan,
+  enrollmentRecord,
+  type MonitoringEnrollmentInput,
+  PAID_BASELINE_MONITORING_JOBS,
+  type PlannedJob,
+  pendingEnrollment,
+  settleEnrollment,
+  VERIFY_DISCOVERABILITY_ENROLLMENT_JOB,
+} from "./monitoring-enrollment.js";
 
 const logger = createModuleLogger("api:register");
 
@@ -43,6 +55,17 @@ const logger = createModuleLogger("api:register");
  * stays with the route wherever the route is mounted.
  */
 export const REGISTER_RATE_LIMIT = { max: 10, timeWindow: 60_000 } as const;
+
+/**
+ * How far ahead of this server's clock a handoff's `emitted_at` may be. It
+ * decides which release is current, so one stamped by a clock that is wrong by
+ * more than this would make every later release look superseded.
+ */
+export const EMITTED_AT_MAX_AHEAD_MS = 5 * 60_000;
+
+/** Attempts to store a registration whose row another handoff keeps changing. */
+const MAX_WRITE_ATTEMPTS = 3;
+
 export type RegisterClientRouteDeps = MaintenanceReadinessDeps & {
   /** Queue a baseline monitoring run. Defaults to the BullMQ scheduler. */
   enqueueJob?: EnqueueMonitoringJob;
@@ -58,6 +81,18 @@ const defaultEnqueue: EnqueueMonitoringJob = (jobName, data, opts) =>
  * existing object and lets the incoming top-level keys win.
  */
 const mergedConfig = () => sql`${schema.clients.config} || excluded.config`;
+
+/**
+ * True while the row still records the handoff this registration was decided
+ * against. The upsert carries it, so a registration that lost a race replaces
+ * nothing and is decided again. The stored value is compared as it is and never
+ * parsed as a timestamp in SQL, where a malformed `emittedAt` would fail the
+ * statement.
+ */
+function storedHandoffIs(expected: unknown): SQL {
+  const value = expected === undefined ? null : JSON.stringify(expected);
+  return sql`${schema.clients.config} -> 'website_factory_handoff' is not distinct from ${value}::jsonb`;
+}
 
 function bearerToken(header: string | undefined): string {
   return typeof header === "string" && header.startsWith("Bearer ")
@@ -90,9 +125,10 @@ function handoffRejection(error: unknown) {
  * The discoverability part of the client config.
  *
  *  - `provided`: the handoff carried a site spec. The client's
- *    `discoverability` block is replaced by the merged block. `verify` is
- *    switched on only where the verifier can run (DISCOVERABILITY_CONTRACT_SOURCE
- *    is set); otherwise it keeps its existing value.
+ *    `discoverability` block is replaced by the merged block, with `verify`
+ *    switched on. That does not depend on DISCOVERABILITY_CONTRACT_SOURCE:
+ *    without it the verifier fails closed with a critical finding (ADR-0020),
+ *    which is what makes the missing source visible.
  *  - `site_spec_unavailable`: the handoff carried none. A site spec stored by
  *    an earlier handoff is no longer vouched for, so its `verify` is switched
  *    off (`discoverability` is then the stored block with `verify: false`). A
@@ -111,7 +147,7 @@ type DiscoverabilityConfig =
 /** What a handoff resolves to: the config part, and the spec digest to verify now, if any. */
 interface HandoffDiscoverability {
   config: DiscoverabilityConfig;
-  /** Set when the spec is new or changed and the verifier is configured. */
+  /** Set when the spec is new, changed, or was never queued for verification. */
   verifySiteSpecDigest?: string;
 }
 
@@ -244,7 +280,7 @@ function handoffRecency(
   if (stored.contractDigest === contract.integrity.payload_digest) return "same";
   const storedAt = typeof stored.emittedAt === "string" ? Date.parse(stored.emittedAt) : Number.NaN;
   if (Number.isNaN(storedAt)) return "newer";
-  // bot-interop has already refused a handoff whose emitted_at does not parse.
+  // invalidEmittedAt has already refused a handoff whose emitted_at does not parse.
   const incomingAt = Date.parse(contract.emitted_at);
   if (incomingAt > storedAt) return "newer";
   return incomingAt === storedAt ? "equal" : "older";
@@ -284,9 +320,15 @@ function recordedAcknowledgement(
   }
 }
 
-/** Whether the discoverability verifier has a contract to check against. */
-function verifierConfigured(env: NodeJS.ProcessEnv): boolean {
-  return Boolean(env.DISCOVERABILITY_CONTRACT_SOURCE?.trim());
+/** Why a handoff's `emitted_at` cannot order releases, if it cannot. */
+function invalidEmittedAt(emittedAt: unknown, now: Date): string | undefined {
+  if (typeof emittedAt !== "string") return "emitted_at must be an ISO timestamp string";
+  const at = Date.parse(emittedAt);
+  if (Number.isNaN(at)) return "emitted_at must be an ISO timestamp";
+  if (at - now.getTime() > EMITTED_AT_MAX_AHEAD_MS) {
+    return `emitted_at is more than ${EMITTED_AT_MAX_AHEAD_MS / 60_000} minutes ahead of the server clock (${now.toISOString()})`;
+  }
+  return undefined;
 }
 
 /** Validates a handoff's site spec before anything is read; returns why it was refused. */
@@ -305,9 +347,9 @@ function invalidSiteSpec(contract: WebsiteFactoryHandoffV3): string | undefined 
 function discoverabilityForHandoff(
   contract: WebsiteFactoryHandoffV3,
   domain: string,
-  existingBlock: unknown,
-  env: NodeJS.ProcessEnv,
+  existingConfig: Record<string, unknown> | undefined,
 ): HandoffDiscoverability {
+  const existingBlock = existingConfig?.discoverability;
   const stored = asRecord(existingBlock);
   if (contract.discoverability_site_spec === undefined) {
     // Only a spec an earlier handoff stored is switched off; a hand-written
@@ -335,22 +377,269 @@ function discoverabilityForHandoff(
       "Discoverability site spec changed by re-handoff",
     );
   }
-  const canVerify = verifierConfigured(env);
-  const block = canVerify
-    ? merged.block
-    : {
-        ...merged.block,
-        // No contract to verify against: verify keeps whatever it was.
-        capabilities: {
-          ...asRecord(merged.block.capabilities),
-          verify: asRecord(stored?.capabilities)?.verify === true,
-        },
-      };
-  const specIsNewOrChanged = stored?.site_spec_digest !== merged.digest;
+  const verifyDue =
+    stored?.site_spec_digest !== merged.digest ||
+    pendingEnrollment(existingConfig).some(
+      ({ job, key }) => job === VERIFY_DISCOVERABILITY_ENROLLMENT_JOB && key === merged.digest,
+    );
   return {
-    config: { discoverability_site_spec_status: "provided", discoverability: block },
-    ...(canVerify && specIsNewOrChanged ? { verifySiteSpecDigest: merged.digest } : {}),
+    config: { discoverability_site_spec_status: "provided", discoverability: merged.block },
+    ...(verifyDue ? { verifySiteSpecDigest: merged.digest } : {}),
   };
+}
+
+/** What a handoff can be answered from the stored row alone, before any probe. */
+interface RecordAnswer {
+  status: 201 | 409;
+  body: Record<string, unknown> | SeoBotRegistrationAck;
+  /** Baselines the acknowledged registration planned and never queued. */
+  owed?: PlannedJob[];
+}
+
+/**
+ * The answer the stored row already gives this handoff, or undefined when it
+ * has to be registered. Decided before the maintenance probe, and again when
+ * the row turns out to have changed while GitHub was being probed.
+ */
+function answerFromRecord(
+  contract: WebsiteFactoryHandoffV3,
+  domain: string,
+  existing: ExistingClient | undefined,
+): RecordAnswer | undefined {
+  if (!existing) return undefined;
+  const log = { clientId: existing.id, domain, contractId: contract.contract_id };
+
+  // The row is keyed on the domain. A different canonical client is not a new
+  // release of this site, and storing it would hand one client's memory and
+  // reports to another. A row with no canonical client (added by an operator)
+  // is claimed by its first handoff.
+  const owner = existing.config.canonicalClientId;
+  if (typeof owner === "string" && owner !== "" && owner !== contract.client.id) {
+    logger.error(
+      { ...log, storedClientId: owner, incomingClientId: contract.client.id },
+      "Handoff refused: the domain is registered to another client",
+    );
+    return {
+      status: 409,
+      body: { registered: false, error: "domain registered to another client" },
+    };
+  }
+
+  // A repeat of a handoff already verified and acknowledged: the same
+  // acknowledgement, with no GitHub probe. The branch head may have moved on
+  // since; that does not unverify this release.
+  const recorded = recordedAcknowledgement(contract, existing);
+  if (recorded) {
+    const owed = pendingEnrollment(existing.config);
+    logger.info(
+      { ...log, owedJobs: owed.map(({ job }) => job) },
+      "Handoff already registered and verified; acknowledgement repeated",
+    );
+    return { status: 201, body: recorded, owed };
+  }
+
+  // A handoff emitted before the stored one (a different release) is
+  // superseded: nothing stored, nothing queued. Acknowledging it would claim a
+  // registration for a revision surveillance does not follow. A different
+  // handoff carrying the stored one's emitted_at is not refused here.
+  if (handoffRecency(contract, existing.config) === "older") {
+    const storedContractId = asRecord(existing.config.website_factory_handoff)?.contractId;
+    logger.warn(
+      { ...log, storedContractId },
+      "Handoff superseded by a newer registration; nothing stored or queued",
+    );
+    return {
+      status: 409,
+      body: {
+        registered: false,
+        superseded: true,
+        error: "handoff superseded by a newer registration",
+        clientId: existing.id,
+        ...(typeof storedContractId === "string" ? { stored_contract_id: storedContractId } : {}),
+      },
+    };
+  }
+  return undefined;
+}
+
+/**
+ * The maintenance probe's outcome. It is information: it selects the response
+ * and is stored, but a valid handoff activates surveillance either way.
+ */
+type MaintenanceOutcome =
+  | { readiness: MaintenanceReadinessResult; failure?: undefined }
+  | { readiness?: undefined; failure: MaintenanceReadinessError };
+
+async function probeMaintenance(
+  contract: WebsiteFactoryHandoffV3,
+  deps: RegisterClientRouteDeps,
+): Promise<MaintenanceOutcome> {
+  try {
+    return { readiness: await verifyMaintenanceReadiness(contract, deps) };
+  } catch (error) {
+    if (!(error instanceof MaintenanceReadinessError)) throw error;
+    return { failure: error };
+  }
+}
+
+/** What the client row records about the last maintenance probe. */
+function maintenanceRecord(
+  contract: WebsiteFactoryHandoffV3,
+  { readiness, failure }: MaintenanceOutcome,
+  now: Date,
+) {
+  const contractDigest = contract.integrity.payload_digest;
+  return readiness
+    ? { ready: true, contractDigest, checkedAt: readiness.verifiedAt }
+    : {
+        ready: false,
+        contractDigest,
+        contractId: contract.contract_id,
+        checkedAt: now.toISOString(),
+        code: failure.code,
+        probes: failure.probes,
+      };
+}
+
+interface StoredRegistration {
+  clientId: string;
+  config: Record<string, unknown>;
+  plan: PlannedJob[];
+  keptStoredRegistration: boolean;
+  recency: HandoffRecency;
+}
+
+/**
+ * Upserts one registration, decided against `existing`. Returns undefined, with
+ * nothing written, when the row no longer records the handoff `existing` does.
+ */
+async function storeRegistration(
+  contract: WebsiteFactoryHandoffV3,
+  domain: string,
+  existing: ExistingClient | undefined,
+  outcome: MaintenanceOutcome,
+  now: Date,
+): Promise<StoredRegistration | undefined> {
+  const { readiness } = outcome;
+  const discoverability = discoverabilityForHandoff(contract, domain, existing?.config);
+  const recency = handoffRecency(contract, existing?.config);
+
+  // What a failed probe may replace is decided by recency, not by the probe:
+  //  - a newer handoff is stored as a first registration with a failed
+  //    probe would be: its site spec, keywords and release replace the
+  //    stored ones, and `website_factory_handoff` / `site_deployment` are
+  //    replaced whole, so the earlier handoff's `verifiedAt` and probes
+  //    never stand beside a handoff they did not verify;
+  //  - a different handoff with the stored `emitted_at` never overwrites
+  //    the stored registration (an older one was refused already);
+  //  - a repeat of the stored handoff does not unverify it.
+  // In the kept cases only the failed attempt is recorded.
+  const keepVerified =
+    !readiness &&
+    (recency === "equal" ||
+      (recency === "same" && verifiedRegistration(existing?.config) !== undefined));
+
+  // A paid baseline an earlier registration never queued is still owed. Its
+  // free baselines are owed only while its release is the stored one: a newer
+  // release queues its own.
+  const plan = enrollmentPlan({
+    contractDigest: contract.integrity.payload_digest,
+    firstActivation: !existing?.active,
+    verifySiteSpecDigest: keepVerified ? undefined : discoverability.verifySiteSpecDigest,
+    carriedOver: pendingEnrollment(existing?.config).filter(
+      ({ job }) =>
+        keepVerified || (PAID_BASELINE_MONITORING_JOBS as readonly string[]).includes(job),
+    ),
+  });
+
+  // Merged in whatever is kept: the probe's outcome, and the jobs planned but
+  // not queued yet, stored before the first one is queued.
+  const attempt = {
+    maintenance_readiness: maintenanceRecord(contract, outcome, now),
+    ...enrollmentRecord(plan),
+  };
+  // `config` is what a first insert stores. On conflict with a kept row
+  // only the attempt record is merged in; otherwise the handoff's keys are.
+  const config: Record<string, unknown> = {
+    ...buildClientConfig(contract, discoverability.config, readiness),
+    ...attempt,
+  };
+  const identity = {
+    name: contract.client.name,
+    industry: contract.client.industry,
+    city: contract.client.city ?? null,
+    state: contract.client.state ?? null,
+  };
+
+  const [client] = await getDb()
+    .insert(schema.clients)
+    .values({ ...identity, domain, config, active: true })
+    .onConflictDoUpdate({
+      target: schema.clients.domain,
+      set: {
+        ...(keepVerified ? {} : identity),
+        config: keepVerified
+          ? sql`${schema.clients.config} || ${JSON.stringify(attempt)}::jsonb`
+          : mergedConfig(),
+        active: true,
+        updatedAt: new Date(),
+      },
+      setWhere: storedHandoffIs(existing?.config.website_factory_handoff),
+    })
+    .returning();
+  if (!client?.id) return undefined;
+  return {
+    clientId: client.id,
+    config: asRecord(client.config) ?? {
+      ...existing?.config,
+      ...(keepVerified ? attempt : config),
+    },
+    plan,
+    keptStoredRegistration: keepVerified,
+    recency,
+  };
+}
+
+/** Persists per-client LLM budgets (fail-open): only providers that keep per-client state take part. */
+async function initLlmBudget(clientId: string): Promise<void> {
+  try {
+    await getLlmPort().initClient(clientId);
+  } catch (error) {
+    logger.warn(
+      { clientId, error: error instanceof Error ? error.message : String(error) },
+      "Client registered but LLM budget init failed",
+    );
+  }
+}
+
+/**
+ * Queues planned jobs now rather than at each job's next cron slot, and takes
+ * the queued ones off the row's pending list. Fail-open: what could not be
+ * queued stays on the list for the next replay, and the cron fan-out covers the
+ * active client meanwhile. Returns the names of the jobs queued.
+ */
+async function enrollAndSettle(
+  input: MonitoringEnrollmentInput,
+  enqueue: EnqueueMonitoringJob,
+): Promise<string[]> {
+  const { clientId } = input;
+  const { queued, failed } = await enrollClientMonitoring(input, enqueue);
+  if (failed.length > 0) {
+    logger.warn(
+      { clientId, failed },
+      "Baseline monitoring enqueue failed; a replay of the handoff queues it again",
+    );
+  }
+  try {
+    await settleEnrollment(clientId, queued);
+  } catch (error) {
+    // The jobs are queued; a replay would queue them again under the same job ids.
+    logger.warn(
+      { clientId, error: error instanceof Error ? error.message : String(error) },
+      "Baseline monitoring queued but not marked as queued",
+    );
+  }
+  return queued.map(({ job }) => job);
 }
 
 export async function registerClientRoutes(
@@ -384,6 +673,13 @@ export async function registerClientRoutes(
       } catch (error) {
         return reply.status(400).send(handoffRejection(error));
       }
+      const now = deps.now ?? (() => new Date());
+      const badEmittedAt = invalidEmittedAt(contract.emitted_at, now());
+      if (badEmittedAt !== undefined) {
+        return reply
+          .status(400)
+          .send({ registered: false, error: "invalid emitted_at", detail: badEmittedAt });
+      }
       const idempotencyKey = request.headers["idempotency-key"];
       if (idempotencyKey && idempotencyKey !== contract.contract_id) {
         return reply
@@ -402,175 +698,64 @@ export async function registerClientRoutes(
         });
       }
 
-      const existing = await existingClient(domain);
-
-      // A repeat of a handoff already verified and acknowledged: the same
-      // acknowledgement, with no GitHub probe and nothing queued. The branch
-      // head may have moved on since; that does not unverify this release.
-      const recorded = recordedAcknowledgement(contract, existing);
-      if (recorded) {
-        logger.info(
-          { clientId: existing?.id, domain, contractId: contract.contract_id },
-          "Handoff already registered and verified; acknowledgement repeated",
-        );
-        return reply.status(201).send(recorded);
-      }
-
-      // A handoff emitted before the stored one (a different release) is
-      // superseded. It is refused before anything else happens: no GitHub
-      // probe, nothing stored, nothing queued. Acknowledging it would claim a
-      // registration for a revision surveillance does not follow. A different
-      // handoff carrying the stored one's emitted_at is not refused here.
-      const recency = handoffRecency(contract, existing?.config);
-      if (recency === "older" && existing) {
-        const storedContractId = asRecord(existing.config.website_factory_handoff)?.contractId;
-        logger.warn(
-          { clientId: existing.id, domain, contractId: contract.contract_id, storedContractId },
-          "Handoff superseded by a newer registration; nothing probed, stored or queued",
-        );
-        return reply.status(409).send({
-          registered: false,
-          superseded: true,
-          error: "handoff superseded by a newer registration",
-          clientId: existing.id,
-          ...(typeof storedContractId === "string" ? { stored_contract_id: storedContractId } : {}),
-        });
-      }
-
-      const discoverability = discoverabilityForHandoff(
-        contract,
-        domain,
-        existing?.config.discoverability,
-        env,
-      );
-
-      // The maintenance probe is information: it selects the response and is
-      // stored, but a valid handoff activates surveillance either way.
-      let readiness: MaintenanceReadinessResult | undefined;
-      let failure: MaintenanceReadinessError | undefined;
-      try {
-        readiness = await verifyMaintenanceReadiness(contract, deps);
-      } catch (error) {
-        if (!(error instanceof MaintenanceReadinessError)) throw error;
-        failure = error;
-      }
-
-      const maintenance_readiness = readiness
-        ? {
-            ready: true,
-            contractDigest: contract.integrity.payload_digest,
-            checkedAt: readiness.verifiedAt,
+      const enqueue = deps.enqueueJob ?? defaultEnqueue;
+      let existing = await existingClient(domain);
+      let outcome: MaintenanceOutcome | undefined;
+      let stored: StoredRegistration | undefined;
+      for (let attempt = 1; ; attempt += 1) {
+        const answer = answerFromRecord(contract, domain, existing);
+        if (answer) {
+          if (existing && answer.owed && answer.owed.length > 0) {
+            await initLlmBudget(existing.id);
+            await enrollAndSettle(
+              {
+                clientId: existing.id,
+                clientDomain: domain,
+                clientConfig: existing.config,
+                plan: answer.owed,
+              },
+              enqueue,
+            );
           }
-        : {
-            ready: false,
-            contractDigest: contract.integrity.payload_digest,
-            contractId: contract.contract_id,
-            checkedAt: (deps.now ?? (() => new Date()))().toISOString(),
-            code: failure?.code,
-            probes: failure?.probes ?? [],
-          };
+          return reply.status(answer.status).send(answer.body);
+        }
+        outcome ??= await probeMaintenance(contract, deps);
+        stored = await storeRegistration(contract, domain, existing, outcome, now());
+        if (stored) break;
 
-      // What a failed probe may replace is decided by recency, not by the probe:
-      //  - a newer handoff is stored as a first registration with a failed
-      //    probe would be: its site spec, keywords and release replace the
-      //    stored ones, and `website_factory_handoff` / `site_deployment` are
-      //    replaced whole, so the earlier handoff's `verifiedAt` and probes
-      //    never stand beside a handoff they did not verify;
-      //  - a different handoff with the stored `emitted_at` never overwrites
-      //    the stored registration (an older one was refused above);
-      //  - a repeat of the stored handoff does not unverify it.
-      // In the kept cases only the failed attempt is recorded.
-      const keepVerified =
-        !readiness &&
-        (recency === "equal" ||
-          (recency === "same" && verifiedRegistration(existing?.config) !== undefined));
-      // `config` is what a first insert stores. On conflict with a kept row
-      // only the attempt record is merged in; otherwise the handoff's keys are.
-      const config: Record<string, unknown> = {
-        ...buildClientConfig(contract, discoverability.config, readiness),
-        maintenance_readiness,
-      };
-      const configOnConflict = keepVerified
-        ? sql`${schema.clients.config} || ${JSON.stringify({ maintenance_readiness })}::jsonb`
-        : mergedConfig();
-      const identity = keepVerified
-        ? {}
-        : {
-            name: contract.client.name,
-            industry: contract.client.industry,
-            city: contract.client.city ?? null,
-            state: contract.client.state ?? null,
-          };
-
-      const [client] = await getDb()
-        .insert(schema.clients)
-        .values({
-          name: contract.client.name,
-          domain,
-          industry: contract.client.industry,
-          city: contract.client.city ?? null,
-          state: contract.client.state ?? null,
-          config,
-          active: true,
-        })
-        .onConflictDoUpdate({
-          target: schema.clients.domain,
-          set: {
-            ...identity,
-            config: configOnConflict,
-            active: true,
-            updatedAt: new Date(),
-          },
-        })
-        .returning();
-      // Nothing below may claim an active client the database did not return.
-      if (!client?.id) throw new Error("client registration upsert returned no row");
-
-      // Persist per-client LLM budgets at registration (fail-open on budget init).
-      // Only providers that keep per-client state and are configured take part.
-      try {
-        await getLlmPort().initClient(client.id);
-      } catch (error) {
-        logger.warn(
-          { clientId: client.id, error: error instanceof Error ? error.message : String(error) },
-          "Client registered but LLM budget init failed",
-        );
+        // Nothing was written. If another handoff changed the row since it was
+        // read, decide again against what it stored; otherwise the database did
+        // not return the row, and nothing may claim an active client.
+        const current = await existingClient(domain);
+        const lostRace =
+          current !== undefined &&
+          !isDeepStrictEqual(
+            current.config.website_factory_handoff,
+            existing?.config.website_factory_handoff,
+          );
+        if (!lostRace) throw new Error("client registration upsert returned no row");
+        if (attempt >= MAX_WRITE_ATTEMPTS) {
+          throw new Error("client registration lost every write to concurrent handoffs");
+        }
+        existing = current;
       }
+      const { clientId } = stored;
+      const { readiness, failure } = outcome;
 
-      // Start monitoring now rather than at each job's next cron slot.
-      const enrollment = await enrollClientMonitoring(
-        {
-          clientId: client.id,
-          clientDomain: domain,
-          clientConfig:
-            asRecord(client.config) ??
-            (keepVerified
-              ? { ...existing?.config, maintenance_readiness }
-              : { ...existing?.config, ...config }),
-          contractDigest: contract.integrity.payload_digest,
-          firstActivation: !existing?.active,
-          ...(!keepVerified && discoverability.verifySiteSpecDigest
-            ? { verifySiteSpecDigest: discoverability.verifySiteSpecDigest }
-            : {}),
-        },
-        deps.enqueueJob ?? defaultEnqueue,
+      await initLlmBudget(clientId);
+      const baselineJobsQueued = await enrollAndSettle(
+        { clientId, clientDomain: domain, clientConfig: stored.config, plan: stored.plan },
+        enqueue,
       );
-      if (enrollment.failed.length > 0) {
-        logger.warn(
-          { clientId: client.id, failed: enrollment.failed },
-          "Baseline monitoring enqueue failed; cron fan-out still covers the active client",
-        );
-      }
-      const baselineJobsQueued = enrollment.queued.map((item) => item.job);
 
       if (!readiness) {
         logger.warn(
           {
-            clientId: client.id,
+            clientId,
             domain,
             code: failure?.code,
-            keptStoredRegistration: keepVerified,
-            recency,
+            keptStoredRegistration: stored.keptStoredRegistration,
+            recency: stored.recency,
             baselineJobsQueued,
           },
           "Maintenance readiness failed; client is active under surveillance, maintenance not ready",
@@ -578,7 +763,7 @@ export async function registerClientRoutes(
         return reply.status(202).send({
           registered: true,
           maintenance_ready: false,
-          clientId: client.id,
+          clientId,
           error: failure?.code,
           probes: failure?.probes ?? [],
         });
@@ -591,7 +776,7 @@ export async function registerClientRoutes(
       );
       logger.info(
         {
-          clientId: client.id,
+          clientId,
           canonicalClientId: contract.client.id,
           domain,
           commit: readiness.verifiedCommitSha,

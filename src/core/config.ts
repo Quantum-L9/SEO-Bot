@@ -123,7 +123,7 @@ const envSchema = z.object({
 
   // Cross-repo handoff: shared secret presented by Website-Bot as a Bearer
   // token to POST /api/clients/register. REQUIRED for that route — when unset,
-  // registration fails closed (503) rather than accepting anonymous upserts.
+  // registration fails closed (401) rather than accepting anonymous upserts.
   // Must match Website-Bot's SEO_BOT_API_KEY secret.
   SEO_BOT_API_KEY: z.string().optional(),
 
@@ -268,10 +268,11 @@ const envSchema = z.object({
   WEBSITE_BOT_REPO: z.string().optional(),
   SITE_SOURCE_BRANCH: z.string().default("main"),
   SITE_DEPLOY_DRY_RUN: z.string().optional(),
-  // Comma-separated per-client site-credential variable names that an env://
-  // reference in a handoff may resolve, beyond the built-in GITHUB_TOKEN and
-  // VERCEL_DEPLOY_HOOK (src/services/secret-ref.ts). This bot's own secrets are
-  // never resolvable, whatever is listed here.
+  // Comma-separated site-credential variable names that an env:// reference in
+  // a handoff may resolve, beyond the built-in GITHUB_TOKEN and
+  // VERCEL_DEPLOY_HOOK (src/services/secret-ref.ts). Website-Bot's default
+  // reference, SEO_BOT_SITE_GITHUB_TOKEN, is not built in: list it here. This
+  // bot's own secrets are never resolvable, whatever is listed here.
   SITE_CREDENTIAL_ENV_NAMES: z.string().optional(),
 
   // Discoverability (campaign 10, ADR-0020). The shared check contract lives in

@@ -209,8 +209,11 @@ describe("POST /api/clients/register — Website-Bot's default credential refere
     }
   }
 
-  it("resolves env://SEO_BOT_SITE_GITHUB_TOKEN with no SITE_CREDENTIAL_ENV_NAMES entry", async () => {
-    const res = await registerWithEnv({ SEO_BOT_SITE_GITHUB_TOKEN: "site-token" });
+  it("resolves env://SEO_BOT_SITE_GITHUB_TOKEN once the operator lists it", async () => {
+    const res = await registerWithEnv({
+      SITE_CREDENTIAL_ENV_NAMES: "SEO_BOT_SITE_GITHUB_TOKEN",
+      SEO_BOT_SITE_GITHUB_TOKEN: "site-token",
+    });
     expect(res.statusCode).toBe(201);
     const probes = res.json().probes as Array<{ name: string; ok: boolean; detail?: string }>;
     expect(probes[0]).toEqual({
@@ -220,8 +223,19 @@ describe("POST /api/clients/register — Website-Bot's default credential refere
     });
   });
 
-  it("reports the reference unresolved, not disallowed, when the variable is unset", async () => {
-    const res = await registerWithEnv({});
+  it("registers the client but answers 202 while the operator has not listed it (ADR-0009)", async () => {
+    const res = await registerWithEnv({ SEO_BOT_SITE_GITHUB_TOKEN: "site-token" });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({
+      registered: true,
+      maintenance_ready: false,
+      error: "SECRET_UNRESOLVED",
+    });
+    expect(String(res.json().probes[0].detail)).toContain("not an allowed site credential");
+  });
+
+  it("reports the reference unresolved, not disallowed, when it is listed but unset", async () => {
+    const res = await registerWithEnv({ SITE_CREDENTIAL_ENV_NAMES: "SEO_BOT_SITE_GITHUB_TOKEN" });
     expect(res.statusCode).toBe(202);
     expect(res.json()).toMatchObject({ maintenance_ready: false, error: "SECRET_UNRESOLVED" });
     expect(String(res.json().probes[0].detail)).toContain("is unresolved");

@@ -24,11 +24,13 @@ const db = vi.hoisted(() => {
   const where = vi.fn(() => ({ limit }));
   const from = vi.fn(() => ({ where }));
   const select = vi.fn(() => ({ from }));
-  return { state, insert, values, select, onConflictDoUpdate };
+  const updateSet = vi.fn((_set: { config: unknown }) => ({ where: async () => {} }));
+  const update = vi.fn(() => ({ set: updateSet }));
+  return { state, insert, values, select, update, updateSet, onConflictDoUpdate };
 });
 
 vi.mock("../../src/core/database/index.js", () => ({
-  getDb: () => ({ insert: db.insert, select: db.select }),
+  getDb: () => ({ insert: db.insert, select: db.select, update: db.update }),
   schema: { clients: { domain: "clients.domain", id: "clients.id", config: "clients.config" } },
 }));
 vi.mock("../../src/core/logger.js", () => ({
@@ -57,6 +59,7 @@ import {
   publicLookup,
   WEBSITE,
 } from "../modules/discoverability/fake-site.js";
+import { settled } from "./fixtures/clients-table.js";
 import {
   HANDOFF_COMMIT as commit,
   githubFetch,
@@ -122,6 +125,7 @@ async function mount(
       ...(contractSource === null ? {} : { DISCOVERABILITY_CONTRACT_SOURCE: contractSource }),
     } as NodeJS.ProcessEnv,
     enqueueJob: enqueue,
+    now: () => new Date("2026-12-08T00:00:00.000Z"),
   });
   await app.ready();
 }
@@ -157,9 +161,12 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-/** Makes the config just written the active client's stored row. */
+/** Makes the config just written, its queued jobs settled, the active client's stored row. */
 function storeAsExisting(config: Record<string, unknown> = storedConfig()) {
-  db.state.existing = [{ id: "client-uuid-1", active: true, config }];
+  const settle = db.updateSet.mock.calls.at(-1)?.[0];
+  db.state.existing = [
+    { id: "client-uuid-1", active: true, config: settle ? settled(config, settle) : config },
+  ];
 }
 
 describe("handoff with discoverability_site_spec", () => {
@@ -190,33 +197,43 @@ describe("handoff with discoverability_site_spec", () => {
     );
   });
 
-  it("does not switch verify on or queue the verifier when no contract source is configured", async () => {
+  it("switches verify on with no contract source configured, so the queued run fails closed", async () => {
     for (const source of [null, "  "]) {
       vi.clearAllMocks();
       await mount(source);
       const res = await register(handoff(handoffSpec()));
       expect(res.statusCode).toBe(201);
       const config = storedConfig();
-      // The spec is still stored; only the capability the verifier needs stays off.
       expect(config.discoverability_site_spec_status).toBe("provided");
-      expect(siteSpecFromClient(config).origin).toBe(ORIGIN);
-      expect(capabilityEnabled(config, "verify")).toBe(false);
-      expect(queuedJobs()).not.toContain(VERIFY_JOB);
+      expect(capabilityEnabled(config, "verify")).toBe(true);
+      // The run is not skipped as capability_disabled: it reports the missing
+      // source, which the job routes as its critical finding (ADR-0020).
+      const verify = enqueue.mock.calls.find(([name]) => name === VERIFY_JOB);
+      expect(verify).toBeDefined();
+      const data = verify?.[1] as { clientId: string; clientConfig: unknown };
+      expect(capabilityGate(data, "verify")).toBe(true);
+      const outcome = await runDiscoverabilityVerification(data.clientConfig, source ?? undefined);
+      expect(outcome.status).toBe("contract_unavailable");
     }
   });
 
-  it("leaves an operator's verify setting alone when no contract source is configured", async () => {
-    await register(handoff(handoffSpec()));
-    const first = storedConfig();
+  it("needs no second handoff once the contract source is configured", async () => {
     await mount(null);
+    const payload = handoff(handoffSpec());
+    expect((await register(payload)).statusCode).toBe(201);
+    const config = storedConfig();
+    storeAsExisting();
+    await mount();
     vi.clearAllMocks();
-    storeAsExisting(first);
-    const res = await register(
-      handoff(handoffSpec({ pages: [{ path: "/", indexable: true }] }), "2026-12-06T09:00:00.000Z"),
-    );
-    expect(res.statusCode).toBe(201);
-    expect(capabilityEnabled(storedConfig(), "verify")).toBe(true);
-    expect(queuedJobs()).not.toContain(VERIFY_JOB);
+    // The same handoff again is answered from the record; verify is already on.
+    expect((await register(payload)).statusCode).toBe(201);
+    expect(db.values).not.toHaveBeenCalled();
+    expect(capabilityEnabled(config, "verify")).toBe(true);
+    const outcome = await runDiscoverabilityVerification(config, contractPath, {
+      fetchImpl: fakeFetch(goodSite()),
+      lookup: publicLookup,
+    });
+    expect(outcome.status).toBe("verified");
   });
 
   it("the verifier job then runs for that client with no extra config", async () => {
