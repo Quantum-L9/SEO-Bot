@@ -485,17 +485,6 @@ describe("maintenance readiness is information, not the surveillance switch", ()
     expect(enqueue.mock.calls.map(([name]) => name)).toEqual([...RELEASE_BASELINE_MONITORING_JOBS]);
   });
 
-  /** The JSON an update merges into the stored config when it keeps the stored registration. */
-  function keptMerge(): Record<string, Record<string, unknown>> {
-    const set = (onConflictDoUpdateMock.mock.calls[0][0] as { set: { config: SQL } }).set;
-    expect(set).not.toHaveProperty("name");
-    const params = set.config.queryChunks.filter(
-      (chunk) => typeof chunk === "string" && chunk !== "clients.config",
-    );
-    expect(params).toHaveLength(1);
-    return JSON.parse(params[0] as string) as Record<string, Record<string, unknown>>;
-  }
-
   it("stores a newer handoff whose probe fails, without the earlier handoff's verification", async () => {
     const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
     let github = readyGithub();
@@ -550,58 +539,86 @@ describe("maintenance readiness is information, not the surveillance switch", ()
     expect(replay.json()).toMatchObject({ registered: true, maintenance_ready: false });
   });
 
-  it("leaves the stored registration untouched when an older handoff fails its probe", async () => {
+  /** The 409 a superseded handoff is answered with. */
+  function supersededBody(storedContractId: string) {
+    return {
+      registered: false,
+      superseded: true,
+      error: "handoff superseded by a newer registration",
+      clientId: CLIENT_ROW_ID,
+      stored_contract_id: storedContractId,
+    };
+  }
+
+  it("refuses an older handoff whose probe would fail: 409, no probe, no write, nothing queued", async () => {
     const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
     let github = unreachableGithub;
-    const server = await build((input, init) => github(input, init), enqueue);
+    const probe = vi.fn<typeof fetch>((input, init) => github(input, init));
+    const server = await build(probe, enqueue);
     // The stored registration is itself unverified: recency, not verification, protects it.
     const current = handoff("9".repeat(40), "2026-11-17T08:00:00.000Z");
     expect((await post(server, current)).statusCode).toBe(202);
-    const stored = storeLastWrite();
+    storeLastWrite();
+    valuesMock.mockClear();
     onConflictDoUpdateMock.mockClear();
     enqueue.mockClear();
+    initClientMock.mockClear();
+    probe.mockClear();
 
     const stale = handoff(commit, "2026-11-16T12:00:00.000Z");
     const res = await post(server, stale);
 
-    expect(res.statusCode).toBe(202);
-    const merged = keptMerge();
-    expect(Object.keys(merged)).toEqual(["maintenance_readiness"]);
-    expect(merged.maintenance_readiness.contractDigest).toBe(stale.integrity.payload_digest);
-    for (const [, data] of enqueue.mock.calls) {
-      const config = data.clientConfig as Record<string, Record<string, unknown>>;
-      expect(config.website_factory_handoff).toEqual(stored.website_factory_handoff);
-    }
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual(supersededBody(current.contract_id));
+    expect(probe).not.toHaveBeenCalled();
+    expect(valuesMock).not.toHaveBeenCalled();
+    expect(onConflictDoUpdateMock).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(initClientMock).not.toHaveBeenCalled();
 
     // The same holds for a verified stored registration.
     github = readyGithub("9".repeat(40));
     expect((await post(server, current)).statusCode).toBe(201);
     storeLastWrite();
-    onConflictDoUpdateMock.mockClear();
+    valuesMock.mockClear();
+    enqueue.mockClear();
+    probe.mockClear();
     github = unreachableGithub;
-    expect((await post(server, stale)).statusCode).toBe(202);
-    expect(Object.keys(keptMerge())).toEqual(["maintenance_readiness"]);
+    const again = await post(server, stale);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toEqual(supersededBody(current.contract_id));
+    expect(probe).not.toHaveBeenCalled();
+    expect(valuesMock).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it("acknowledges an older handoff whose probe passes without storing it", async () => {
+  it("refuses an older handoff whose probe would pass: 409, no probe, no write, nothing queued", async () => {
     const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
     let github = readyGithub("9".repeat(40));
-    const server = await build((input, init) => github(input, init), enqueue);
+    const probe = vi.fn<typeof fetch>((input, init) => github(input, init));
+    const server = await build(probe, enqueue);
     const current = handoff("9".repeat(40), "2026-11-17T08:00:00.000Z");
     expect((await post(server, current)).statusCode).toBe(201);
     storeLastWrite();
     valuesMock.mockClear();
+    onConflictDoUpdateMock.mockClear();
     enqueue.mockClear();
+    initClientMock.mockClear();
+    probe.mockClear();
 
     // The branch was put back on the earlier commit; the earlier handoff is re-sent.
     github = readyGithub(commit);
     const stale = handoff(commit, "2026-11-16T12:00:00.000Z");
     const res = await post(server, stale);
 
-    expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ maintenance_ready: true, verified_commit_sha: commit });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual(supersededBody(current.contract_id));
+    expect(res.json()).not.toHaveProperty("maintenance_ready");
+    expect(probe).not.toHaveBeenCalled();
     expect(valuesMock).not.toHaveBeenCalled();
+    expect(onConflictDoUpdateMock).not.toHaveBeenCalled();
     expect(enqueue).not.toHaveBeenCalled();
+    expect(initClientMock).not.toHaveBeenCalled();
   });
 
   it("treats a handoff as newer than a legacy row that records no emitted_at", async () => {

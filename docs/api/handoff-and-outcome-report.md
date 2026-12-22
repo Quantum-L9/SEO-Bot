@@ -18,6 +18,7 @@ Outcomes:
 |---|---|
 | `201` + `SeoBotRegistrationAck` | maintenance readiness verified (repo, branch, commit, editable paths); client `active` |
 | `202` `{registered:true, maintenance_ready:false, clientId, error, probes}` | maintenance probe failed; the client is still registered and `active` (surveillance runs), maintenance is not ready. Website-Bot treats the non-ack body as `HANDOFF_ACK_MISMATCH` |
+| `409` `{registered:false, superseded:true, error:"handoff superseded by a newer registration", clientId, stored_contract_id?}` | the handoff was emitted before the stored registration (different digest). Nothing is probed, stored or queued; surveillance follows the stored registration. `stored_contract_id` is that registration's `contract_id`, when recorded |
 
 Idempotency:
 
@@ -25,18 +26,31 @@ Idempotency:
 - `clients.config` is **merged** (`config || excluded.config`): handoff-owned keys are
   replaced, operator-set keys (`ownerEmail`, `aeoQueries`, …) survive a redeploy.
 - Re-handoff is ordered by `emitted_at` (stored as `website_factory_handoff.emittedAt`):
-  a newer handoff replaces the stored site spec, keywords, competitor URLs and release
-  whether or not its probe passes (a failed probe stores it unverified, without the earlier
-  handoff's `verifiedAt` / probes). With a failed probe, an older handoff, or a different one
-  with the same `emitted_at`, changes nothing but `maintenance_readiness`. An older handoff
-  whose probe passes is acknowledged (`201`) but not stored. A legacy row without `emittedAt`
-  is treated as older than any handoff.
-- On `201`, one baseline run of each monitoring job is queued —
-  `serp:check-rankings`, `vitals:check-all-sources`, `aeo:check-citations`,
-  `behavior:pull-engagement` — with BullMQ job id
-  `baseline~<job>~<clientId>~<contract digest>`. A retry of the same handoff queues nothing;
-  a new release earns a new baseline. Enqueue failure is logged and does not fail the
-  handoff: the active client is still picked up by every cron fan-out.
+  - a repeat of the stored handoff (same contract digest) that was verified is answered
+    with the recorded `201` acknowledgement: no probe, no write, nothing queued;
+  - a newer handoff replaces the stored site spec, keywords, competitor URLs and release
+    whether or not its probe passes (a failed probe stores it unverified, without the
+    earlier handoff's `verifiedAt` / probes);
+  - a strictly older handoff (different digest, earlier `emitted_at`) is superseded: `409`
+    (see the outcomes table), decided before the maintenance probe, so GitHub is not
+    probed, nothing is stored and nothing is queued;
+  - a different handoff with the same `emitted_at` is not ordered (known limitation): it is
+    stored when its probe passes, and changes nothing but `maintenance_readiness` when its
+    probe fails;
+  - a legacy row without `emittedAt` is treated as older than any handoff.
+- Monitoring enrollment runs on every stored registration (`201` and `202`), not on `409`
+  or a repeated acknowledgement. BullMQ job ids are `baseline~<job>~<clientId>~<key>`:
+  - paid baselines (`serp:check-rankings`, `aeo:check-citations`) are queued only when the
+    client is first activated (no row, or an inactive one), keyed on the client alone, so
+    no later release or retry queues a second;
+  - free per-release jobs (`vitals:check-all-sources`, `behavior:pull-engagement`) are
+    queued once per handoff, keyed on the contract digest; a retry of the same handoff
+    queues nothing;
+  - `vitals:verify-discoverability` is queued when the handoff carries a new or changed site spec
+    and `DISCOVERABILITY_CONTRACT_SOURCE` is set, keyed on the site spec digest.
+
+  Enqueue failure is logged and does not fail the handoff: the active client is still
+  picked up by every cron fan-out.
 
 ## 2. Client outcome report
 

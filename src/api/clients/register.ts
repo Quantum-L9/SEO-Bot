@@ -416,6 +416,27 @@ export async function registerClientRoutes(
         return reply.status(201).send(recorded);
       }
 
+      // A handoff emitted before the stored one (a different release) is
+      // superseded. It is refused before anything else happens: no GitHub
+      // probe, nothing stored, nothing queued. Acknowledging it would claim a
+      // registration for a revision surveillance does not follow. A different
+      // handoff carrying the stored one's emitted_at is not refused here.
+      const recency = handoffRecency(contract, existing?.config);
+      if (recency === "older" && existing) {
+        const storedContractId = asRecord(existing.config.website_factory_handoff)?.contractId;
+        logger.warn(
+          { clientId: existing.id, domain, contractId: contract.contract_id, storedContractId },
+          "Handoff superseded by a newer registration; nothing probed, stored or queued",
+        );
+        return reply.status(409).send({
+          registered: false,
+          superseded: true,
+          error: "handoff superseded by a newer registration",
+          clientId: existing.id,
+          ...(typeof storedContractId === "string" ? { stored_contract_id: storedContractId } : {}),
+        });
+      }
+
       const discoverability = discoverabilityForHandoff(
         contract,
         domain,
@@ -432,26 +453,6 @@ export async function registerClientRoutes(
       } catch (error) {
         if (!(error instanceof MaintenanceReadinessError)) throw error;
         failure = error;
-      }
-
-      const recency = handoffRecency(contract, existing?.config);
-
-      // An older handoff whose commit is (again, or still) the branch head
-      // passes its probe, but it does not describe the site the stored, newer
-      // registration does. Its readiness is acknowledged as probed; nothing is
-      // stored or queued, so the newer registration stands. A different handoff
-      // with the stored one's emitted_at is not held back here: the probe has
-      // just shown its commit is the branch head.
-      if (readiness && recency === "older" && existing) {
-        logger.warn(
-          { clientId: existing.id, domain, contractId: contract.contract_id },
-          "Older handoff verified but not stored; the newer registration stands",
-        );
-        return reply
-          .status(201)
-          .send(
-            buildSeoBotRegistrationAck(contract, ackProbes(readiness.probes), readiness.verifiedAt),
-          );
       }
 
       const maintenance_readiness = readiness
@@ -475,14 +476,13 @@ export async function registerClientRoutes(
       //    stored ones, and `website_factory_handoff` / `site_deployment` are
       //    replaced whole, so the earlier handoff's `verifiedAt` and probes
       //    never stand beside a handoff they did not verify;
-      //  - an older handoff, or a different one with the stored `emitted_at`,
-      //    never overwrites the stored registration;
+      //  - a different handoff with the stored `emitted_at` never overwrites
+      //    the stored registration (an older one was refused above);
       //  - a repeat of the stored handoff does not unverify it.
       // In the kept cases only the failed attempt is recorded.
       const keepVerified =
         !readiness &&
-        (recency === "older" ||
-          recency === "equal" ||
+        (recency === "equal" ||
           (recency === "same" && verifiedRegistration(existing?.config) !== undefined));
       // `config` is what a first insert stores. On conflict with a kept row
       // only the attempt record is merged in; otherwise the handoff's keys are.
