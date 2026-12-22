@@ -139,10 +139,10 @@ describe.skipIf(skip)("client registration writes on real Postgres", () => {
     const probing = new Promise<void>((resolve) => {
       reached = resolve;
     });
-    github = async (input, init) => {
+    github = async (input) => {
       reached();
       await gate;
-      return githubFetch(REPO, { repoStatus: 404 })(input, init);
+      return githubFetch(REPO, { repoStatus: 404 })(input);
     };
     const older = post(handoff());
     await probing;
