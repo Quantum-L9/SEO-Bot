@@ -14,8 +14,12 @@ const { insertMock, valuesMock, onConflictDoUpdateMock, returningMock, initClien
   });
 
 vi.mock("../../src/core/database/index.js", () => ({
-  getDb: () => ({ insert: insertMock }),
-  schema: { clients: { domain: "clients.domain", id: "clients.id" } },
+  // No stored row: every registration here is a first one.
+  getDb: () => ({
+    insert: insertMock,
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+  }),
+  schema: { clients: { domain: "clients.domain", id: "clients.id", config: "clients.config" } },
 }));
 
 vi.mock("../../src/core/logger.js", () => ({
@@ -27,13 +31,18 @@ vi.mock("../../src/llm/index.js", () => ({
 }));
 
 import { registerClientRoutes } from "../../src/api/clients/register.js";
-import { githubFetch, sealedHandoff } from "./fixtures/website-handoff.js";
+import {
+  githubFetch,
+  sealedHandoff,
+  WEBSITE_BOT_DEFAULT_CREDENTIAL_REF,
+} from "./fixtures/website-handoff.js";
 
 const KEY = "super-secret-key";
 const AUTH = { authorization: `Bearer ${KEY}` };
 
-function v3Payload() {
+function v3Payload(githubCredentialRef?: string) {
   return sealedHandoff({
+    githubCredentialRef,
     clientId: "example-co",
     domain: "https://www.Example.com/",
     name: "Example Co",
@@ -151,5 +160,84 @@ describe("POST /api/clients/register — API key gate (fail closed)", () => {
     });
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ registered: true, client_id: "example-co" });
+  });
+});
+
+describe("POST /api/clients/register — unset machine key", () => {
+  it("fails closed with 401, as the build-intelligence surface does, and writes nothing", async () => {
+    const locked = Fastify();
+    await registerClientRoutes(locked, {
+      fetchImpl: githubFetch("Quantum-L9/example-site"),
+      env: {} as NodeJS.ProcessEnv,
+      enqueueJob: async () => {},
+    });
+    await locked.ready();
+    try {
+      const res = await locked.inject({
+        method: "POST",
+        url: "/api/clients/register",
+        payload: v3Payload(),
+        headers: AUTH,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ registered: false, error: "authentication not configured" });
+      expect(insertMock).not.toHaveBeenCalled();
+    } finally {
+      await locked.close();
+    }
+  });
+});
+
+describe("POST /api/clients/register — Website-Bot's default credential reference", () => {
+  async function registerWithEnv(env: Record<string, string>) {
+    const server = Fastify();
+    await registerClientRoutes(server, {
+      fetchImpl: githubFetch("Quantum-L9/example-site"),
+      env: { SEO_BOT_API_KEY: KEY, ...env } as NodeJS.ProcessEnv,
+      enqueueJob: async () => {},
+    });
+    await server.ready();
+    try {
+      return await server.inject({
+        method: "POST",
+        url: "/api/clients/register",
+        payload: v3Payload(WEBSITE_BOT_DEFAULT_CREDENTIAL_REF),
+        headers: AUTH,
+      });
+    } finally {
+      await server.close();
+    }
+  }
+
+  it("resolves env://SEO_BOT_SITE_GITHUB_TOKEN once the operator lists it", async () => {
+    const res = await registerWithEnv({
+      SITE_CREDENTIAL_ENV_NAMES: "SEO_BOT_SITE_GITHUB_TOKEN",
+      SEO_BOT_SITE_GITHUB_TOKEN: "site-token",
+    });
+    expect(res.statusCode).toBe(201);
+    const probes = res.json().probes as Array<{ name: string; ok: boolean; detail?: string }>;
+    expect(probes[0]).toEqual({
+      name: "credential",
+      ok: true,
+      detail: WEBSITE_BOT_DEFAULT_CREDENTIAL_REF,
+    });
+  });
+
+  it("registers the client but answers 202 while the operator has not listed it (ADR-0009)", async () => {
+    const res = await registerWithEnv({ SEO_BOT_SITE_GITHUB_TOKEN: "site-token" });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({
+      registered: true,
+      maintenance_ready: false,
+      error: "SECRET_UNRESOLVED",
+    });
+    expect(String(res.json().probes[0].detail)).toContain("not an allowed site credential");
+  });
+
+  it("reports the reference unresolved, not disallowed, when it is listed but unset", async () => {
+    const res = await registerWithEnv({ SITE_CREDENTIAL_ENV_NAMES: "SEO_BOT_SITE_GITHUB_TOKEN" });
+    expect(res.statusCode).toBe(202);
+    expect(res.json()).toMatchObject({ maintenance_ready: false, error: "SECRET_UNRESOLVED" });
+    expect(String(res.json().probes[0].detail)).toContain("is unresolved");
   });
 });

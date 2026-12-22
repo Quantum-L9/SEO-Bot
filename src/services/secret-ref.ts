@@ -13,9 +13,12 @@
  * client's GitHub API. Only names on the site-credential allow-list resolve:
  *
  *  - built in: `GITHUB_TOKEN`, `VERCEL_DEPLOY_HOOK` (the fleet's shared site
- *    credentials);
- *  - per client: the names an operator lists in `SITE_CREDENTIAL_ENV_NAMES`
- *    (comma-separated), never one of this bot's own core secrets.
+ *    credentials), the whole built-in list ADR-0009 accepts;
+ *  - the names an operator lists in `SITE_CREDENTIAL_ENV_NAMES`
+ *    (comma-separated), never one of this bot's own core secrets. That includes
+ *    `SEO_BOT_SITE_GITHUB_TOKEN`, the name Website-Bot's handoff references by
+ *    default: until the operator lists it, such a handoff is registered but its
+ *    maintenance is not ready.
  *
  * Anything else is refused with one message that is the same whether or not
  * the variable exists, so a refusal cannot be used to probe the environment.

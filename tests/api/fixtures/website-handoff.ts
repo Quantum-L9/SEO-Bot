@@ -17,6 +17,8 @@ import {
 } from "@quantum-l9/bot-interop";
 
 export const HANDOFF_COMMIT = "a".repeat(40);
+/** The credential reference Website-Bot's handoff emitter uses unless configured otherwise. */
+export const WEBSITE_BOT_DEFAULT_CREDENTIAL_REF = "env://SEO_BOT_SITE_GITHUB_TOKEN";
 const SOURCE_DIGEST = "b".repeat(64);
 
 export interface HandoffOptions {
@@ -29,6 +31,10 @@ export interface HandoffOptions {
   repo: string;
   deploymentUrl: string;
   emittedAt?: string;
+  /** The release commit; defaults to HANDOFF_COMMIT. */
+  commit?: string;
+  /** Defaults to a per-client name; Website-Bot's own default is WEBSITE_BOT_DEFAULT_CREDENTIAL_REF. */
+  githubCredentialRef?: string;
   /** Extra top-level fields, sealed with the rest (e.g. discoverability_site_spec). */
   extra?: Record<string, unknown>;
   /**
@@ -39,7 +45,7 @@ export interface HandoffOptions {
 }
 
 export function sealedHandoff(options: HandoffOptions) {
-  const commit = HANDOFF_COMMIT;
+  const commit = options.commit ?? HANDOFF_COMMIT;
   const payload = {
     protocol: "l9.website-factory.handoff",
     schema_version: "3.0",
@@ -77,7 +83,7 @@ export function sealedHandoff(options: HandoffOptions) {
       maintenance: {
         enabled: true,
         transport: "github-contents-api",
-        github_credential_ref: "env://CLIENT_GITHUB_TOKEN",
+        github_credential_ref: options.githubCredentialRef ?? "env://CLIENT_GITHUB_TOKEN",
         required_paths: [".l9/generated-manifest.json", "src/pages/index.astro"],
       },
     },
@@ -101,15 +107,21 @@ export function sealedHandoff(options: HandoffOptions) {
   return unchecked;
 }
 
-/** GitHub answers for the handoff's repository: present, on the handoff's commit. */
-export function githubFetch(repo: string, options: { repoStatus?: number } = {}): typeof fetch {
+/**
+ * GitHub answers for the handoff's repository: present, on the handoff's commit
+ * unless `head` says the branch has moved on.
+ */
+export function githubFetch(
+  repo: string,
+  options: { repoStatus?: number; head?: string } = {},
+): typeof fetch {
   return async (input) => {
     const url = input instanceof Request ? input.url : input.toString();
     if (url.endsWith(`/repos/${repo}`)) {
       return Response.json({ id: 123, full_name: repo }, { status: options.repoStatus ?? 200 });
     }
     if (url.includes("/git/ref/heads/main")) {
-      return Response.json({ object: { sha: HANDOFF_COMMIT } });
+      return Response.json({ object: { sha: options.head ?? HANDOFF_COMMIT } });
     }
     if (url.includes("/contents/")) return Response.json({ sha: "file-sha" });
     return Response.json({}, { status: 500 });

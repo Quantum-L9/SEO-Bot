@@ -20,12 +20,13 @@ const db = vi.hoisted(() => {
   const onConflictDoUpdate = vi.fn(() => ({ returning }));
   const values = vi.fn(() => ({ onConflictDoUpdate }));
   const insert = vi.fn(() => ({ values }));
-  return { insert };
+  const select = vi.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }));
+  return { insert, select };
 });
 
 vi.mock("../../src/core/config.js", () => ({ getConfig: () => ({}) }));
 vi.mock("../../src/core/database/index.js", () => ({
-  getDb: () => ({ insert: db.insert }),
+  getDb: () => ({ insert: db.insert, select: db.select }),
   schema: { clients: { domain: "clients.domain", id: "clients.id", config: "clients.config" } },
 }));
 vi.mock("../../src/core/logger.js", () => ({
