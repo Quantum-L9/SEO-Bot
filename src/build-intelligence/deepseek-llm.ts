@@ -239,15 +239,45 @@ export class TaskValidationError extends Error {
 }
 const OUTPUT_CEILING = 16_000;
 /**
+ * Why DeepSeek refused a request for good, with the meanings the DataForSEO
+ * client gives the same words: `credential` is a refused key, `configuration`
+ * an account an operator must change (insufficient balance), `request_refused`
+ * any other permanent refusal.
+ */
+export type DeepSeekProviderFault = "credential" | "configuration" | "request_refused";
+/**
  * Upstream DeepSeek failure (timeout, network, or non-2xx). Not model output,
  * so callers must not spend a repair on it. It is a ProviderRequestError, so
  * callers that treat provider failures as terminal keep doing so.
  */
 export class DeepSeekTransportError extends ProviderRequestError {
   override readonly code: string = "DEEPSEEK_TRANSPORT_ERROR";
+  /**
+   * Whether the same request could succeed if sent again: the classification
+   * the transport retry loop used (429, 5xx, timeout, network, unreadable
+   * body). False for a status the provider documents as permanent for this
+   * request and for the caller's own cancellation.
+   */
+  retryable = true;
+  /** What a non-retryable failure means; read only when `retryable` is false. */
+  providerFault: DeepSeekProviderFault = "request_refused";
   constructor(message: string) {
     super(message);
     this.name = "DeepSeekTransportError";
+  }
+}
+/**
+ * DeepSeek refused the configured credential (HTTP 401 or 403). Sending the
+ * request again cannot succeed until an operator fixes the key, so it is never
+ * retried. The message names the status and operation only, never the key.
+ */
+export class DeepSeekProviderAuthError extends DeepSeekTransportError {
+  override readonly code = "DEEPSEEK_PROVIDER_AUTH_FAILED";
+  override retryable = false;
+  override providerFault: DeepSeekProviderFault = "credential";
+  constructor(message: string) {
+    super(message);
+    this.name = "DeepSeekProviderAuthError";
   }
 }
 /**
@@ -282,7 +312,8 @@ export class SpendLedgerIoError extends ProviderRequestError {
 /**
  * The provider configuration (DEEPSEEK_PROVIDER_CONFIG_PATH) is unreadable or
  * invalid, so the client cannot price or bound a request. A typed provider
- * failure (503), never a generic one; nothing is dispatched.
+ * failure (non-retryable 500 at the API), never a generic one; nothing is
+ * dispatched.
  */
 export class DeepSeekProviderConfigInvalidError extends ProviderRequestError {
   override readonly code = "DEEPSEEK_PROVIDER_CONFIG_INVALID";
@@ -293,7 +324,7 @@ export class DeepSeekProviderConfigInvalidError extends ProviderRequestError {
 }
 
 /**
- * A DeepSeek reply stopped at its output cap. Same code and contract as
+ * A DeepSeek reply that did not finish. Same code and contract as
  * `LlmOutputTruncatedError` (never parsed, never repaired), plus the token
  * measurements that show where the budget went.
  */
@@ -736,9 +767,16 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         message: string,
         retryable: boolean,
         hint: number | null = null,
+        providerStatus: number | null = null,
       ): FailedDispatch => {
         record(args, { ...dispatched, duration_ms: elapsed(), outcome: "TRANSPORT_ERROR" });
-        const error = new DeepSeekTransportError(message);
+        const error =
+          providerStatus === 401 || providerStatus === 403
+            ? new DeepSeekProviderAuthError(message)
+            : new DeepSeekTransportError(message);
+        error.retryable = retryable;
+        // 402 "insufficient balance": the account must be topped up first.
+        if (providerStatus === 402) error.providerFault = "configuration";
         error.site = site;
         return { error, retryable, retryAfterMs: hint };
       };
@@ -772,6 +810,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
           `DeepSeek HTTP ${response.status} for ${operation}`,
           isRetryableStatus(response.status),
           retryAfterMs(response),
+          response.status,
         );
       }
       let completion: Completion;
@@ -783,7 +822,6 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
       const durationMs = elapsed();
       const choice = completion.choices?.[0];
       const content = choice?.message?.content ?? "";
-      const finishReason = choice?.finish_reason ?? "missing";
       const promptTokens = reportedCount(completion.usage?.prompt_tokens);
       const completionTokens = reportedCount(completion.usage?.completion_tokens);
       const reasoningTokens = reportedCount(
@@ -815,7 +853,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         }
       }
       const truncated =
-        isTruncatedFinish(finishReason, outputTokens, maxOutputTokens) ||
+        isTruncatedFinish(choice?.finish_reason, outputTokens, maxOutputTokens) ||
         isIncompleteFinish(choice?.finish_reason);
       if (!truncated && content.trim() === "") {
         // finish_reason is `stop` here (anything else is truncated). The
@@ -858,7 +896,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
           outputTokens,
           promptTokens,
           reasoningTokens,
-          finishReason,
+          finishReason: choice?.finish_reason,
           responseLength: content.length,
           policy: policy.name,
         });
