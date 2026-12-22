@@ -25,10 +25,10 @@ is `docs/campaigns/wb-sb-convergence-01/README.md` in that repository (#517).
 | F4  | Critical | SEO-Bot could write customer site source through the GitHub contents API.                      | SB    | Fixed, SEO-Bot #228                 |
 | F5  | High     | A failed re-registration deactivated a verified client and overwrote its config.               | SB    | Fixed, SEO-Bot #229                 |
 | F6  | Med      | Surveillance activation was gated on a write probe that assumes hand-editable source.          | SB    | Fixed, SEO-Bot #229                 |
-| F7  | High     | Website-Bot's default credential reference was outside SEO-Bot's allow-list.                   | SB    | Fixed, SEO-Bot #229                 |
+| F7  | High     | Website-Bot's default credential reference was outside SEO-Bot's allow-list.                   | SB    | Operator setting, SEO-Bot #229      |
 | F8  | Med      | A timed-out paid POST was re-sent; SEO-Bot returned deterministic failures as 502/503.         | WB+SB | Fixed, #515 and SEO-Bot #232        |
 | F9  | Med      | Website-Bot accepted artifacts without checking type, schema, producer, client or build.       | WB    | Fixed, #515                         |
-| F10 | High     | The parity validator ran in no CI path in either repository.                                   | both  | Fixed, Website-Bot #517 and this PR |
+| F10 | High     | No CI path ran the parity validator; SEO-Bot tests caught source drift, not lock drift.        | both  | Fixed, Website-Bot #517 and this PR |
 | F11 | Med      | The handoff JSON schema rejected Website-Bot's own handoff; the lock named a nonexistent file. | WB    | Fixed, Website-Bot #517             |
 | F12 | Med      | A re-emitted handoff got a new digest and re-queued paid baselines.                            | WB+SB | Fixed, #516 and SEO-Bot #229        |
 | F13 | Med      | Discoverability surveillance was not reconciled at registration.                               | SB    | Fixed, SEO-Bot #229                 |
@@ -49,7 +49,8 @@ is `docs/campaigns/wb-sb-convergence-01/README.md` in that repository (#517).
 | SEO-Bot answers 202 not-ready                                 | `HANDOFF_ACK_MISMATCH`            | Recorded as registered, maintenance not ready                                            |
 | Re-run with a valid acknowledgement                           | Re-sealed and re-posted           | Stored handoff reused, no request                                                        |
 | Acknowledgement contradicts the handoff                       | Hard failure                      | Hard failure (unchanged)                                                                 |
-| Parity drift between the two repositories                     | Detected only by hand             | `repo-validate` and `pr-check` fail                                                      |
+| Vendored `bot-interop` source drift, SEO-Bot                  | `design-blindness.test.ts` failed | The same test and the `ci` job's `make validate` step fail                               |
+| Lock, extra-file, identity or set-digest drift, SEO-Bot       | Detected only by hand             | The `ci` job's `make validate` step and `pr-check` fail                                  |
 
 ## Qualification evidence
 
@@ -93,12 +94,17 @@ Website-Bot branch. SEO-Bot adds one `package.json` script entry
 | Website-Bot | #516    | Registration decoupled from publication  | #515      |
 | Website-Bot | #517    | Contract hygiene                         | #516      |
 
-The SEO-Bot PRs are independent of each other. #516 accepts both the old and
-the new SEO-Bot registration responses. The Website-Bot PRs merge bottom-up
-after the Campaign 15 stack.
+SEO-Bot #228 merges before this PR: `contracts/website_factory_integration.yaml`
+states that SEO-Bot does not write site source, which is true once #228 has
+landed. The other SEO-Bot PRs are independent of each other. #516 accepts both
+the old and the new SEO-Bot registration responses. The Website-Bot PRs merge
+bottom-up after the Campaign 15 stack.
 
 ## Remaining items
 
+- `SEO_BOT_SITE_GITHUB_TOKEN` is not a built-in site credential name: ADR-0009
+  fixes that list. Until the operator adds it to `SITE_CREDENTIAL_ENV_NAMES`, a
+  handoff that references it registers with maintenance not ready.
 - The legacy assembler is still the default end-to-end plan; its retirement is
   owned by C11 M5 (#456, #458).
 - No proposal return path from SEO-Bot to Website-Bot exists. Proposals end as
