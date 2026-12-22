@@ -5,7 +5,7 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "71b97dca3126657e0d2acd30a7624fbb4592ad0b886f9f6f7f57dfc3a3d43ce0",
+  "set_digest": "16ab4bd8d153a12cbc703b58436ef5b4c8f4d141a78015b44d386c15a6fba994",
   "files": {
     "ack.ts": "0165c0287868556a249f8f36bcb53511d19cecbfb5f551fbe08dc841f00269f7",
     "content-rules.ts": "45774a061f47fca012ec8ff5e90accc8c8b77202c073dafa50943d5408af9813",
@@ -19,6 +19,6 @@
     "website-intelligence.ts": "c42cc09be1d889188f6bc269acaec5b00a4caeb3c7f86557a68e2c6f00c62914"
   },
   "shared_contracts": {
-    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "40bcf0b904204fc127a1f0f54bd46197711b62f84d94aefb540cbbc13c6a0307"
+    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "6e6e1d892fec34979001620f0c8d4d7226e5646ebbf937e5e77b72a301535ef8"
   }
 }

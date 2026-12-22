@@ -32,12 +32,12 @@
           "SEO-Bot:src/build-intelligence/preflight.ts",
           "Website-Bot:src/intelligence/SeoBuildIntelligenceHttpClient.ts assertBotInteropCompatible"
         ],
-        "landing": "Added by the X-1 wiring layer, which is merged in both peers: both enforced_by checks are live, so preflight applies the digest check and the version check."
+        "landing": "Added by the X-1 wiring layer, stacked on the package layer that introduces this entry; the four X-1 PRs merge together. Until the wiring layer is merged, only the version check applies."
       }
     },
     "@quantum-l9/llm-router": {
-      "website_bot_current_pin": "1.3.1",
-      "comment": "Provider/model authority stays with LLM-Router (WBV2-013). Pin mirrors the vendored packages/llm-router version in Website-Bot; lock_version 3 refreshed it from the stale 1.1.2; WB-4/SB-4 corrected it from 1.3.0 to the vendored 1.3.1 (identical in SEO-Bot)."
+      "website_bot_current_pin": "1.3.0",
+      "comment": "Provider/model authority stays with LLM-Router (WBV2-013). Pin mirrors the vendored packages/llm-router version in Website-Bot; lock_version 3 refreshed it from the stale 1.1.2."
     }
   },
   "artifacts": {
