@@ -166,18 +166,6 @@ const RETRY_AFTER_CAP_MS = 2000;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Task-level statuses that report a transient condition on the search
- * engine's side, not a defect in the request. 40101 "Internal SE Server
- * Error" is documented as "the requested search engine was unable to process
- * your request and responded with an error"
- * (https://docs.dataforseo.com/v3/appendix/errors/). 40106 is a finished
- * partial result, not a transient failure: DataForSEO already retried the
- * pages it could not retrieve and did not charge for them, so another live
- * submission would spend a call for the same outcome. Every other task
- * status (invalid field, empty result, ...) is deterministic and never retried.
- */
-const RETRYABLE_TASK_STATUS = new Set([40101]);
-/**
  * Task finished with a result array after DataForSEO's own page retries.
  * Accepted only when `result` is present; a missing result still fails closed.
  */
@@ -190,10 +178,6 @@ const PARTIAL_RESULT_TASK_STATUS = 40106;
 const MAX_SERP_CALLS_PER_QUERY = 3;
 /** Backoff before re-submitting a task the search engine failed. */
 export const TASK_RETRY_DELAY_MS = 2000;
-
-export function isRetryableTaskStatus(status: number | undefined): boolean {
-  return status !== undefined && RETRYABLE_TASK_STATUS.has(status);
-}
 
 /**
  * Top-level statuses that report a refused login
@@ -211,17 +195,17 @@ const CONFIGURATION_PROVIDER_STATUS = new Set([
   40104, 40200, 40201, 40203, 40204, 40207, 40208, 40210,
 ]);
 /**
- * 4xxxx top-level statuses that are transient all the same: 40101 search
- * engine error, 40103 "please try to resubmit the task", 40202 per-minute
- * rate limit, 40209 too many simultaneous queries.
+ * 4xxxx statuses that are transient all the same, at top level and on a task
+ * alike: 40101 search engine error, 40103 "please try to resubmit the task",
+ * 40202 per-minute rate limit, 40209 too many simultaneous queries.
  */
 const TRANSIENT_CLIENT_PROVIDER_STATUS = new Set([40101, 40103, 40202, 40209]);
 /** 50100 "not implemented": the task or parameter does not exist. */
 const PERMANENT_SERVER_PROVIDER_STATUS = new Set([50100]);
 
 /**
- * The permanent fault a top-level `status_code` names, or undefined when the
- * status is transient or not a number (an unreadable reply is not evidence of
+ * The permanent fault a `status_code` names, or undefined when the status is
+ * not an error, is transient, or is not a number (an unreadable reply is not evidence of
  * a refusal).
  */
 export function providerFaultOfStatusCode(
@@ -235,6 +219,20 @@ export function providerFaultOfStatusCode(
     return "request_refused";
   }
   return undefined;
+}
+
+/**
+ * Whether a failed task is worth submitting again: the one transient/permanent
+ * classification above, read for a task's `status_code`. 40106 is permanent on
+ * purpose: it is a finished partial result, DataForSEO already retried the
+ * pages it could not retrieve and did not charge for them, so another live
+ * submission would spend a call for the same outcome. An invalid field or any
+ * other permanent status is deterministic and is never retried.
+ */
+export function isRetryableTaskStatus(status: number | undefined): boolean {
+  return (
+    typeof status === "number" && status >= 40000 && providerFaultOfStatusCode(status) === undefined
+  );
 }
 
 /**
@@ -601,8 +599,8 @@ export class DataForSeoClient {
    * that still carries evidence: when its `result` array is present, the
    * organic items are parsed on the same path as status 20000 and the attempt
    * is recorded as partial. A 40106 task with no result array fails closed
-   * and is not re-submitted. A search-engine-side error
-   * (RETRYABLE_TASK_STATUS) is re-submitted with a short backoff, and still
+   * and is not re-submitted. A transient task error
+   * (isRetryableTaskStatus) is re-submitted with a short backoff, and still
    * fails closed when it persists. Transport retries and re-submissions draw
    * on one MAX_SERP_CALLS_PER_QUERY budget, so a query never makes more than
    * that many billable calls. The query is named in every task error so a

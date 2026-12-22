@@ -65,7 +65,6 @@ import * as blueprint from "../../src/build-intelligence/seo-content-blueprint.j
 import {
   DataForSeoClient,
   DataForSeoProviderAuthError,
-  DataForSeoTaskError,
   DataForSeoUnavailableError,
 } from "../../src/services/dataforseo.js";
 import type { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
@@ -387,6 +386,64 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
     expectNoCredential(res.body);
   });
 
+  it("maps an exhausted DeepSeek balance (HTTP 402) to provider_fault configuration, as for DataForSEO", async () => {
+    const transport = vi.fn().mockResolvedValue(new Response("{}", { status: 402 }));
+    scenario.run = async ({ recorder }) => {
+      await blueprintCall(llmWith(transport), recorder, `seo-content-blueprint:batch-1:${BUILD}`);
+      throw new Error("unreachable");
+    };
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DEEPSEEK_TRANSPORT_ERROR",
+      provider_fault: "configuration",
+      retryable: false,
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expectNoCredential(res.body);
+  });
+
+  /** A 200 reply that never says how the generation ended. */
+  const withoutFinish = (choices: unknown[]) =>
+    new Response(JSON.stringify({ id: "recorded", choices, usage: OK_USAGE }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it.each([
+    ["insufficient_system_resource", 502, "insufficient_system_resource"],
+    ["aborted", 502, "aborted"],
+    ["a reply without choices", 502, null],
+    ["a choice without a finish_reason", 502, null],
+    ["length", 422, "length"],
+    ["content_filter", 422, "content_filter"],
+  ])("answers an unfinished reply (%s) with %i", async (kind, status, finishReason) => {
+    const reply = () => {
+      if (kind === "a reply without choices") return withoutFinish([]);
+      if (kind === "a choice without a finish_reason") {
+        return withoutFinish([{ index: 0, message: { role: "assistant", content: '{"ro' } }]);
+      }
+      return deepSeekReply('{"ro', kind, OK_USAGE);
+    };
+    const transport = vi.fn().mockImplementation(() => Promise.resolve(reply()));
+    scenario.run = async ({ recorder }) => {
+      await blueprintCall(llmWith(transport), recorder, `seo-content-blueprint:batch-1:${BUILD}`);
+      throw new Error("unreachable");
+    };
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(status);
+    expect(res.json()).toMatchObject({
+      error: "LLM_OUTPUT_TRUNCATED",
+      finish_reason: finishReason,
+      completion_tokens: 200,
+    });
+    // Only a reply that reached the cap says it did.
+    const atCap = kind === "length";
+    expect(res.json().message.includes("stopped at its 4000-token output cap")).toBe(atCap);
+    // The adapter neither retries nor repairs an unfinished reply (ADR-0017).
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
   it("maps a provider that is not configured to a non-retryable 500 PROVIDER_NOT_CONFIGURED", async () => {
     const transport = vi.fn();
     scenario.run = async ({ recorder }) => {
@@ -636,36 +693,6 @@ describe("build-intelligence — DataForSEO failures answer retryable statuses o
     const res = await postBlueprint();
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toBe("DATAFORSEO_UNAVAILABLE");
-  });
-
-  it("classes a task failure by its typed status, never by its message", async () => {
-    const answer = async (error: Error) => {
-      scenario.run = async () => {
-        throw error;
-      };
-      return postBlueprint();
-    };
-    // Typed transient status, message that names none.
-    const transient = await answer(new DataForSeoTaskError("task failed", 40101));
-    expect(transient.statusCode).toBe(502);
-    expect(transient.json().error).toBe("DATAFORSEO_TASK_ERROR");
-    // A message that names a transient status does not make the failure one.
-    const named = await answer(new DataForSeoTaskError("task failed (status 40101)", 40501));
-    expect(named.statusCode).toBe(500);
-    expect(named.json()).toMatchObject({ provider_fault: "request_refused", retryable: false });
-    const untyped = await answer(new DataForSeoTaskError("task failed (status 40101)"));
-    expect(untyped.statusCode).toBe(500);
-    // The real client sets the status where it raises the error.
-    vi.spyOn(axios, "post").mockResolvedValue({
-      data: {
-        status_code: 20000,
-        tasks: [{ status_code: 40101, status_message: "Internal SE Server Error.", result: null }],
-      },
-    });
-    serpScenario();
-    const real = await postBlueprint();
-    expect(real.statusCode).toBe(502);
-    expect(real.json().message).toContain("(status 40101, after 3 attempts)");
   });
 
   it("types the errors the mapping reads", () => {

@@ -67,7 +67,6 @@ import {
 import {
   BudgetExhaustedError,
   DeepSeekOutputTruncatedError,
-  DeepSeekProviderAuthError,
   DeepSeekTransportError,
   type ProviderFailureSite,
   ProviderRequestError,
@@ -150,12 +149,7 @@ const versionAt = (path: string): string =>
 const SERVICE_VERSION: string = versionAt(join(dirname(dirname(moduleDir)), "package.json"));
 const BOT_INTEROP_VERSION: string = versionAt(scopedPkgPath("@quantum-l9", "bot-interop"));
 
-import {
-  DataForSeoTaskError,
-  DataForSeoUnavailableError,
-  isRetryableTaskStatus,
-  SerpEvidenceInvalidError,
-} from "../services/dataforseo.js";
+import { DataForSeoUnavailableError, SerpEvidenceInvalidError } from "../services/dataforseo.js";
 
 const logger = createModuleLogger("api:build-intelligence");
 
@@ -915,16 +909,21 @@ function failure(status: number, body: Record<string, unknown>): ProducerFailure
 }
 
 /**
- * A reply cut at the provider's output cap. Re-sending the request re-runs a
- * paid leg into the same cap, so the status is one callers do not retry.
+ * A reply that did not finish. Cut at the output cap, re-sending the request
+ * re-runs a paid leg into the same cap, so it is a status callers do not retry
+ * (422). Interrupted by the provider, or answered without a finish reason, the
+ * same request can succeed: a retryable upstream fault (502).
  */
-const TRUNCATED_STATUS = 422;
+function truncatedStatus(error: LlmOutputTruncatedError): number {
+  return error.retryable ? 502 : 422;
+}
 
 /**
  * A DeepSeek transport failure. Callers (Website-Bot) re-run the whole paid
  * leg on 429/502/503/504, so 502 is answered only when the client's own
  * classification says the request could succeed if sent again. A refused
- * credential and any other permanent provider status are a non-retryable 500.
+ * credential, an account to top up and any other permanent provider status are
+ * a non-retryable 500 that names which.
  * The body carries the error's code, message and site only: the message names
  * the provider status and operation, never a credential or a header.
  */
@@ -933,7 +932,7 @@ function transportFailure(error: DeepSeekTransportError): ProducerFailure {
   if (error.retryable) return failure(502, body);
   return failure(500, {
     ...body,
-    provider_fault: error instanceof DeepSeekProviderAuthError ? "credential" : "request_refused",
+    provider_fault: error.providerFault,
     retryable: false,
   });
 }
@@ -948,11 +947,11 @@ function classifyProducerError(error: unknown, recorder: LlmRunRecorder): Produc
   const lastSite: ProviderFailureSite | null = last
     ? { operation: last.operation, purpose: last.purpose, batch: last.batch, attempt: last.attempt }
     : null;
-  // Provider stopped at its output cap. Never repaired. The body carries
-  // measurements only, never model output.
+  // The reply did not finish. Never repaired. The body carries measurements
+  // only, never model output.
   if (error instanceof DeepSeekOutputTruncatedError) {
     return {
-      status: TRUNCATED_STATUS,
+      status: truncatedStatus(error),
       body: {
         error: error.code,
         message: error.message,
@@ -1043,18 +1042,12 @@ function typedProducerFailure(error: unknown): ProducerFailure | null {
     return failure(500, { ...body, provider_fault: error.providerFault, retryable: false });
   }
   if (error instanceof DeepSeekTransportError) return transportFailure(error);
-  // Provider reached, but the individual task failed. The DataForSEO client
-  // has already retried a task status the provider classes as transient; one
-  // that is still transient stays a retryable 502, any other is the same
-  // answer for the same request. That answer is a provider-side fault, not a
-  // defect in the caller's spec facts or contract, so it is the typed
-  // non-retryable 500 and never a 422 (Website-Bot reads every 422 as
-  // rejected content).
-  if (error instanceof DataForSeoTaskError) {
-    const body = { error: error.code, message: error.message };
-    if (isRetryableTaskStatus(error.status)) return failure(502, body);
-    return failure(500, { ...body, provider_fault: "request_refused", retryable: false });
-  }
+  // A failed SERP task (DataForSeoTaskError) has no branch: the landscape
+  // producer records the query as unavailable and never lets it escape, so a
+  // cohort no query could support is COMPETITIVE_EVIDENCE_INCOMPLETE below.
+  // That stays a 422 even when every task failed for a transient reason: the
+  // refused purchases are remembered for the build, so re-running the leg would
+  // buy nothing (the client has already re-submitted a transient task).
   // The task succeeded and its payload is not usable ranking evidence:
   // deterministic for this request, so asking again buys the same payload.
   // The payload is the provider's, so this is the same non-retryable 500.
@@ -1066,12 +1059,12 @@ function typedProducerFailure(error: unknown): ProducerFailure | null {
       retryable: false,
     });
   }
-  // The upstream model stopped at its output cap. The same request stops at
-  // the same cap, so it is answered like an output budget the request cannot
-  // fit (422), never as a retryable upstream fault. The message carries
-  // measurements only (operation, purpose, cap, finish reason) — never output.
+  // The upstream model's reply did not finish. At its output cap the same
+  // request stops at the same cap, so it is answered like an output budget the
+  // request cannot fit (422). The message carries measurements only
+  // (operation, purpose, cap, finish reason) — never output.
   if (error instanceof LlmOutputTruncatedError) {
-    return failure(TRUNCATED_STATUS, { error: error.code, message: error.message });
+    return failure(truncatedStatus(error), { error: error.code, message: error.message });
   }
   // The request needs more output than the governed ceiling allows. Raised
   // before any LLM call; the request as sized cannot be served.

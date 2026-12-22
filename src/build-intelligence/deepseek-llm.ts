@@ -239,6 +239,13 @@ export class TaskValidationError extends Error {
 }
 const OUTPUT_CEILING = 16_000;
 /**
+ * Why DeepSeek refused a request for good, with the meanings the DataForSEO
+ * client gives the same words: `credential` is a refused key, `configuration`
+ * an account an operator must change (insufficient balance), `request_refused`
+ * any other permanent refusal.
+ */
+export type DeepSeekProviderFault = "credential" | "configuration" | "request_refused";
+/**
  * Upstream DeepSeek failure (timeout, network, or non-2xx). Not model output,
  * so callers must not spend a repair on it. It is a ProviderRequestError, so
  * callers that treat provider failures as terminal keep doing so.
@@ -252,6 +259,8 @@ export class DeepSeekTransportError extends ProviderRequestError {
    * request and for the caller's own cancellation.
    */
   retryable = true;
+  /** What a non-retryable failure means; read only when `retryable` is false. */
+  providerFault: DeepSeekProviderFault = "request_refused";
   constructor(message: string) {
     super(message);
     this.name = "DeepSeekTransportError";
@@ -265,6 +274,7 @@ export class DeepSeekTransportError extends ProviderRequestError {
 export class DeepSeekProviderAuthError extends DeepSeekTransportError {
   override readonly code = "DEEPSEEK_PROVIDER_AUTH_FAILED";
   override retryable = false;
+  override providerFault: DeepSeekProviderFault = "credential";
   constructor(message: string) {
     super(message);
     this.name = "DeepSeekProviderAuthError";
@@ -314,7 +324,7 @@ export class DeepSeekProviderConfigInvalidError extends ProviderRequestError {
 }
 
 /**
- * A DeepSeek reply stopped at its output cap. Same code and contract as
+ * A DeepSeek reply that did not finish. Same code and contract as
  * `LlmOutputTruncatedError` (never parsed, never repaired), plus the token
  * measurements that show where the budget went.
  */
@@ -765,6 +775,8 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
             ? new DeepSeekProviderAuthError(message)
             : new DeepSeekTransportError(message);
         error.retryable = retryable;
+        // 402 "insufficient balance": the account must be topped up first.
+        if (providerStatus === 402) error.providerFault = "configuration";
         error.site = site;
         return { error, retryable, retryAfterMs: hint };
       };
@@ -810,7 +822,6 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
       const durationMs = elapsed();
       const choice = completion.choices?.[0];
       const content = choice?.message?.content ?? "";
-      const finishReason = choice?.finish_reason ?? "missing";
       const promptTokens = reportedCount(completion.usage?.prompt_tokens);
       const completionTokens = reportedCount(completion.usage?.completion_tokens);
       const reasoningTokens = reportedCount(
@@ -842,7 +853,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         }
       }
       const truncated =
-        isTruncatedFinish(finishReason, outputTokens, maxOutputTokens) ||
+        isTruncatedFinish(choice?.finish_reason, outputTokens, maxOutputTokens) ||
         isIncompleteFinish(choice?.finish_reason);
       if (!truncated && content.trim() === "") {
         // finish_reason is `stop` here (anything else is truncated). The
@@ -885,7 +896,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
           outputTokens,
           promptTokens,
           reasoningTokens,
-          finishReason,
+          finishReason: choice?.finish_reason,
           responseLength: content.length,
           policy: policy.name,
         });

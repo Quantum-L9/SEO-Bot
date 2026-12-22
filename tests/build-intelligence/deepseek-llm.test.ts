@@ -4,17 +4,18 @@
  * status: active
  */
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import * as deepSeekModule from "../../src/build-intelligence/deepseek-llm.js";
 import {
   BudgetExhaustedError,
   createDeepSeekBuildIntelligenceLlm,
   DeepSeekTransportError,
-  ProviderRequestError,
   resetDeepSeekSpendForTests,
 } from "../../src/build-intelligence/deepseek-llm.js";
+import { isTerminalLlmFailure } from "../../src/build-intelligence/provider-failures.js";
 import { LlmRunRecorder } from "../../src/services/llm-run-recorder.js";
 
 function jsonResponse(content: string, finishReason = "stop"): Response {
@@ -191,16 +192,28 @@ describe("build-intelligence DeepSeek client", () => {
     expect(badRequest).toHaveBeenCalledTimes(1);
   });
 
-  it("uses a transport error name structured-content treats as terminal", () => {
-    const source = readFileSync("src/build-intelligence/structured-content.ts", "utf8");
-    expect(source).toContain('"DeepSeekTransportError"');
-    // Blank replies and ledger I/O failures are provider/infrastructure faults:
-    // the producer must treat them as terminal, never spend a repair on them.
-    expect(source).toContain('"DeepSeekBlankReplyError"');
-    expect(source).toContain('"SpendLedgerIoError"');
-    const error = new DeepSeekTransportError("down");
-    expect(error.name).toBe("DeepSeekTransportError");
-    expect(error).toBeInstanceOf(ProviderRequestError);
+  it("exports no failure class the shared classification does not treat as terminal", () => {
+    // Every class the client can throw, so a class added later is covered
+    // without anyone having to extend a list.
+    const classes = Object.entries(deepSeekModule).flatMap(([name, value]) =>
+      typeof value === "function" && value.prototype instanceof Error
+        ? [{ name, prototype: value.prototype as Error }]
+        : [],
+    );
+    expect(classes.map(({ name }) => name)).toEqual(
+      expect.arrayContaining([
+        "DeepSeekTransportError",
+        "DeepSeekProviderAuthError",
+        "DeepSeekBlankReplyError",
+        "SpendLedgerIoError",
+        "BudgetExhaustedError",
+        "DeepSeekOutputTruncatedError",
+      ]),
+    );
+    for (const { name, prototype } of classes) {
+      expect(isTerminalLlmFailure(Object.create(prototype)), name).toBe(true);
+    }
+    expect(isTerminalLlmFailure(new Error("LLM did not return valid JSON"))).toBe(false);
   });
 
   it("does not dispatch once the configured spend ceiling is exhausted", async () => {

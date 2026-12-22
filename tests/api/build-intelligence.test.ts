@@ -141,7 +141,6 @@ import {
 import { registerBuildIntelligenceRoutes } from "../../src/api/build-intelligence.js";
 import { _resetRateLimiter, registerApiSecurity } from "../../src/api/security.js";
 import {
-  DataForSeoTaskError,
   DataForSeoUnavailableError,
   SerpEvidenceInvalidError,
 } from "../../src/services/dataforseo.js";
@@ -244,37 +243,6 @@ describe("build-intelligence — producer failure never becomes a fake success",
     const res = await postWith(new DataForSeoUnavailableError("connect ETIMEDOUT"));
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toBe("DATAFORSEO_UNAVAILABLE");
-  });
-
-  // A caller re-runs the whole paid leg on 502: a task the provider refuses
-  // for this request (bad location) is deterministic, so it is not a 502.
-  it("maps a deterministic task-level provider error to a non-retryable 500 DATAFORSEO_TASK_ERROR", async () => {
-    const res = await postWith(
-      new DataForSeoTaskError(
-        "DataForSEO task error for \"roof repair\": Invalid Field: 'location_name'. (status 40501)",
-        40501,
-      ),
-    );
-    expect(res.statusCode).toBe(500);
-    expect(res.json()).toMatchObject({
-      error: "DATAFORSEO_TASK_ERROR",
-      provider_fault: "request_refused",
-      retryable: false,
-    });
-    // An error that carries no provider status is not classed as transient.
-    const unnamed = await postWith(new DataForSeoTaskError("invalid location_name"));
-    expect(unnamed.statusCode).toBe(500);
-  });
-
-  it("keeps 502 for a task status the provider classes as transient", async () => {
-    const res = await postWith(
-      new DataForSeoTaskError(
-        'DataForSEO task error for "roof repair": No Search Results. (status 40101, after 2 attempts)',
-        40101,
-      ),
-    );
-    expect(res.statusCode).toBe(502);
-    expect(res.json().error).toBe("DATAFORSEO_TASK_ERROR");
   });
 
   it("maps malformed SERP evidence to a non-retryable 500 SERP_EVIDENCE_INVALID", async () => {

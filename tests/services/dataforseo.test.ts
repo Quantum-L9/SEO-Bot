@@ -366,11 +366,36 @@ describe("DataForSeoClient search-engine task errors (40101)", () => {
     expect(post).toHaveBeenCalledTimes(3);
   });
 
-  it("treats only search-engine-side task statuses as retryable", () => {
-    expect(isRetryableTaskStatus(40101)).toBe(true);
-    for (const status of [20000, 40000, 40006, 40106, 40501, undefined]) {
-      expect(isRetryableTaskStatus(status)).toBe(false);
+  it.each([40101, 40103, 40202, 40209, 50000])(
+    "re-submits a task that failed for a transient reason (%i)",
+    async (status) => {
+      post
+        .mockResolvedValueOnce({
+          data: {
+            status_code: 20000,
+            tasks: [{ status_code: status, status_message: "transient", result: null }],
+          },
+        })
+        .mockResolvedValueOnce(okTask);
+      await expect(client().getOrganicSerp({ keyword: "ai consulting" })).resolves.toMatchObject({
+        items: [],
+      });
+      expect(post).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("classes a task status exactly as the same top-level status is classed", () => {
+    for (const status of [40101, 40103, 40202, 40209, 50000, 50301]) {
+      expect(isRetryableTaskStatus(status)).toBe(true);
+      expect(providerFaultOfStatusCode(status)).toBeUndefined();
     }
+    for (const status of [40000, 40006, 40100, 40106, 40200, 40501, 50100]) {
+      expect(isRetryableTaskStatus(status)).toBe(false);
+      expect(providerFaultOfStatusCode(status)).toBeDefined();
+    }
+    // Not a failure, and no status at all: nothing to re-submit.
+    expect(isRetryableTaskStatus(20000)).toBe(false);
+    expect(isRetryableTaskStatus(undefined)).toBe(false);
   });
 });
 

@@ -28,6 +28,7 @@ import { ZodError } from "zod";
 import { checkRouteGrounding } from "./claim-grounding.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
 import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
+import { isTerminalLlmFailure } from "./provider-failures.js";
 import {
   contentValidationVerdictSchema,
   type ParsedContentValidationVerdict,
@@ -239,29 +240,6 @@ export async function validateRouteSemantics(
 }
 
 /**
- * Provider, budget and configuration faults: not evidence about the judge's
- * reply, so they surface as themselves in both modes (detected by name so this
- * module imports nothing from the router). A reply that came back but could
- * not be parsed or validated is something else: an unusable verdict.
- */
-const JUDGE_TERMINAL_FAILURE_NAMES = new Set([
-  "ProviderRequestError",
-  "CircuitOpenError",
-  "BudgetExhaustedError",
-  "BudgetReservationError",
-  "DailyBudgetExhaustedError",
-  "UnsupportedCapabilityCombinationError",
-  "TaskValidationError",
-  "UnsafeImageUrlError",
-  "DeepSeekTransportError",
-  "DeepSeekBlankReplyError",
-  "SpendLedgerIoError",
-  "DeepSeekProviderConfigInvalidError",
-  "DeepSeekOutputTruncatedError",
-  "LlmOutputTruncatedError",
-]);
-
-/**
  * Judge-call failures that, under advisory enforcement, are evidence about the
  * judge and not about the run (LIVE-F-6, c9-live-6): a truncated reply (never
  * parsed or repaired, only recorded), a transport failure after its bounded
@@ -289,9 +267,14 @@ function isAdvisorySafeJudgeFailure(error: unknown): error is Error & { code: st
   return typeof code === "string" && ADVISORY_SAFE_JUDGE_FAILURE_CODES.has(code);
 }
 
+/**
+ * A reply that came back but could not be parsed or validated is an unusable
+ * verdict. A provider, budget or configuration fault, or a reply that did not
+ * finish, is not evidence about the judge's reply and surfaces as itself.
+ */
 function isUnusableJudgeReply(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  if (JUDGE_TERMINAL_FAILURE_NAMES.has(error.name)) return false;
+  if (isTerminalLlmFailure(error)) return false;
   return error instanceof ZodError || /did not return valid JSON/.test(error.message);
 }
 
