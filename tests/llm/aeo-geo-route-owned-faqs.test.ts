@@ -313,9 +313,7 @@ describe("FAQ destination comes from route ownership in the content plan", () =>
     const CANONICAL = "cedar-hollow-plumbing";
     // Artifacts are stored under the client_id Website-Bot sealed them with.
     db.rows.buildIntelligenceArtifacts = [{ clientId: CANONICAL, payload: PLUMBER_PLAN }];
-    db.rows.aeoCitations = [
-      { query: "how long does water heater replacement take", cited: false },
-    ];
+    db.rows.aeoCitations = [{ query: "how long does water heater replacement take", cited: false }];
     llm.generateText.mockResolvedValue(
       JSON.stringify([
         {

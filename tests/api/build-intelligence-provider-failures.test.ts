@@ -99,12 +99,24 @@ const OK_USAGE = {
 let ledgerDir: string;
 let app: FastifyInstance;
 
+/** A recognisable key: no response body or evidence document may contain it. */
+const SECRET_KEY = "sk-test-credential-9f3b1c7e2a";
+
+function expectNoCredential(...texts: string[]): void {
+  for (const text of texts) {
+    expect(text).not.toContain(SECRET_KEY);
+    expect(text).not.toContain(SECRET_KEY.slice(-8));
+    expect(text).not.toMatch(/bearer|authorization/i);
+  }
+}
+
 function llmWith(
   transport: (url: string, init: RequestInit) => Promise<Response>,
   ceilings?: { monthlyUsd: number; weeklyUsd: number; globalMonthlyUsd: number },
+  env: Record<string, string> = { DEEPSEEK_API_KEY: SECRET_KEY },
 ) {
   return createDeepSeekBuildIntelligenceLlm({
-    env: { DEEPSEEK_API_KEY: "test-key" },
+    env,
     transport,
     ledgerDir,
     // Transport retries back off for real in production; tests do not wait.
@@ -191,7 +203,7 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
     };
 
     const res = await postBlueprint();
-    expect(res.statusCode).toBe(502);
+    expect(res.statusCode).toBe(422);
     const body = res.json();
     expect(body).toMatchObject({
       error: "LLM_OUTPUT_TRUNCATED",
@@ -207,6 +219,7 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
     });
     // Truncation is never repaired: two calls, not three.
     expect(transport).toHaveBeenCalledTimes(2);
+    expectNoCredential(res.body);
 
     const evidence = await attempts();
     expect(evidence.statusCode).toBe(200);
@@ -297,6 +310,119 @@ describe("build-intelligence — typed provider failures (no generic 500)", () =
     expect(doc.spend_usd).toBe(0);
   });
 
+  it("maps a transient provider status (429) that outlasts its retries to 502", async () => {
+    const transport = vi.fn().mockResolvedValue(new Response("slow down", { status: 429 }));
+    scenario.run = async ({ recorder }) => {
+      await blueprintCall(llmWith(transport), recorder, `seo-content-blueprint:batch-1:${BUILD}`);
+      throw new Error("unreachable");
+    };
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(502);
+    expect(res.json()).toMatchObject({ error: "DEEPSEEK_TRANSPORT_ERROR", batch: "batch-1" });
+    expect(res.json().retryable).toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([401, 403])(
+    "maps a refused provider credential (HTTP %i) to a non-retryable 500 DEEPSEEK_PROVIDER_AUTH_FAILED with no credential text",
+    async (status) => {
+      const transport = vi.fn().mockResolvedValue(
+        // The provider's own body echoes part of the key; it is never relayed.
+        new Response(
+          JSON.stringify({ error: { message: `Authentication Fails: key ${SECRET_KEY}` } }),
+          { status },
+        ),
+      );
+      scenario.run = async ({ recorder }) => {
+        await blueprintCall(llmWith(transport), recorder, `seo-content-blueprint:batch-1:${BUILD}`);
+        throw new Error("unreachable");
+      };
+      const res = await postBlueprint();
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toMatchObject({
+        error: "DEEPSEEK_PROVIDER_AUTH_FAILED",
+        provider_fault: "credential",
+        retryable: false,
+        operation: "SEO_CONTENT_BLUEPRINT",
+        batch: "batch-1",
+      });
+      expect(res.json().message).toContain(`DeepSeek HTTP ${status}`);
+      // The key was sent to the provider, and only to the provider.
+      const sent = transport.mock.calls[0]?.[1] as { headers: Record<string, string> };
+      expect(sent.headers.Authorization).toBe(`Bearer ${SECRET_KEY}`);
+      // A refused credential is not retried: one dispatch.
+      expect(transport).toHaveBeenCalledTimes(1);
+      const evidence = await attempts();
+      expectNoCredential(res.body, evidence.body);
+      expect(evidence.json().leg_failures).toMatchObject([
+        { leg: "seo_content_blueprint", code: "DEEPSEEK_PROVIDER_AUTH_FAILED" },
+      ]);
+    },
+  );
+
+  it("maps another permanent provider status (HTTP 400) to a non-retryable 500, not 502", async () => {
+    const transport = vi.fn().mockResolvedValue(new Response("bad request", { status: 400 }));
+    scenario.run = async ({ recorder }) => {
+      await blueprintCall(llmWith(transport), recorder, `seo-content-blueprint:batch-1:${BUILD}`);
+      throw new Error("unreachable");
+    };
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DEEPSEEK_TRANSPORT_ERROR",
+      provider_fault: "request_refused",
+      retryable: false,
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expectNoCredential(res.body);
+  });
+
+  it("maps a provider that is not configured to a non-retryable 500 PROVIDER_NOT_CONFIGURED", async () => {
+    const transport = vi.fn();
+    scenario.run = async ({ recorder }) => {
+      await blueprintCall(
+        llmWith(transport, undefined, {}),
+        recorder,
+        `seo-content-blueprint:batch-1:${BUILD}`,
+      );
+      throw new Error("unreachable");
+    };
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "PROVIDER_NOT_CONFIGURED",
+      provider_fault: "configuration",
+      retryable: false,
+      batch: "batch-1",
+    });
+    expect(transport).not.toHaveBeenCalled();
+    expectNoCredential(res.body);
+  });
+
+  it("maps an invalid provider configuration to a non-retryable 500 DEEPSEEK_PROVIDER_CONFIG_INVALID", async () => {
+    const transport = vi.fn();
+    scenario.run = async ({ recorder }) => {
+      await blueprintCall(
+        llmWith(transport, undefined, {
+          DEEPSEEK_API_KEY: SECRET_KEY,
+          DEEPSEEK_PROVIDER_CONFIG_PATH: join(ledgerDir, "no-such-provider-config.json"),
+        }),
+        recorder,
+        `seo-content-blueprint:batch-1:${BUILD}`,
+      );
+      throw new Error("unreachable");
+    };
+    const res = await postBlueprint();
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toMatchObject({
+      error: "DEEPSEEK_PROVIDER_CONFIG_INVALID",
+      provider_fault: "configuration",
+      retryable: false,
+    });
+    expect(transport).not.toHaveBeenCalled();
+    expectNoCredential(res.body);
+  });
+
   it("maps a batch that failed its bounded repair to 422 SEO_CONTENT_BLUEPRINT_BATCH_INVALID with its batch", async () => {
     const transport = vi
       .fn()
@@ -373,7 +499,7 @@ describe("build-intelligence — a failed run is traceable from its response bod
       throw new Error("unreachable");
     };
     const res = await postBlueprint();
-    expect(res.statusCode).toBe(502);
+    expect(res.statusCode).toBe(422);
     const body = res.json();
     const runId = runIdFor(CLIENT, BUILD);
     // The run id is in the BODY, not only the header: a caller that keeps only
