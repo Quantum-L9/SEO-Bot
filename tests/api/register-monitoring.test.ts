@@ -208,7 +208,7 @@ describe("Website-Bot handoff → SEO-Bot monitoring enrollment", () => {
   it("repeats the acknowledgement for the same handoff after the branch head advanced: no probe, no write, nothing queued", async () => {
     const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
     let head = commit;
-    const github = vi.fn<typeof fetch>((input, init) => readyGithub(head)(input, init));
+    const github = vi.fn<typeof fetch>((input) => readyGithub(head)(input));
     const server = await build(github, enqueue);
     const payload = handoff();
 
@@ -236,7 +236,7 @@ describe("Website-Bot handoff → SEO-Bot monitoring enrollment", () => {
 
   it("does not repeat an acknowledgement the record cannot back", async () => {
     const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
-    const github = vi.fn<typeof fetch>((input, init) => readyGithub()(input, init));
+    const github = vi.fn<typeof fetch>((input) => readyGithub()(input));
     const server = await build(github, enqueue);
     const payload = handoff();
     await post(server, payload);
@@ -298,7 +298,7 @@ describe("Website-Bot handoff → SEO-Bot monitoring enrollment", () => {
     const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
     const otherCommit = "9".repeat(40);
     let head = commit;
-    const server = await build((input, init) => readyGithub(head)(input, init), enqueue);
+    const server = await build((input) => readyGithub(head)(input), enqueue);
     await post(server, handoff());
     storeLastWrite();
     enqueue.mockClear();
