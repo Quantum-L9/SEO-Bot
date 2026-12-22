@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // scheduler.ts creates a module logger at import (→ getConfig) and imports
@@ -15,9 +16,9 @@ vi.mock("../../src/core/logger.js", () => ({
 const bull = vi.hoisted(() => ({
   queueAdds: [] as Array<{ queueName: string; name: string; data: any; opts: any }>,
   schedulers: [] as Array<{ queueName: string; id: string; repeat: any; template: any }>,
-  // Legacy repeatable entries each queue reports, and the keys start() removed.
-  legacyRepeatables: new Map<string, Array<{ key: string }>>(),
-  removedRepeatableKeys: [] as Array<{ queueName: string; key: string }>,
+  // Job schedulers each queue already holds, and the keys start() removed.
+  storedSchedulers: new Map<string, Array<{ key: string }>>(),
+  removedSchedulerKeys: [] as Array<{ queueName: string; key: string }>,
   workers: [] as Array<{ queueName: string; opts: any }>,
   processors: new Map<string, (job: any) => Promise<void>>(),
   closed: { queues: 0, workers: 0, redisQuit: 0 },
@@ -34,11 +35,11 @@ vi.mock("bullmq", () => {
     async upsertJobScheduler(id: string, repeat: any, template: any) {
       bull.schedulers.push({ queueName: this.name, id, repeat, template });
     }
-    async getRepeatableJobs() {
-      return bull.legacyRepeatables.get(this.name) ?? [];
+    async getJobSchedulers() {
+      return bull.storedSchedulers.get(this.name) ?? [];
     }
-    async removeRepeatableByKey(key: string) {
-      bull.removedRepeatableKeys.push({ queueName: this.name, key });
+    async removeJobScheduler(key: string) {
+      bull.removedSchedulerKeys.push({ queueName: this.name, key });
       return true;
     }
     async close() {
@@ -95,8 +96,8 @@ import {
 beforeEach(() => {
   bull.queueAdds.length = 0;
   bull.schedulers.length = 0;
-  bull.legacyRepeatables.clear();
-  bull.removedRepeatableKeys.length = 0;
+  bull.storedSchedulers.clear();
+  bull.removedSchedulerKeys.length = 0;
   bull.workers.length = 0;
   bull.processors.clear();
   bull.closed.queues = 0;
@@ -175,20 +176,41 @@ describe("Scheduler.start — schedules only enabled jobs on their cron (GAP-006
     });
   });
 
-  it("removes the legacy repeatable entries a 5.x build left in each queue", async () => {
-    bull.legacyRepeatables.set("l9-web-vitals", [
-      { key: "vitals:check-all-sources::::0 */6 * * *" },
-      { key: "vitals:old-cron::::0 1 * * *" },
+  it("removes stored schedulers no enabled job owns, and keeps the ones it does", async () => {
+    // What a 5.x build stored for `queue.add(..., { repeat })`: the md5 of
+    // name:id:endDate:tz:pattern. BullMQ 6 runs it as a second scheduler.
+    const v5Entry = createHash("md5")
+      .update("vitals:check-all-sources::::0 */6 * * *")
+      .digest("hex");
+    bull.storedSchedulers.set("l9-web-vitals", [
+      { key: v5Entry },
+      { key: "vitals:check-all-sources" },
+      { key: "vitals:renamed-away" },
     ]);
+    // A job that is now disabled must not keep the scheduler it had.
+    bull.storedSchedulers.set("l9-serp-intelligence", [{ key: "serp:execute-surpass-plans" }]);
 
     await new Scheduler().start();
 
-    expect(bull.removedRepeatableKeys).toEqual([
-      { queueName: "l9-web-vitals", key: "vitals:check-all-sources::::0 */6 * * *" },
-      { queueName: "l9-web-vitals", key: "vitals:old-cron::::0 1 * * *" },
-    ]);
-    // Removal happens before the scheduler is upserted on that queue.
-    expect(bull.schedulers.some((s) => s.queueName === "l9-web-vitals")).toBe(true);
+    expect(bull.removedSchedulerKeys).toHaveLength(3);
+    expect(bull.removedSchedulerKeys).toEqual(
+      expect.arrayContaining([
+        { queueName: "l9-web-vitals", key: v5Entry },
+        { queueName: "l9-web-vitals", key: "vitals:renamed-away" },
+        { queueName: "l9-serp-intelligence", key: "serp:execute-surpass-plans" },
+      ]),
+    );
+  });
+
+  it("stubs only methods the installed bullmq has", async () => {
+    // The doubles above cannot vouch for themselves: they kept two Queue methods
+    // BullMQ 6 removed, so this suite passed while the real start() threw.
+    const real = await vi.importActual<typeof import("bullmq")>("bullmq");
+    const double = await import("bullmq");
+    for (const cls of ["Queue", "Worker"] as const) {
+      const stubbed = Object.getOwnPropertyNames(double[cls].prototype);
+      expect(stubbed.filter((m) => !(m in real[cls].prototype))).toEqual([]);
+    }
   });
 
   it("starts each worker with concurrency 2 and a 5-per-minute limiter", async () => {
