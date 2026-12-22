@@ -53,31 +53,31 @@ const logger = createModuleLogger("scheduler");
 export { deterministicJobId, isBullMqSafeJobId } from "./job-id.js";
 
 /**
- * Remove every legacy repeatable-job entry from a queue.
+ * Remove every job scheduler in a queue that no enabled job definition owns.
  *
- * Cron jobs used to be `queue.add(..., { repeat })`. BullMQ 6 removes that API
- * and refuses to run against a queue that still holds legacy repeatable
- * metadata, so the entries this scheduler created under 5.x must be gone before
- * a 6.x process starts. Every repeatable in an `l9-*` queue was created by
- * start(), and start() now recreates each enabled one as a job scheduler, so
- * clearing them all loses nothing. A disabled job's old entry is removed too,
- * which is what disabling it was meant to do.
- *
- * Delete this once a 5.x build with it has started against every Redis: the
- * methods it calls do not exist in BullMQ 6.
+ * Cron jobs used to be `queue.add(..., { repeat })`. BullMQ 5 stored each one
+ * under an md5 key, and BullMQ 6 reads that entry as an ordinary job scheduler:
+ * it keeps firing, beside the scheduler start() creates for the same job, and
+ * the two parents have different ids so fanoutChildJobId() cannot dedupe their
+ * children. The same goes for the scheduler of a job that was since disabled or
+ * renamed. Everything start() wants is keyed on a job name, so whatever is not
+ * is stale. (A colon-delimited key from before the md5 form makes
+ * `getJobSchedulers` throw, which stops the boot instead of double-firing.)
  */
-export async function removeLegacyRepeatables(queue: Queue): Promise<number> {
-  const legacy = await queue.getRepeatableJobs();
-  for (const entry of legacy) {
-    await queue.removeRepeatableByKey(entry.key);
+export async function removeStaleJobSchedulers(
+  queue: Queue,
+  ownedIds: ReadonlySet<string>,
+): Promise<number> {
+  let removed = 0;
+  for (const { key } of await queue.getJobSchedulers()) {
+    if (ownedIds.has(key)) continue;
+    await queue.removeJobScheduler(key);
+    removed++;
   }
-  if (legacy.length > 0) {
-    logger.info(
-      { queue: queue.name, removed: legacy.length },
-      "Removed legacy repeatable jobs (replaced by job schedulers)",
-    );
+  if (removed > 0) {
+    logger.info({ queue: queue.name, removed }, "Removed stale job schedulers");
   }
-  return legacy.length;
+  return removed;
 }
 
 export function fanoutChildJobId(parentJobId: string, clientId: string): string {
@@ -354,7 +354,10 @@ export class Scheduler {
 
       if (!this.queues.has(queueName)) {
         const queue = new Queue(queueName, { connection: this.connection as ConnectionOptions });
-        await removeLegacyRepeatables(queue);
+        const ownedIds = new Set(
+          JOB_DEFINITIONS.filter((j) => j.enabled && j.module === jobDef.module).map((j) => j.name),
+        );
+        await removeStaleJobSchedulers(queue, ownedIds);
         this.queues.set(queueName, queue);
       }
 
