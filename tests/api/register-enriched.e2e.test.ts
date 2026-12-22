@@ -13,8 +13,12 @@ const { insertMock, valuesMock, returningMock, initClientMock } = vi.hoisted(() 
 });
 
 vi.mock("../../src/core/database/index.js", () => ({
-  getDb: () => ({ insert: insertMock }),
-  schema: { clients: { domain: "clients.domain" } },
+  // No stored row: every registration here is a first one.
+  getDb: () => ({
+    insert: insertMock,
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+  }),
+  schema: { clients: { domain: "clients.domain", id: "clients.id", config: "clients.config" } },
 }));
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -105,9 +109,18 @@ describe("POST /api/clients/register canonical v3", () => {
     };
     expect(inserted.config.canonicalClientId).toBe("canonical-client");
     expect(inserted.config.site_deployment.status).toBe("ready");
+    expect(inserted.active).toBe(true);
+    // The probes are stored beside verifiedAt, so a repeat can be acknowledged from the record.
+    const stored = (
+      inserted.config as unknown as {
+        website_factory_handoff: { verifiedAt: string; probes: unknown };
+      }
+    ).website_factory_handoff;
+    expect(stored.verifiedAt).toBe(body.acknowledged_at);
+    expect(stored.probes).toEqual(body.probes);
   });
 
-  it("registers inactive when readiness fails", async () => {
+  it("answers 202 when readiness fails, with the client active and the probe recorded", async () => {
     await build(githubFetch({ repoStatus: 404 }));
     const res = await app.inject({
       method: "POST",
@@ -116,9 +129,34 @@ describe("POST /api/clients/register canonical v3", () => {
       headers: AUTH,
     });
     expect(res.statusCode).toBe(202);
-    expect(res.json().error).toBe("REPOSITORY_NOT_FOUND");
-    expect((valuesMock.mock.calls[0][0] as unknown as { active?: boolean }).active).toBe(false);
-    expect(initClientMock).not.toHaveBeenCalled();
+    // The "not ready" body is stable: exactly these keys.
+    expect(res.json()).toEqual({
+      registered: true,
+      maintenance_ready: false,
+      clientId: "11111111-1111-1111-1111-111111111111",
+      error: "REPOSITORY_NOT_FOUND",
+      probes: [{ name: "credential", ok: true, detail: "env://CLIENT_GITHUB_TOKEN" }],
+    });
+    const inserted = valuesMock.mock.calls[0][0] as unknown as {
+      active?: boolean;
+      config: {
+        site_deployment: { status?: string; verifiedAt?: string };
+        website_factory_handoff: { verifiedAt?: string; probes?: unknown };
+        maintenance_readiness: { ready: boolean; code?: string; checkedAt?: string };
+      };
+    };
+    // Surveillance is active; maintenance (the site-write side) is not.
+    expect(inserted.active).toBe(true);
+    expect(inserted.config.site_deployment.status).toBe("inactive");
+    expect(inserted.config.site_deployment.verifiedAt).toBeUndefined();
+    expect(inserted.config.website_factory_handoff.verifiedAt).toBeUndefined();
+    expect(inserted.config.website_factory_handoff.probes).toBeUndefined();
+    expect(inserted.config.maintenance_readiness).toMatchObject({
+      ready: false,
+      code: "REPOSITORY_NOT_FOUND",
+      checkedAt: "2026-07-20T12:01:00.000Z",
+    });
+    expect(initClientMock).toHaveBeenCalledWith("11111111-1111-1111-1111-111111111111");
   });
 
   it("rejects tampering before database mutation", async () => {

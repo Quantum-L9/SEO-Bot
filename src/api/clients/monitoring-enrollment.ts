@@ -11,18 +11,28 @@
  * An active client is picked up by every client-scoped cron fan-out, so the
  * recurring schedule needs no per-client registration. What it does not give
  * is a *baseline*: a site handed off on a Thursday would otherwise wait until
- * the next Wednesday for its first AI-citation check. On a verified handoff
- * we therefore queue one immediate run of each zero/low-token monitoring job.
+ * the next Wednesday for its first AI-citation check. A registration that
+ * durably activates a client therefore queues immediate runs, in three groups:
  *
- * Idempotency: the BullMQ job id is derived from (job, client, contract
- * digest). A Website-Bot retry of the same handoff re-queues nothing; a new
- * release (new digest) earns a fresh baseline. Enqueue is fail-open per job —
- * the client is already active, so the cron schedule still covers it.
+ *  - Paid baselines (`serp:check-rankings`, `aeo:check-citations`) call billed
+ *    providers. They are queued once, when the client is first activated, and
+ *    never again for a redeploy: a new release of an already-active site
+ *    queues nothing paid. The job id is (job, client), so a concurrent or
+ *    repeated first registration cannot queue a second run either.
+ *  - Free baselines (`vitals:check-all-sources`, `behavior:pull-engagement`)
+ *    are queued per release; the job id is (job, client, contract digest), so
+ *    a retry of the same handoff re-queues nothing.
+ *  - `vitals:verify-discoverability` is queued when the handoff provided a new
+ *    or changed site spec, keyed on the site-spec digest, so the verifier does
+ *    not wait for its 12-hour cron.
+ *
+ * Enqueue is fail-open per job: the client is already active, so the cron
+ * schedule still covers it.
  */
 
 import { deterministicJobId } from "../../core/job-id.js";
 
-/** Monitoring-only jobs; none mutates the site or sends outreach. */
+/** Every baseline of a first activation; none mutates the site or sends outreach. */
 export const BASELINE_MONITORING_JOBS = [
   "serp:check-rankings",
   "vitals:check-all-sources",
@@ -31,6 +41,24 @@ export const BASELINE_MONITORING_JOBS = [
 ] as const;
 
 export type BaselineMonitoringJob = (typeof BASELINE_MONITORING_JOBS)[number];
+
+/** Baselines that spend on a billed provider: queued at first activation only. */
+export const PAID_BASELINE_MONITORING_JOBS: readonly BaselineMonitoringJob[] = [
+  "serp:check-rankings",
+  "aeo:check-citations",
+];
+
+/** Baselines with no provider cost: queued once per release. */
+export const RELEASE_BASELINE_MONITORING_JOBS: readonly BaselineMonitoringJob[] =
+  BASELINE_MONITORING_JOBS.filter((job) => !PAID_BASELINE_MONITORING_JOBS.includes(job));
+
+/** The discoverability verifier's job name (src/modules/web-vitals/discoverability-job.ts). */
+export const VERIFY_DISCOVERABILITY_ENROLLMENT_JOB = "vitals:verify-discoverability";
+
+export type EnrollmentJob = BaselineMonitoringJob | typeof VERIFY_DISCOVERABILITY_ENROLLMENT_JOB;
+
+/** The job-id key of a paid baseline: one per client, whatever the release. */
+export const FIRST_ACTIVATION_KEY = "first-activation";
 
 export type EnqueueMonitoringJob = (
   jobName: string,
@@ -43,17 +71,42 @@ export interface MonitoringEnrollmentInput {
   clientDomain: string;
   clientConfig: Record<string, unknown>;
   contractDigest: string;
+  /** True when this registration is what made the client active. */
+  firstActivation: boolean;
+  /** Digest of a site spec this handoff newly provided or changed; absent otherwise. */
+  verifySiteSpecDigest?: string;
 }
 
 export interface MonitoringEnrollmentResult {
-  queued: Array<{ job: BaselineMonitoringJob; jobId: string }>;
-  failed: Array<{ job: BaselineMonitoringJob; jobId: string; error: string }>;
+  queued: Array<{ job: EnrollmentJob; jobId: string }>;
+  failed: Array<{ job: EnrollmentJob; jobId: string; error: string }>;
 }
 
-export function baselineJobId(jobName: string, clientId: string, contractDigest: string): string {
-  // The digest may be prefixed ("sha256:…"); keep only its hex body, bounded.
-  const digest = contractDigest.replace(/^[a-z0-9]+:/i, "").slice(0, 32);
-  return deterministicJobId("baseline", jobName, clientId, digest);
+export function baselineJobId(jobName: string, clientId: string, key: string): string {
+  // A digest may be prefixed ("sha256:…"); keep only its hex body, bounded.
+  const bounded = key.replace(/^[a-z0-9]+:/i, "").slice(0, 32);
+  return deterministicJobId("baseline", jobName, clientId, bounded);
+}
+
+/** The jobs one registration queues, in order, each with its dedup key. */
+export function enrollmentPlan(
+  input: Pick<
+    MonitoringEnrollmentInput,
+    "contractDigest" | "firstActivation" | "verifySiteSpecDigest"
+  >,
+): Array<{ job: EnrollmentJob; key: string }> {
+  const plan: Array<{ job: EnrollmentJob; key: string }> = [];
+  for (const job of BASELINE_MONITORING_JOBS) {
+    if (PAID_BASELINE_MONITORING_JOBS.includes(job)) {
+      if (input.firstActivation) plan.push({ job, key: FIRST_ACTIVATION_KEY });
+    } else {
+      plan.push({ job, key: input.contractDigest });
+    }
+  }
+  if (input.verifySiteSpecDigest) {
+    plan.push({ job: VERIFY_DISCOVERABILITY_ENROLLMENT_JOB, key: input.verifySiteSpecDigest });
+  }
+  return plan;
 }
 
 export async function enrollClientMonitoring(
@@ -61,8 +114,8 @@ export async function enrollClientMonitoring(
   enqueue: EnqueueMonitoringJob,
 ): Promise<MonitoringEnrollmentResult> {
   const result: MonitoringEnrollmentResult = { queued: [], failed: [] };
-  for (const job of BASELINE_MONITORING_JOBS) {
-    const jobId = baselineJobId(job, input.clientId, input.contractDigest);
+  for (const { job, key } of enrollmentPlan(input)) {
+    const jobId = baselineJobId(job, input.clientId, key);
     try {
       await enqueue(
         job,

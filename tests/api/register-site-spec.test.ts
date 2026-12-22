@@ -15,7 +15,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fast
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => {
-  const state = { existing: [] as Array<{ config: unknown }> };
+  const state = { existing: [] as Array<{ id?: string; active?: boolean; config: unknown }> };
   const returning = vi.fn(async () => [{ id: "client-uuid-1" }]);
   const onConflictDoUpdate = vi.fn(() => ({ returning }));
   const values = vi.fn((..._args: unknown[]) => ({ onConflictDoUpdate }));
@@ -24,7 +24,7 @@ const db = vi.hoisted(() => {
   const where = vi.fn(() => ({ limit }));
   const from = vi.fn(() => ({ where }));
   const select = vi.fn(() => ({ from }));
-  return { state, insert, values, select };
+  return { state, insert, values, select, onConflictDoUpdate };
 });
 
 vi.mock("../../src/core/database/index.js", () => ({
@@ -38,6 +38,7 @@ vi.mock("../../src/llm/index.js", () => ({
   getLlmPort: () => ({ initClient: vi.fn(async () => undefined) }),
 }));
 
+import type { EnqueueMonitoringJob } from "../../src/api/clients/monitoring-enrollment.js";
 import { registerClientRoutes } from "../../src/api/clients/register.js";
 import {
   capabilityGate,
@@ -101,10 +102,13 @@ function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z", unvalid
 }
 
 let app: FastifyInstance;
+const enqueue = vi.fn<EnqueueMonitoringJob>(async () => {});
+const VERIFY_JOB = "vitals:verify-discoverability";
+const queuedJobs = () => enqueue.mock.calls.map(([name]) => name);
 
-beforeEach(async () => {
-  vi.clearAllMocks();
-  db.state.existing = [];
+/** The route, with or without the verifier's contract source configured. */
+async function mount(contractSource: string | null = contractPath) {
+  await app?.close();
   app = Fastify();
   await registerClientRoutes(app, {
     fetchImpl: githubFetch(REPO),
@@ -112,10 +116,17 @@ beforeEach(async () => {
       SEO_BOT_API_KEY: KEY,
       SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN",
       CLIENT_GITHUB_TOKEN: "token",
+      ...(contractSource === null ? {} : { DISCOVERABILITY_CONTRACT_SOURCE: contractSource }),
     } as NodeJS.ProcessEnv,
-    enqueueJob: async () => {},
+    enqueueJob: enqueue,
   });
   await app.ready();
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  db.state.existing = [];
+  await mount();
 });
 
 afterEach(async () => {
@@ -138,6 +149,11 @@ function storedConfig(): Record<string, unknown> {
   return values.config;
 }
 
+/** Makes the config just written the active client's stored row. */
+function storeAsExisting(config: Record<string, unknown> = storedConfig()) {
+  db.state.existing = [{ id: "client-uuid-1", active: true, config }];
+}
+
 describe("handoff with discoverability_site_spec", () => {
   it("stores the spec, turns verify on, and leaves submission and the monitors off", async () => {
     const res = await register(handoff(handoffSpec()));
@@ -151,6 +167,48 @@ describe("handoff with discoverability_site_spec", () => {
     for (const off of ["submit", "rank_monitor", "citation_monitor"] as const) {
       expect(capabilityEnabled(config, off)).toBe(false);
     }
+  });
+
+  it("queues the verifier now for a new spec, keyed on the spec, with the stored config", async () => {
+    await register(handoff(handoffSpec()));
+    const block = storedConfig().discoverability as Record<string, unknown>;
+    const verify = enqueue.mock.calls.filter(([name]) => name === VERIFY_JOB);
+    expect(verify).toHaveLength(1);
+    const [, data, opts] = verify[0];
+    expect(opts.jobId).toContain(String(block.site_spec_digest).slice(0, 32));
+    expect(opts.jobId).not.toContain(":");
+    expect(capabilityGate(data as { clientId: string; clientConfig: unknown }, "verify")).toBe(
+      true,
+    );
+  });
+
+  it("does not switch verify on or queue the verifier when no contract source is configured", async () => {
+    for (const source of [null, "  "]) {
+      vi.clearAllMocks();
+      await mount(source);
+      const res = await register(handoff(handoffSpec()));
+      expect(res.statusCode).toBe(201);
+      const config = storedConfig();
+      // The spec is still stored; only the capability the verifier needs stays off.
+      expect(config.discoverability_site_spec_status).toBe("provided");
+      expect(siteSpecFromClient(config).origin).toBe(ORIGIN);
+      expect(capabilityEnabled(config, "verify")).toBe(false);
+      expect(queuedJobs()).not.toContain(VERIFY_JOB);
+    }
+  });
+
+  it("leaves an operator's verify setting alone when no contract source is configured", async () => {
+    await register(handoff(handoffSpec()));
+    const first = storedConfig();
+    await mount(null);
+    vi.clearAllMocks();
+    storeAsExisting(first);
+    const res = await register(
+      handoff(handoffSpec({ pages: [{ path: "/", indexable: true }] }), "2026-12-06T09:00:00.000Z"),
+    );
+    expect(res.statusCode).toBe(201);
+    expect(capabilityEnabled(storedConfig(), "verify")).toBe(true);
+    expect(queuedJobs()).not.toContain(VERIFY_JOB);
   });
 
   it("the verifier job then runs for that client with no extra config", async () => {
@@ -198,7 +256,44 @@ describe("handoff without a site spec", () => {
     expect(config.discoverability_site_spec_status).toBe("site_spec_unavailable");
     expect(config).not.toHaveProperty("discoverability");
     expect(capabilityEnabled(config, "verify")).toBe(false);
-    expect(db.select).not.toHaveBeenCalled();
+    expect(queuedJobs()).not.toContain(VERIFY_JOB);
+  });
+
+  it("switches verify off for a spec an earlier handoff stored, and keeps the spec", async () => {
+    await register(handoff(handoffSpec()));
+    const first = storedConfig();
+    expect(capabilityEnabled(first, "verify")).toBe(true);
+    // The operator enabled submission between the two handoffs.
+    const firstBlock = first.discoverability as Record<string, unknown>;
+    storeAsExisting({
+      ...first,
+      discoverability: { ...firstBlock, capabilities: { verify: true, submit: true } },
+    });
+    vi.clearAllMocks();
+
+    const res = await register(handoff(undefined, "2026-12-06T09:00:00.000Z"));
+
+    expect(res.statusCode).toBe(201);
+    const config = storedConfig();
+    expect(config.discoverability_site_spec_status).toBe("site_spec_unavailable");
+    expect(capabilityEnabled(config, "verify")).toBe(false);
+    expect(capabilityEnabled(config, "submit")).toBe(true);
+    const block = config.discoverability as Record<string, unknown>;
+    expect(block.site_spec).toEqual(firstBlock.site_spec);
+    expect(block.site_spec_digest).toBe(firstBlock.site_spec_digest);
+    expect(queuedJobs()).not.toContain(VERIFY_JOB);
+  });
+
+  it("leaves a hand-written operator block untouched", async () => {
+    storeAsExisting({
+      discoverability: { ...handoffSpec(), capabilities: { verify: true } },
+    });
+    const res = await register(handoff());
+    expect(res.statusCode).toBe(201);
+    const config = storedConfig();
+    expect(config.discoverability_site_spec_status).toBe("site_spec_unavailable");
+    // Nothing is written under `discoverability`, so the merge keeps the operator's block.
+    expect(config).not.toHaveProperty("discoverability");
   });
 });
 
@@ -212,9 +307,14 @@ describe("re-registration", () => {
 
   it("a changed spec replaces the stored one deterministically and records the change", async () => {
     const first = await registeredBlock(handoffSpec());
+    expect(queuedJobs()).toContain(VERIFY_JOB);
     // The operator enabled submission between the two handoffs.
     db.state.existing = [
-      { config: { discoverability: { ...first, capabilities: { verify: true, submit: true } } } },
+      {
+        id: "client-uuid-1",
+        active: true,
+        config: { discoverability: { ...first, capabilities: { verify: true, submit: true } } },
+      },
     ];
     const changedSpec = handoffSpec({ pages: [{ path: "/", indexable: true }] });
     const second = await registeredBlock(changedSpec, "2026-12-06T09:00:00.000Z");
@@ -226,11 +326,22 @@ describe("re-registration", () => {
       contract_id: `site-example:build:${commit}`,
       changed_at: "2026-12-06T09:00:00.000Z",
     });
+    // A changed spec is verified now, under its own key, not at the next 12-hour cron.
+    const changedVerify = enqueue.mock.calls.filter(([name]) => name === VERIFY_JOB);
+    expect(changedVerify).toHaveLength(1);
+    expect(changedVerify[0][2].jobId).toContain(String(second.site_spec_digest).slice(0, 32));
+    expect(changedVerify[0][2].jobId).not.toContain(String(first.site_spec_digest).slice(0, 32));
     // The same spec again produces the same digest and records no new change.
-    db.state.existing = [{ config: { discoverability: second } }];
+    db.state.existing = [
+      { id: "client-uuid-1", active: true, config: { discoverability: second } },
+    ];
     const third = await registeredBlock(changedSpec, "2026-12-07T09:00:00.000Z");
     expect(third.site_spec_digest).toBe(second.site_spec_digest);
     expect(third.site_spec_change).toEqual(second.site_spec_change);
+    // An unchanged spec queues no verifier run and nothing paid.
+    expect(queuedJobs()).not.toContain(VERIFY_JOB);
+    expect(queuedJobs()).not.toContain("serp:check-rankings");
+    expect(queuedJobs()).not.toContain("aeo:check-citations");
   });
 
   it("keeps a legacy hand-written spec readable until a handoff spec replaces it", () => {

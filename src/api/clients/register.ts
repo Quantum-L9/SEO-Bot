@@ -5,11 +5,12 @@
  * version: 3.0.0
  */
 
-import { timingSafeEqual } from "node:crypto";
 import rateLimit from "@fastify/rate-limit";
 import {
   assertWebsiteFactoryHandoffV3,
   buildSeoBotRegistrationAck,
+  type SeoBotProbe,
+  type SeoBotRegistrationAck,
   type WebsiteFactoryHandoffV3,
 } from "@quantum-l9/bot-interop";
 import { eq, sql } from "drizzle-orm";
@@ -24,11 +25,13 @@ import {
   validateHandoffSiteSpec,
 } from "../../modules/web-vitals/discoverability-site-spec.js";
 import {
+  type MaintenanceProbe,
   type MaintenanceReadinessDeps,
   MaintenanceReadinessError,
   type MaintenanceReadinessResult,
   verifyMaintenanceReadiness,
 } from "../../services/maintenance-readiness.js";
+import { constantTimeEqual } from "../security.js";
 import { type EnqueueMonitoringJob, enrollClientMonitoring } from "./monitoring-enrollment.js";
 
 const logger = createModuleLogger("api:register");
@@ -56,11 +59,6 @@ const defaultEnqueue: EnqueueMonitoringJob = (jobName, data, opts) =>
  */
 const mergedConfig = () => sql`${schema.clients.config} || excluded.config`;
 
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ab.length === bb.length && timingSafeEqual(ab, bb);
-}
 function bearerToken(header: string | undefined): string {
   return typeof header === "string" && header.startsWith("Bearer ")
     ? header.slice("Bearer ".length).trim()
@@ -89,14 +87,39 @@ function handoffRejection(error: unknown) {
 }
 
 /**
- * The discoverability part of the client config. With a site spec the
- * client's `discoverability` block is replaced by the merged block (verify on);
- * without one nothing in it changes, verify stays off, and the client is
- * flagged `site_spec_unavailable`.
+ * The discoverability part of the client config.
+ *
+ *  - `provided`: the handoff carried a site spec. The client's
+ *    `discoverability` block is replaced by the merged block. `verify` is
+ *    switched on only where the verifier can run (DISCOVERABILITY_CONTRACT_SOURCE
+ *    is set); otherwise it keeps its existing value.
+ *  - `site_spec_unavailable`: the handoff carried none. A site spec stored by
+ *    an earlier handoff is no longer vouched for, so its `verify` is switched
+ *    off (`discoverability` is then the stored block with `verify: false`). A
+ *    client with no stored handoff spec has nothing changed.
  */
 type DiscoverabilityConfig =
-  | { discoverability_site_spec_status: "provided"; discoverability: Record<string, unknown> }
-  | { discoverability_site_spec_status: "site_spec_unavailable" };
+  | {
+      discoverability_site_spec_status: "provided";
+      discoverability: Record<string, unknown>;
+    }
+  | {
+      discoverability_site_spec_status: "site_spec_unavailable";
+      discoverability?: Record<string, unknown>;
+    };
+
+/** What a handoff resolves to: the config part, and the spec digest to verify now, if any. */
+interface HandoffDiscoverability {
+  config: DiscoverabilityConfig;
+  /** Set when the spec is new or changed and the verifier is configured. */
+  verifySiteSpecDigest?: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
 
 function buildClientConfig(
   contract: WebsiteFactoryHandoffV3,
@@ -126,7 +149,11 @@ function buildClientConfig(
       distDigest: contract.proof.dist_digest,
       contractDigest: contract.integrity.payload_digest,
       emittedAt: contract.emitted_at,
-      ...(readiness ? { verifiedAt: readiness.verifiedAt } : {}),
+      // The probes are kept beside verifiedAt so a repeat of this same handoff
+      // is acknowledged from the record, without probing GitHub again.
+      ...(readiness
+        ? { verifiedAt: readiness.verifiedAt, probes: ackProbes(readiness.probes) }
+        : {}),
     },
     site_deployment: {
       status: readiness ? "ready" : "inactive",
@@ -153,44 +180,151 @@ function buildClientConfig(
   };
 }
 
-/** The client's stored discoverability block, read only when a handoff carries a site spec. */
-async function existingDiscoverability(domain: string): Promise<unknown> {
+/** The passing probes, in the shape the acknowledgement carries. */
+function ackProbes(probes: MaintenanceProbe[]): SeoBotProbe[] {
+  return probes
+    .filter((probe) => probe.ok)
+    .map((probe) => ({
+      name: probe.name,
+      ok: true as const,
+      ...(probe.detail === undefined ? {} : { detail: probe.detail }),
+    }));
+}
+
+interface ExistingClient {
+  id: string;
+  active: boolean;
+  config: Record<string, unknown>;
+}
+
+/** The client row stored for a domain, if any. */
+async function existingClient(domain: string): Promise<ExistingClient | undefined> {
   const [row] = await getDb()
-    .select({ config: schema.clients.config })
+    .select({
+      id: schema.clients.id,
+      active: schema.clients.active,
+      config: schema.clients.config,
+    })
     .from(schema.clients)
     .where(eq(schema.clients.domain, domain))
     .limit(1);
-  const config = row?.config as Record<string, unknown> | null | undefined;
-  return config?.discoverability;
+  if (!row) return undefined;
+  return { id: row.id, active: row.active === true, config: asRecord(row.config) ?? {} };
 }
 
-/** The discoverability config for a handoff, or why its site spec was refused. */
-async function discoverabilityForHandoff(
+/** The verified registration a client row records: its handoff digest and when it was verified. */
+function verifiedRegistration(
+  config: Record<string, unknown> | undefined,
+): { contractDigest: string; verifiedAt: string; probes: unknown } | undefined {
+  const stored = asRecord(config?.website_factory_handoff);
+  if (!stored) return undefined;
+  const { contractDigest, verifiedAt, probes } = stored;
+  if (typeof contractDigest !== "string" || typeof verifiedAt !== "string") return undefined;
+  if (Number.isNaN(Date.parse(verifiedAt))) return undefined;
+  return { contractDigest, verifiedAt, probes };
+}
+
+/**
+ * The acknowledgement already given for this exact handoff, rebuilt from the
+ * client row. Only an active client whose stored verified registration carries
+ * this handoff's digest and its probes qualifies; anything else (a legacy row
+ * without stored probes, a deactivated client, a different release) returns
+ * undefined and the registration runs in full. Nothing is invented: the probes
+ * and the timestamp are the ones recorded when GitHub was actually probed, and
+ * bot-interop validates the rebuilt acknowledgement.
+ */
+function recordedAcknowledgement(
   contract: WebsiteFactoryHandoffV3,
-  domain: string,
-): Promise<DiscoverabilityConfig | { invalid_site_spec: string }> {
-  if (contract.discoverability_site_spec === undefined) {
-    return { discoverability_site_spec_status: "site_spec_unavailable" };
+  existing: ExistingClient | undefined,
+): SeoBotRegistrationAck | undefined {
+  if (!existing?.active) return undefined;
+  const verified = verifiedRegistration(existing.config);
+  if (verified?.contractDigest !== contract.integrity.payload_digest) return undefined;
+  if (!Array.isArray(verified.probes)) return undefined;
+  const probes: SeoBotProbe[] = [];
+  for (const item of verified.probes) {
+    const probe = asRecord(item);
+    if (!probe || typeof probe.name !== "string" || probe.ok !== true) return undefined;
+    probes.push({
+      name: probe.name,
+      ok: true,
+      ...(typeof probe.detail === "string" ? { detail: probe.detail } : {}),
+    });
   }
-  // Validate before reading anything: an invalid spec touches no table.
+  try {
+    return buildSeoBotRegistrationAck(contract, probes, verified.verifiedAt);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the discoverability verifier has a contract to check against. */
+function verifierConfigured(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env.DISCOVERABILITY_CONTRACT_SOURCE?.trim());
+}
+
+/** Validates a handoff's site spec before anything is read; returns why it was refused. */
+function invalidSiteSpec(contract: WebsiteFactoryHandoffV3): string | undefined {
+  if (contract.discoverability_site_spec === undefined) return undefined;
   try {
     validateHandoffSiteSpec(contract.discoverability_site_spec);
+    return undefined;
   } catch (error) {
     if (!(error instanceof SiteSpecUnavailableError)) throw error;
-    return { invalid_site_spec: error.message };
+    return error.message;
   }
-  const merged = discoverabilityFromHandoff(
-    contract.discoverability_site_spec,
-    await existingDiscoverability(domain),
-    { contractId: contract.contract_id, emittedAt: contract.emitted_at },
-  );
+}
+
+/** The discoverability config for a handoff whose site spec (if any) is valid. */
+function discoverabilityForHandoff(
+  contract: WebsiteFactoryHandoffV3,
+  domain: string,
+  existingBlock: unknown,
+  env: NodeJS.ProcessEnv,
+): HandoffDiscoverability {
+  const stored = asRecord(existingBlock);
+  if (contract.discoverability_site_spec === undefined) {
+    // Only a spec an earlier handoff stored is switched off; a hand-written
+    // operator block is operator configuration and is left as it is.
+    if (!stored || !("site_spec" in stored)) {
+      return { config: { discoverability_site_spec_status: "site_spec_unavailable" } };
+    }
+    return {
+      config: {
+        discoverability_site_spec_status: "site_spec_unavailable",
+        discoverability: {
+          ...stored,
+          capabilities: { ...asRecord(stored.capabilities), verify: false },
+        },
+      },
+    };
+  }
+  const merged = discoverabilityFromHandoff(contract.discoverability_site_spec, existingBlock, {
+    contractId: contract.contract_id,
+    emittedAt: contract.emitted_at,
+  });
   if (merged.change) {
     logger.info(
       { domain, contractId: contract.contract_id, ...merged.change },
       "Discoverability site spec changed by re-handoff",
     );
   }
-  return { discoverability_site_spec_status: "provided", discoverability: merged.block };
+  const canVerify = verifierConfigured(env);
+  const block = canVerify
+    ? merged.block
+    : {
+        ...merged.block,
+        // No contract to verify against: verify keeps whatever it was.
+        capabilities: {
+          ...asRecord(merged.block.capabilities),
+          verify: asRecord(stored?.capabilities)?.verify === true,
+        },
+      };
+  const specIsNewOrChanged = stored?.site_spec_digest !== merged.digest;
+  return {
+    config: { discoverability_site_spec_status: "provided", discoverability: block },
+    ...(canVerify && specIsNewOrChanged ? { verifySiteSpecDigest: merged.digest } : {}),
+  };
 }
 
 export async function registerClientRoutes(
@@ -205,10 +339,16 @@ export async function registerClientRoutes(
     async (request, reply) => {
       const env = deps.env ?? process.env;
       const expectedKey = env.SEO_BOT_API_KEY;
-      if (!expectedKey)
-        return reply.status(503).send({ registered: false, error: "registration not configured" });
+      // Fail closed the way the build-intelligence machine surface does
+      // (src/api/security.ts): an unset key is a 401, not a 503.
+      if (!expectedKey) {
+        logger.error("No SEO_BOT_API_KEY machine key configured; registration is locked");
+        return reply
+          .status(401)
+          .send({ registered: false, error: "authentication not configured" });
+      }
       const token = bearerToken(request.headers.authorization);
-      if (!token || !safeEqual(token, expectedKey))
+      if (!token || !constantTimeEqual(token, expectedKey))
         return reply.status(401).send({ registered: false, error: "unauthorized" });
 
       let contract: WebsiteFactoryHandoffV3;
@@ -226,59 +366,84 @@ export async function registerClientRoutes(
       }
 
       const domain = normalizeDomain(contract.client.domain);
-      // Validated before any write: an invalid site spec refuses the whole registration.
-      const discoverability = await discoverabilityForHandoff(contract, domain);
-      if ("invalid_site_spec" in discoverability) {
+      // Validated before any read or write: an invalid site spec refuses the whole registration.
+      const invalid = invalidSiteSpec(contract);
+      if (invalid !== undefined) {
         return reply.status(400).send({
           registered: false,
           error: "invalid discoverability_site_spec",
-          detail: discoverability.invalid_site_spec,
+          detail: invalid,
         });
       }
-      let readiness: MaintenanceReadinessResult;
+
+      const existing = await existingClient(domain);
+
+      // A repeat of a handoff already verified and acknowledged: the same
+      // acknowledgement, with no GitHub probe and nothing queued. The branch
+      // head may have moved on since; that does not unverify this release.
+      const recorded = recordedAcknowledgement(contract, existing);
+      if (recorded) {
+        logger.info(
+          { clientId: existing?.id, domain, contractId: contract.contract_id },
+          "Handoff already registered and verified; acknowledgement repeated",
+        );
+        return reply.status(201).send(recorded);
+      }
+
+      const discoverability = discoverabilityForHandoff(
+        contract,
+        domain,
+        existing?.config.discoverability,
+        env,
+      );
+
+      // The maintenance probe is information: it selects the response and is
+      // stored, but a valid handoff activates surveillance either way.
+      let readiness: MaintenanceReadinessResult | undefined;
+      let failure: MaintenanceReadinessError | undefined;
       try {
         readiness = await verifyMaintenanceReadiness(contract, deps);
       } catch (error) {
         if (!(error instanceof MaintenanceReadinessError)) throw error;
-        const config = buildClientConfig(contract, discoverability);
-        const [client] = await getDb()
-          .insert(schema.clients)
-          .values({
+        failure = error;
+      }
+
+      const maintenance_readiness = readiness
+        ? {
+            ready: true,
+            contractDigest: contract.integrity.payload_digest,
+            checkedAt: readiness.verifiedAt,
+          }
+        : {
+            ready: false,
+            contractDigest: contract.integrity.payload_digest,
+            contractId: contract.contract_id,
+            checkedAt: (deps.now ?? (() => new Date()))().toISOString(),
+            code: failure?.code,
+            probes: failure?.probes ?? [],
+          };
+
+      // A failed probe never replaces what an earlier handoff verified: the
+      // stored config stays as it is and only the failed attempt is recorded.
+      const keepVerified = !readiness && verifiedRegistration(existing?.config) !== undefined;
+      // `config` is what a first insert stores. On conflict with a verified row
+      // only the attempt record is merged in; otherwise the handoff's keys are.
+      const config: Record<string, unknown> = {
+        ...buildClientConfig(contract, discoverability.config, readiness),
+        maintenance_readiness,
+      };
+      const configOnConflict = keepVerified
+        ? sql`${schema.clients.config} || ${JSON.stringify({ maintenance_readiness })}::jsonb`
+        : mergedConfig();
+      const identity = keepVerified
+        ? {}
+        : {
             name: contract.client.name,
-            domain,
             industry: contract.client.industry,
             city: contract.client.city ?? null,
             state: contract.client.state ?? null,
-            config,
-            active: false,
-          })
-          .onConflictDoUpdate({
-            target: schema.clients.domain,
-            set: {
-              name: contract.client.name,
-              industry: contract.client.industry,
-              city: contract.client.city ?? null,
-              state: contract.client.state ?? null,
-              config: mergedConfig(),
-              active: false,
-              updatedAt: new Date(),
-            },
-          })
-          .returning();
-        logger.warn(
-          { clientId: client.id, domain, code: error.code },
-          "Maintenance readiness failed; client remains inactive",
-        );
-        return reply.status(202).send({
-          registered: true,
-          maintenance_ready: false,
-          clientId: client.id,
-          error: error.code,
-          probes: error.probes,
-        });
-      }
+          };
 
-      const config = buildClientConfig(contract, discoverability, readiness);
       const [client] = await getDb()
         .insert(schema.clients)
         .values({
@@ -293,16 +458,15 @@ export async function registerClientRoutes(
         .onConflictDoUpdate({
           target: schema.clients.domain,
           set: {
-            name: contract.client.name,
-            industry: contract.client.industry,
-            city: contract.client.city ?? null,
-            state: contract.client.state ?? null,
-            config: mergedConfig(),
+            ...identity,
+            config: configOnConflict,
             active: true,
             updatedAt: new Date(),
           },
         })
         .returning();
+      // Nothing below may claim an active client the database did not return.
+      if (!client?.id) throw new Error("client registration upsert returned no row");
 
       // Persist per-client LLM budgets at registration (fail-open on budget init).
       // Only providers that keep per-client state and are configured take part.
@@ -320,8 +484,16 @@ export async function registerClientRoutes(
         {
           clientId: client.id,
           clientDomain: domain,
-          clientConfig: (client.config as Record<string, unknown> | undefined) ?? config,
+          clientConfig:
+            asRecord(client.config) ??
+            (keepVerified
+              ? { ...existing?.config, maintenance_readiness }
+              : { ...existing?.config, ...config }),
           contractDigest: contract.integrity.payload_digest,
+          firstActivation: !existing?.active,
+          ...(!keepVerified && discoverability.verifySiteSpecDigest
+            ? { verifySiteSpecDigest: discoverability.verifySiteSpecDigest }
+            : {}),
         },
         deps.enqueueJob ?? defaultEnqueue,
       );
@@ -331,12 +503,31 @@ export async function registerClientRoutes(
           "Baseline monitoring enqueue failed; cron fan-out still covers the active client",
         );
       }
+      const baselineJobsQueued = enrollment.queued.map((item) => item.job);
+
+      if (!readiness) {
+        logger.warn(
+          {
+            clientId: client.id,
+            domain,
+            code: failure?.code,
+            keptVerifiedConfig: keepVerified,
+            baselineJobsQueued,
+          },
+          "Maintenance readiness failed; client is active under surveillance, maintenance not ready",
+        );
+        return reply.status(202).send({
+          registered: true,
+          maintenance_ready: false,
+          clientId: client.id,
+          error: failure?.code,
+          probes: failure?.probes ?? [],
+        });
+      }
 
       const ack = buildSeoBotRegistrationAck(
         contract,
-        readiness.probes
-          .filter((probe) => probe.ok)
-          .map((probe) => ({ name: probe.name, ok: true as const, detail: probe.detail })),
+        ackProbes(readiness.probes),
         readiness.verifiedAt,
       );
       logger.info(
@@ -345,7 +536,7 @@ export async function registerClientRoutes(
           canonicalClientId: contract.client.id,
           domain,
           commit: readiness.verifiedCommitSha,
-          baselineJobsQueued: enrollment.queued.map((item) => item.job),
+          baselineJobsQueued,
         },
         "Client registered with verified maintenance readiness",
       );
