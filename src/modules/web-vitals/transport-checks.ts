@@ -30,7 +30,6 @@
 
 import type { LookupFunction } from "node:net";
 import { connect, type PeerCertificate } from "node:tls";
-import * as cheerio from "cheerio";
 import {
   assertOutboundAllowed,
   guardedFetch,
@@ -41,6 +40,7 @@ import {
   type OutboundPolicy,
 } from "../../services/outbound-guard.js";
 import type { SiteSpec } from "./discoverability-site-spec.js";
+import { attr, byAttr, byTag, parseHtml, text } from "./markup.js";
 
 /**
  * The one place transport check ids are named. Proposed for Website-Bot's
@@ -517,33 +517,29 @@ function srcsetUrls(value: string | undefined): string[] {
 
 /** http: subresources of one HTML document: src, stylesheet/icon href, srcset, inline CSS url(). */
 export function insecureSubresources(html: string): string[] {
-  const $ = cheerio.load(html);
+  const doc = parseHtml(html);
   const found: string[] = [];
-  $("[src]").each((_, el) => {
-    const src = $(el).attr("src");
+  for (const el of byAttr(doc, "src")) {
+    const src = attr(el, "src");
     if (isInsecure(src)) found.push(String(src).trim());
-  });
-  $("link[href]").each((_, el) => {
+  }
+  for (const el of byTag(doc, "link")) {
     // Any icon the browser fetches: icon, shortcut icon, apple-touch-icon(-precomposed), mask-icon.
-    const rel = ($(el).attr("rel") ?? "").toLowerCase().split(/\s+/);
+    const rel = (attr(el, "rel") ?? "").toLowerCase().split(/\s+/);
     const fetched = rel.some((token) => token === "stylesheet" || token.includes("icon"));
-    const href = $(el).attr("href");
+    const href = attr(el, "href");
     if (fetched && isInsecure(href)) {
       found.push(String(href).trim());
     }
-  });
-  $("[srcset], [imagesrcset]").each((_, el) => {
-    for (const attr of ["srcset", "imagesrcset"]) {
-      found.push(...srcsetUrls($(el).attr(attr)).filter((u) => isInsecure(u)));
+  }
+  for (const el of byAttr(doc, "srcset", "imagesrcset")) {
+    for (const name of ["srcset", "imagesrcset"]) {
+      found.push(...srcsetUrls(attr(el, name)).filter((u) => isInsecure(u)));
     }
-  });
+  }
   const styles = [
-    ...$("[style]")
-      .map((_, el) => $(el).attr("style") ?? "")
-      .get(),
-    ...$("style")
-      .map((_, el) => $(el).text())
-      .get(),
+    ...byAttr(doc, "style").map((el) => attr(el, "style") ?? ""),
+    ...byTag(doc, "style").map((el) => text(el)),
   ];
   for (const css of styles) found.push(...cssUrls(css).filter((u) => isInsecure(u)));
   return [...new Set(found)];
