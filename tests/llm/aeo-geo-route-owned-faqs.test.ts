@@ -33,19 +33,39 @@ vi.mock("../../src/core/logger.js", () => ({
 const db = vi.hoisted(() => ({
   rows: {} as Record<string, Record<string, unknown>[]>,
   inserts: [] as Array<{ table: string; values: Record<string, unknown> }>,
+  /** `eq(column, value)` filters of the select being built, by column name. */
+  filters: {} as Record<string, unknown>,
 }));
+// `eq` keeps its real behaviour and also records the filter, so a fixture row
+// that carries a `clientId` is returned only to a select that asked for it.
+vi.mock("drizzle-orm", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("drizzle-orm")>();
+  return {
+    ...actual,
+    eq: ((column: unknown, value: unknown) => {
+      const name = (column as { name?: unknown } | null)?.name;
+      if (typeof name === "string") db.filters[name] = value;
+      return (actual.eq as (c: unknown, v: unknown) => unknown)(column, value);
+    }) as typeof actual.eq,
+  };
+});
 vi.mock("../../src/core/database/index.js", () => {
   const table = (name: string) =>
     new Proxy({ __table: name } as Record<string, unknown>, {
       get: (target, column) => (column === "__table" ? target.__table : { name: String(column) }),
     });
-  const query = (name: string): unknown =>
+  const query = (name: string, filters: Record<string, unknown>): unknown =>
     new Proxy(() => undefined, {
       get(_target, prop) {
         if (prop === "then") {
-          return (resolve: (v: unknown) => void) => resolve(db.rows[name] ?? []);
+          return (resolve: (v: unknown) => void) =>
+            resolve(
+              (db.rows[name] ?? []).filter(
+                (row) => !("clientId" in row) || row.clientId === filters.clientId,
+              ),
+            );
         }
-        return () => query(name);
+        return () => query(name, filters);
       },
     });
   const tables = new Map<string, unknown>();
@@ -62,7 +82,14 @@ vi.mock("../../src/core/database/index.js", () => {
   return {
     schema,
     getDb: () => ({
-      select: () => ({ from: (t: { __table: string }) => query(t.__table) }),
+      select: () => ({
+        // `from` runs before the `where` arguments are evaluated, so each
+        // select starts with its own empty filter record.
+        from: (t: { __table: string }) => {
+          db.filters = {};
+          return query(t.__table, db.filters);
+        },
+      }),
       insert: (t: { __table: string }) => ({
         values: async (values: Record<string, unknown>) => {
           db.inserts.push({ table: t.__table, values });
@@ -202,6 +229,7 @@ const job = (data: Record<string, unknown>) => ({ data }) as never;
 beforeEach(() => {
   db.rows = {};
   db.inserts = [];
+  db.filters = {};
   alerts.sent = [];
   engine.configured = true;
   engine.observe.mockReset();
@@ -278,6 +306,62 @@ describe("FAQ destination comes from route ownership in the content plan", () =>
       "https://cedarhollowplumbing.example/water-heaters",
     ]);
     expect(JSON.stringify(db.inserts)).not.toContain("/faq/");
+  });
+
+  it("finds the plan under Website-Bot's client id, not SEO-Bot's database uuid", async () => {
+    const DB_UUID = "5b0c2f0e-7a51-4d3c-9c1e-2f6a8d9b4e10";
+    const CANONICAL = "cedar-hollow-plumbing";
+    // Artifacts are stored under the client_id Website-Bot sealed them with.
+    db.rows.buildIntelligenceArtifacts = [{ clientId: CANONICAL, payload: PLUMBER_PLAN }];
+    db.rows.aeoCitations = [
+      { query: "how long does water heater replacement take", cited: false },
+    ];
+    llm.generateText.mockResolvedValue(
+      JSON.stringify([
+        {
+          question: "How long does a water heater replacement take?",
+          answer:
+            "Cedar Hollow Plumbing drains the old tank, fits the new one and tests every connection in the same visit for homes in Cedar Hollow and Millbrook.",
+        },
+      ]),
+    );
+    const outcome = await runFaqOptimization(
+      job({
+        clientId: DB_UUID,
+        clientDomain: "cedarhollowplumbing.example",
+        clientConfig: { canonicalClientId: CANONICAL },
+      }),
+    );
+    expect(outcome).toMatchObject({
+      status: "optimized",
+      routes: [{ route_id: "water-heaters", accepted: 1 }],
+    });
+    // Everything SEO-Bot writes stays keyed by its own database id.
+    const stored = db.inserts.filter((insert) => insert.table === "faqOptimizations");
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.values.clientId).toBe(DB_UUID);
+  });
+
+  it("falls back to the database id for a client registered without a canonical id", async () => {
+    const DB_UUID = "5b0c2f0e-7a51-4d3c-9c1e-2f6a8d9b4e10";
+    db.rows.buildIntelligenceArtifacts = [{ clientId: DB_UUID, payload: PLUMBER_PLAN }];
+    db.rows.aeoCitations = [{ query: "unrelated question nobody owns", cited: false }];
+    const outcome = await runFaqOptimization(
+      job({ clientId: DB_UUID, clientDomain: "cedarhollowplumbing.example", clientConfig: {} }),
+    );
+    expect(outcome.status).toBe("nothing_owned");
+  });
+
+  it("does not find a plan stored under another id", async () => {
+    db.rows.buildIntelligenceArtifacts = [{ clientId: "someone-else", payload: PLUMBER_PLAN }];
+    const outcome = await runFaqOptimization(
+      job({
+        clientId: "5b0c2f0e-7a51-4d3c-9c1e-2f6a8d9b4e10",
+        clientDomain: "cedarhollowplumbing.example",
+        clientConfig: { canonicalClientId: "cedar-hollow-plumbing" },
+      }),
+    );
+    expect(outcome).toEqual({ status: "no_content_plan" });
   });
 
   it("does nothing (and calls no LLM) without a content plan", async () => {
