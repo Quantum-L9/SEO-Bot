@@ -39,7 +39,6 @@ import {
 } from "@quantum-l9/bot-interop";
 import { createModuleLogger } from "../core/logger.js";
 import type { LlmCallCounter } from "../services/llm.js";
-import { LlmOutputTruncatedError } from "../services/llm-parse.js";
 import type { LlmRunRecorder } from "../services/llm-run-recorder.js";
 import {
   buildFactCorpus,
@@ -78,6 +77,7 @@ import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./de
 import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
 import { byCodeUnit } from "./ordering.js";
 import { PRODUCER } from "./producer.js";
+import { isTerminalLlmFailure } from "./provider-failures.js";
 import {
   type RenderedContentRuleInputs,
   renderedRuleInputsFor,
@@ -1331,41 +1331,6 @@ function assertPackageLineage(
       "refusing to seal a package whose validation block records unresolved failures",
     );
   }
-}
-
-/**
- * Router-plane failures, and a direct DeepSeek transport failure, that reach a
- * generation call: the provider refused or timed out, the circuit is open, a
- * budget is exhausted, or the descriptor was refused. None of them is evidence
- * about the model's OUTPUT, so they must not be folded into the route's
- * schema-failure ledger. Detected by error name so this module keeps importing
- * nothing from the Router (L2-S6-001).
- */
-const LLM_TRANSPORT_FAILURE_NAMES = new Set([
-  "ProviderRequestError",
-  "CircuitOpenError",
-  "BudgetExhaustedError",
-  "BudgetReservationError",
-  "DailyBudgetExhaustedError",
-  "UnsupportedCapabilityCombinationError",
-  "TaskValidationError",
-  "UnsafeImageUrlError",
-  "DeepSeekTransportError",
-  "DeepSeekBlankReplyError",
-  "SpendLedgerIoError",
-  "DeepSeekProviderConfigInvalidError",
-]);
-function isLlmTransportFailure(error: unknown): boolean {
-  return error instanceof Error && LLM_TRANSPORT_FAILURE_NAMES.has(error.name);
-}
-
-/**
- * A generation reply cut at its output cap is incomplete, not wrong: the
- * route's one bounded repair is never spent on it (a repair under the same cap
- * would be cut the same way), and it surfaces as its own typed error.
- */
-function isTerminalLlmFailure(error: unknown): boolean {
-  return isLlmTransportFailure(error) || error instanceof LlmOutputTruncatedError;
 }
 
 /**

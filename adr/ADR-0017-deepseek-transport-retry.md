@@ -64,8 +64,22 @@ reply, as a **transport retry** that is separate from content repair.
    `generation_calls = repair_attempts + 1` invariant is unchanged.
 5. **When the bound is spent,** the failure surfaces as a typed provider error
    (`DeepSeekTransportError`, or `DeepSeekBlankReplyError` for blank replies,
-   both 502). The structured-content producer treats both as terminal, never as
-   a schema failure.
+   both 502). The producers treat every typed provider failure as terminal,
+   never as a schema failure or invalid content, through one shared
+   classification (`src/build-intelligence/provider-failures.ts`). The API
+   answers a retryable status only when a re-send could succeed:
+
+   | Failure of a DeepSeek call | API status | `provider_fault` |
+   |---|---|---|
+   | 429, 5xx, timeout, network, non-JSON body, blank reply (retries spent) | 502 | none |
+   | `finish_reason` `insufficient_system_resource` or `aborted`; no `choices`, or no `finish_reason`, below the cap | 502 | none |
+   | `finish_reason` `length` (the output cap), `content_filter`, any other | 422 | none |
+   | 401, 403 | 500, `retryable: false` | `credential` |
+   | 402 (insufficient balance) | 500, `retryable: false` | `configuration` |
+   | any other 4xx | 500, `retryable: false` | `request_refused` |
+   | provider not configured, invalid provider configuration | 500, `retryable: false` | `configuration` |
+   | spend ceiling refused the dispatch | 402 | none |
+   | spend ledger unreadable or unwritable | 503 | none |
 6. **The content-repair bound is unchanged.** It stays at one per route. This
    decision adds no retry of any kind for model output that parsed but failed
    validation.
@@ -113,6 +127,8 @@ automatic retry there. Nothing in this ADR changes Website-Bot.
   retried and never repaired, and a 400 is not retried.
 - `tests/api/build-intelligence-provider-failures.test.ts`: an exhausted 503
   maps to 502 `DEEPSEEK_TRANSPORT_ERROR` with four transport receipts.
+- `tests/api/build-intelligence-real-producer-failures.test.ts`: the statuses
+  above through the real routes, producers and clients.
 
 ## Related Artifacts
 - `src/build-intelligence/deepseek-llm.ts`

@@ -1,10 +1,14 @@
+import formBody from "@fastify/formbody";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // dashboard.ts pulls in db + logger at import. The escapeHtml unit tests need
 // only inert stubs; the render-call-site (GAP-008) tests drive real routes with
 // a queued-result db mock (see `dbResults` below).
-const dbResults = vi.hoisted(() => ({ queue: [] as unknown[] }));
+const dbResults = vi.hoisted(() => ({
+  queue: [] as unknown[],
+  updates: [] as Record<string, unknown>[],
+}));
 
 vi.mock("../../src/core/database/index.js", () => {
   // A chainable, thenable query builder. Every `db.select(...)` dequeues the next
@@ -19,7 +23,15 @@ vi.mock("../../src/core/database/index.js", () => {
     }
     return p;
   };
-  const db = { select: () => makeBuilder(dbResults.queue.shift() ?? []) };
+  const db = {
+    select: () => makeBuilder(dbResults.queue.shift() ?? []),
+    update: () => ({
+      set: (values: Record<string, unknown>) => {
+        dbResults.updates.push(values);
+        return { where: async () => [] };
+      },
+    }),
+  };
   return {
     getDb: () => db,
     schema: {
@@ -179,6 +191,117 @@ describe("dashboard render call sites escape hostile DB values (GAP-008)", () =>
     expect(res.body).not.toContain("<script>alert(1)</script>");
     // The hidden option input value must be quote-safe (no attribute breakout).
     expect(res.body).not.toContain('value="<script>');
+  });
+});
+
+// ── ADR-0021: a surpass proposal is something to acknowledge, not to execute ────
+describe("approvals page — proposal-only records", () => {
+  const proposalRow = (overrides: Record<string, unknown> = {}) => ({
+    id: "p1",
+    clientId: "c1",
+    action: "meta_title_update",
+    description: "Update the title",
+    rationale: "r",
+    triggeredBy: "gap-analysis:roofing",
+    module: "serp-intelligence",
+    riskLevel: "low",
+    reversible: true,
+    options: null,
+    metadata: {
+      proposalOnly: true,
+      clientUrl: "https://acme.com/services/",
+      targetRepo: "Quantum-L9/acme-site",
+      sourceBranch: "release",
+      targetPath: "src/pages/services/index.astro",
+      proposedValue: "Best Roofer Austin TX",
+    },
+    ...overrides,
+  });
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    dbResults.queue = [];
+    dbResults.updates = [];
+    app = Fastify();
+    await app.register(formBody);
+    await registerDashboard(app);
+    await app.ready();
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  async function render(row: Record<string, unknown>): Promise<string> {
+    dbResults.queue = [[row], [{ name: "Acme", domain: "acme.com" }]];
+    const res = await app.inject({ method: "GET", url: "/dashboard/approvals" });
+    expect(res.statusCode).toBe(200);
+    return res.body;
+  }
+
+  it("shows the target and value, and a control that says it only records", async () => {
+    const html = await render(proposalRow());
+
+    expect(html).toContain("Quantum-L9/acme-site @ release");
+    expect(html).toContain("src/pages/services/index.astro");
+    expect(html).toContain("Best Roofer Austin TX");
+    expect(html).toContain("Proposal only.");
+    expect(html).toContain("SEO-Bot changes nothing on the site");
+    expect(html.match(/action="\/dashboard\/approve\/p1"/g)).toHaveLength(1);
+    expect(html).toContain("Acknowledge (record only)");
+    expect(html).toContain('action="/dashboard/reject/p1"');
+  });
+
+  it.each([
+    ["low", "good"],
+    ["medium", "warning"],
+    ["high", "critical"],
+    ["critical", "critical"],
+  ])("badges a %s-risk row as %s", async (riskLevel, badge) => {
+    const html = await render(proposalRow({ riskLevel }));
+    expect(html).toContain(`<span class="badge badge-${badge}">${riskLevel}</span>`);
+  });
+
+  it("escapes the LLM-written value and every other metadata field", async () => {
+    const XSS = "<script>alert(1)</script>";
+    const html = await render(
+      proposalRow({
+        metadata: {
+          proposalOnly: true,
+          clientUrl: XSS,
+          targetRepo: XSS,
+          sourceBranch: XSS,
+          targetPath: XSS,
+          proposedValue: XSS,
+        },
+      }),
+    );
+    expect(html).not.toContain(XSS);
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  });
+
+  it("says so when the record names no target or value", async () => {
+    const html = await render(proposalRow({ metadata: { proposalOnly: true, targetRepo: null } }));
+    expect(html).toContain("not configured");
+    expect(html).toContain("none stated");
+  });
+
+  it("offers no acknowledge control on a row that is not proposal-only", async () => {
+    const html = await render(proposalRow({ metadata: { keyword: "roofing" } }));
+    expect(html).not.toContain("Acknowledge");
+    expect(html).not.toContain("/dashboard/approve/");
+  });
+
+  it("records the acknowledgement when the form is posted", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/dashboard/approve/p1",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "",
+    });
+    expect(res.statusCode).toBe(302);
+    expect(dbResults.updates).toEqual([
+      expect.objectContaining({ status: "approved", selectedOption: null }),
+    ]);
   });
 });
 

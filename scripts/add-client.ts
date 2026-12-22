@@ -56,31 +56,23 @@ async function main() {
     services.push(svc);
   }
 
-  // Per-client site-deployment target (multi-tenant). Leave any field blank to
-  // operate this client in dry-run — the executor logs mutations but writes
-  // nothing until both a GitHub token and target repo are present.
+  // Per-client site target (multi-tenant). Every client is dry-run whatever is
+  // entered here: the executor records improvement proposals and writes nothing,
+  // because site source is owned and mutated only by Website-Bot (AGENTS §9).
+  // The repo and branch only name the target on those proposal records, so no
+  // write token or deploy hook is asked for or stored.
   // Per AGENTS.md ("do not use console.log"), new output in this script writes
   // directly to the TTY rather than adding to the existing console.log footprint.
   process.stdout.write(
-    "\nSite deployment target (press Enter on any field to keep this client dry-run):\n",
+    "\nSite target named on improvement proposals (press Enter to skip; SEO-Bot never writes to it):\n",
   );
-  const sdGithubToken = await ask("  GitHub token (repo:write on the site repo): ");
   const sdWebsiteBotRepo = await ask("  Website repo (e.g. Quantum-L9/Website-Bot): ");
-  const sdVercelDeployHook = await ask("  Vercel deploy hook URL: ");
   const sdSourceBranch = (await ask("  Source branch [main]: ")) || "main";
 
   const siteDeployment = {
-    githubToken: sdGithubToken,
     websiteBotRepo: sdWebsiteBotRepo,
-    vercelDeployHook: sdVercelDeployHook,
     sourceBranch: sdSourceBranch,
   };
-  const siteDeployDryRun = !sdGithubToken || !sdWebsiteBotRepo;
-  if (siteDeployDryRun) {
-    process.stderr.write(
-      "  ⚠️  site_deployment incomplete — this client operates in DRY-RUN (no live writes).\n",
-    );
-  }
 
   // Insert client
   const [client] = await db
@@ -113,7 +105,7 @@ async function main() {
   console.log(`   Keywords: ${keywords.length}`);
   console.log(`   Services: ${services.length}`);
   process.stdout.write(
-    `   Site deployment: ${siteDeployDryRun ? "DRY-RUN (incomplete)" : sdWebsiteBotRepo}\n`,
+    `   Site deployment: DRY-RUN (proposals only; target: ${sdWebsiteBotRepo || "none"})\n`,
   );
   console.log(`\nThe Bot will begin monitoring on the next scheduled cycle.`);
 

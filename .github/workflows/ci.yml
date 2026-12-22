@@ -43,6 +43,12 @@ jobs:
       - name: Typecheck
         run: node_modules/.bin/tsc --noEmit
 
+      # `make validate` (Repo.mk repo-validate): source entrypoints, and the
+      # WBV2-014 bot-interop parity set, including lock drift, extra source files
+      # and the generated contract identity, which no test covers.
+      - name: Validate (structure and bot-interop parity)
+        run: make validate
+
       # JS/TS/JSON lint+format is the Biome job in l9-lint-test.yml
       # (advisory until enforce-biome: true). Do not run ESLint here — it is a
       # second owner scheduled for removal. See docs/runbooks/BIOME_INSTANTIATION.md.

@@ -142,14 +142,26 @@ export function isTruncatedFinish(
   return maxOutputTokens > 0 && outputTokens >= maxOutputTokens;
 }
 
+/**
+ * Finish reasons that report the provider interrupted the generation, not that
+ * the model reached a limit of the request (api-docs.deepseek.com,
+ * create-chat-completion): `insufficient_system_resource` is a lack of
+ * inference resources, `aborted` an interrupted generation. The same request
+ * can succeed when sent again. `content_filter` is deliberately absent: it is
+ * a decision about this request's content, so the same request meets the same
+ * filter.
+ */
+const TRANSIENT_FINISH_REASONS = new Set(["insufficient_system_resource", "aborted"]);
+
 /** Which call of a governed operation hit the cap. */
 export type TruncatedAttempt = "initial" | "repair";
 
 /**
- * A governed LLM reply stopped at its output-token cap. Distinct from a parse
- * or schema failure: the reply is incomplete, so it is never parsed, and a
- * repair under a comparable cap would be cut the same way, so it is never
- * repaired either — the operation fails closed on the first truncation.
+ * A governed LLM reply that did not finish: cut at its output-token cap, or
+ * interrupted by the provider. Distinct from a parse or schema failure: the
+ * reply is incomplete, so it is never parsed, and it is no evidence about the
+ * content, so it is never repaired either — the operation fails closed on the
+ * first one. `retryable` tells the two apart for the caller.
  *
  * Carries measurements only; never any model output.
  */
@@ -162,6 +174,13 @@ export class LlmOutputTruncatedError extends Error {
   readonly outputTokens: number;
   readonly finishReason: string | null;
   readonly responseLength: number;
+  /**
+   * Whether the same request could succeed if sent again: true when the
+   * provider interrupted the generation, or answered without saying how it
+   * ended (no choices, no finish reason) short of the cap. False at the cap,
+   * which a re-send reaches again, and for every other finish reason.
+   */
+  readonly retryable: boolean;
 
   constructor(details: {
     operation: string;
@@ -178,9 +197,12 @@ export class LlmOutputTruncatedError extends Error {
       typeof details.finishReason === "string" && details.finishReason.trim() !== ""
         ? details.finishReason.trim().slice(0, 32)
         : null;
+    const atCap = isTruncatedFinish(finishReason, details.outputTokens, details.maxOutputTokens);
+    const retryable =
+      finishReason === null ? !atCap : TRANSIENT_FINISH_REASONS.has(finishReason.toLowerCase());
     super(
       `LLM_OUTPUT_TRUNCATED: ${details.operation} ${details.purpose} (${details.attempt} call) ` +
-        `stopped at its ${details.maxOutputTokens}-token output cap ` +
+        `${atCap ? "stopped at" : "did not finish within"} its ${details.maxOutputTokens}-token output cap ` +
         `(finish_reason=${finishReason ?? "absent"}, output_tokens=${details.outputTokens}, ` +
         `response length=${details.responseLength}); a truncated reply is never parsed or repaired`,
     );
@@ -192,5 +214,6 @@ export class LlmOutputTruncatedError extends Error {
     this.outputTokens = details.outputTokens;
     this.finishReason = finishReason;
     this.responseLength = details.responseLength;
+    this.retryable = retryable;
   }
 }

@@ -49,7 +49,6 @@ import {
 } from "@quantum-l9/bot-interop";
 import { createModuleLogger } from "../core/logger.js";
 import { DataForSeoClient } from "../services/dataforseo.js";
-import { LlmOutputTruncatedError } from "../services/llm-parse.js";
 import type { LlmRunRecorder } from "../services/llm-run-recorder.js";
 import {
   seoBlueprintBatchOutputTokens,
@@ -59,11 +58,11 @@ import { queryTerms } from "./content-duplication.js";
 import {
   BudgetExhaustedError,
   type BuildIntelligenceLlm,
-  DeepSeekTransportError,
   getDeepSeekBuildIntelligenceLlm,
   SpendLedgerIoError,
 } from "./deepseek-llm.js";
 import { PRODUCER } from "./producer.js";
+import { isTerminalLlmFailure } from "./provider-failures.js";
 import {
   describeForbiddenClaimInFact,
   describeReclassifiedEntity,
@@ -517,12 +516,11 @@ export async function createSEOContentBlueprintWithEvidence(
         recorder: deps.recorder,
       });
     } catch (error) {
-      // A truncated reply is its own typed failure (it names the operation,
-      // this batch's purpose and its output cap) — never relabelled as a
-      // validation failure, and it spent no repair.
-      if (error instanceof LlmOutputTruncatedError || error instanceof DeepSeekTransportError) {
-        throw error;
-      }
+      // A truncated reply, a provider or credential failure, a spend refusal
+      // and a spend-ledger failure are their own typed failures (they name the
+      // operation and this batch): never relabelled as invalid content, and
+      // none of them spent a repair.
+      if (isTerminalLlmFailure(error)) throw error;
       // A batch that fails its one bounded repair fails the whole artifact —
       // but the message says WHY: a reply that failed validation is not the
       // same failure as a call that never produced a reply (timeout, every

@@ -74,14 +74,58 @@ export interface SerpQuestionObservation {
 }
 
 /**
+ * Why DataForSEO refused a request for good. `credential`: the login was
+ * refused. `configuration`: the account cannot serve the request until an
+ * operator changes it (balance, cost limit, subscription, IP allowlist).
+ * `request_refused`: any other permanent refusal of this request.
+ */
+export type DataForSeoProviderFault = "credential" | "configuration" | "request_refused";
+
+/** What the provider answered, as numbers only. Never a credential or a header. */
+export interface DataForSeoFailureDetail {
+  /** HTTP status of the provider's response, when it answered with a non-2xx. */
+  httpStatus?: number;
+  /** Top-level `status_code` of a response body that was not 20000. */
+  providerStatus?: number;
+  /** Set when the same request cannot succeed if sent again. */
+  providerFault?: DataForSeoProviderFault;
+}
+
+/**
  * Transport / account / top-level API failure. The provider could not be reached
  * or refused the request — there is no SERP evidence, and none may be inferred.
+ * `retryable` is false when the provider's HTTP status or top-level status code
+ * names a permanent refusal; `providerFault` then says which kind.
  */
 export class DataForSeoUnavailableError extends Error {
-  readonly code = "DATAFORSEO_UNAVAILABLE";
-  constructor(message: string) {
+  readonly code: string = "DATAFORSEO_UNAVAILABLE";
+  readonly httpStatus: number | undefined;
+  readonly providerStatus: number | undefined;
+  readonly providerFault: DataForSeoProviderFault | undefined;
+  constructor(message: string, detail: DataForSeoFailureDetail = {}) {
     super(message);
     this.name = "DataForSeoUnavailableError";
+    this.httpStatus = detail.httpStatus;
+    this.providerStatus = detail.providerStatus;
+    this.providerFault = detail.providerFault;
+  }
+
+  /** Whether the same request could succeed if sent again. */
+  get retryable(): boolean {
+    return this.providerFault === undefined;
+  }
+}
+
+/**
+ * DataForSEO refused the configured login (HTTP 401 or 403, or top-level
+ * status 40100). Sending the request again cannot succeed until an operator
+ * fixes the credential. The message names the status only, never the login.
+ */
+export class DataForSeoProviderAuthError extends DataForSeoUnavailableError {
+  override readonly code = "DATAFORSEO_PROVIDER_AUTH_FAILED";
+  constructor(message: string, detail: Omit<DataForSeoFailureDetail, "providerFault"> = {}) {
+    super(message, { ...detail, providerFault: "credential" });
+    this.name = "DataForSeoProviderAuthError";
   }
 }
 
@@ -89,12 +133,15 @@ export class DataForSeoUnavailableError extends Error {
  * The request reached DataForSEO but the individual task failed (bad location,
  * quota, provider-side error). Distinct from a task that legitimately returned
  * zero organic results — that is a VALID EMPTY RESULT and returns normally.
+ * `status` is the task's `status_code` when the provider reported one.
  */
 export class DataForSeoTaskError extends Error {
   readonly code = "DATAFORSEO_TASK_ERROR";
-  constructor(message: string) {
+  readonly status: number | undefined;
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "DataForSeoTaskError";
+    this.status = status;
   }
 }
 
@@ -119,18 +166,6 @@ const RETRY_AFTER_CAP_MS = 2000;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Task-level statuses that report a transient condition on the search
- * engine's side, not a defect in the request. 40101 "Internal SE Server
- * Error" is documented as "the requested search engine was unable to process
- * your request and responded with an error"
- * (https://docs.dataforseo.com/v3/appendix/errors/). 40106 is a finished
- * partial result, not a transient failure: DataForSEO already retried the
- * pages it could not retrieve and did not charge for them, so another live
- * submission would spend a call for the same outcome. Every other task
- * status (invalid field, empty result, ...) is deterministic and never retried.
- */
-const RETRYABLE_TASK_STATUS = new Set([40101]);
-/**
  * Task finished with a result array after DataForSEO's own page retries.
  * Accepted only when `result` is present; a missing result still fails closed.
  */
@@ -144,8 +179,81 @@ const MAX_SERP_CALLS_PER_QUERY = 3;
 /** Backoff before re-submitting a task the search engine failed. */
 export const TASK_RETRY_DELAY_MS = 2000;
 
+/**
+ * Top-level statuses that report a refused login
+ * (https://docs.dataforseo.com/v3/appendix/errors/, retrieved 2026-12-22):
+ * 40100 "you are not authorized to access this resource".
+ */
+const CREDENTIAL_PROVIDER_STATUS = new Set([40100]);
+/**
+ * Top-level statuses an operator must clear on the account before the same
+ * request can succeed: 40104 unverified account, 40200 payment required,
+ * 40201 access paused, 40203 cost limit, 40204 subscription not active,
+ * 40207 IP not whitelisted, 40208 country blocked, 40210 insufficient funds.
+ */
+const CONFIGURATION_PROVIDER_STATUS = new Set([
+  40104, 40200, 40201, 40203, 40204, 40207, 40208, 40210,
+]);
+/**
+ * 4xxxx statuses that are transient all the same, at top level and on a task
+ * alike: 40101 search engine error, 40103 "please try to resubmit the task",
+ * 40202 per-minute rate limit, 40209 too many simultaneous queries.
+ */
+const TRANSIENT_CLIENT_PROVIDER_STATUS = new Set([40101, 40103, 40202, 40209]);
+/** 50100 "not implemented": the task or parameter does not exist. */
+const PERMANENT_SERVER_PROVIDER_STATUS = new Set([50100]);
+
+/**
+ * The permanent fault a `status_code` names, or undefined when the status is
+ * not an error, is transient, or is not a number (an unreadable reply is not evidence of
+ * a refusal).
+ */
+export function providerFaultOfStatusCode(
+  status: number | undefined,
+): DataForSeoProviderFault | undefined {
+  if (typeof status !== "number") return undefined;
+  if (CREDENTIAL_PROVIDER_STATUS.has(status)) return "credential";
+  if (CONFIGURATION_PROVIDER_STATUS.has(status)) return "configuration";
+  if (PERMANENT_SERVER_PROVIDER_STATUS.has(status)) return "request_refused";
+  if (status >= 40000 && status < 50000 && !TRANSIENT_CLIENT_PROVIDER_STATUS.has(status)) {
+    return "request_refused";
+  }
+  return undefined;
+}
+
+/**
+ * Whether a failed task is worth submitting again: the one transient/permanent
+ * classification above, read for a task's `status_code`. 40106 is permanent on
+ * purpose: it is a finished partial result, DataForSEO already retried the
+ * pages it could not retrieve and did not charge for them, so another live
+ * submission would spend a call for the same outcome. An invalid field or any
+ * other permanent status is deterministic and is never retried.
+ */
 export function isRetryableTaskStatus(status: number | undefined): boolean {
-  return status !== undefined && RETRYABLE_TASK_STATUS.has(status);
+  return (
+    typeof status === "number" && status >= 40000 && providerFaultOfStatusCode(status) === undefined
+  );
+}
+
+/**
+ * The permanent fault an HTTP status names, or undefined for a transient one
+ * (408, 429, 5xx). 401/403 refuse the login; 402 is the account's balance.
+ */
+export function providerFaultOfHttpStatus(status: number): DataForSeoProviderFault | undefined {
+  if (status === 401 || status === 403) return "credential";
+  if (status === 402) return "configuration";
+  if (status === 408 || status === 429 || status < 400 || status >= 500) return undefined;
+  return "request_refused";
+}
+
+function unavailable(message: string, detail: DataForSeoFailureDetail): DataForSeoUnavailableError {
+  if (detail.providerFault === "credential") {
+    return new DataForSeoProviderAuthError(message, {
+      httpStatus: detail.httpStatus,
+      providerStatus: detail.providerStatus,
+    });
+  }
+  return new DataForSeoUnavailableError(message, detail);
 }
 
 // ─── Price table (campaign 10 build economics) ─────────────────────────────
@@ -404,8 +512,11 @@ export class DataForSeoClient {
     );
 
     if (response.data?.status_code !== 20000) {
-      throw new DataForSeoUnavailableError(
+      const providerStatus =
+        typeof response.data?.status_code === "number" ? response.data.status_code : undefined;
+      throw unavailable(
         `DataForSEO error: ${response.data?.status_message ?? "unknown"} (status ${response.data?.status_code ?? "unknown"})`,
+        { providerStatus, providerFault: providerFaultOfStatusCode(providerStatus) },
       );
     }
 
@@ -463,9 +574,14 @@ export class DataForSeoClient {
           // and evidence errors keep their distinct classes (unchanged from
           // before this retry was added).
           if (axios.isAxiosError(error)) {
-            throw new DataForSeoUnavailableError(
-              `DataForSEO request to ${endpoint} failed: ${error.message}`,
-            );
+            // Timeouts and connection failures carry no response and stay
+            // transient; an HTTP status is classified by what it means.
+            const httpStatus = error.response?.status;
+            throw unavailable(`DataForSEO request to ${endpoint} failed: ${error.message}`, {
+              httpStatus,
+              providerFault:
+                httpStatus === undefined ? undefined : providerFaultOfHttpStatus(httpStatus),
+            });
           }
           throw error;
         }
@@ -483,8 +599,8 @@ export class DataForSeoClient {
    * that still carries evidence: when its `result` array is present, the
    * organic items are parsed on the same path as status 20000 and the attempt
    * is recorded as partial. A 40106 task with no result array fails closed
-   * and is not re-submitted. A search-engine-side error
-   * (RETRYABLE_TASK_STATUS) is re-submitted with a short backoff, and still
+   * and is not re-submitted. A transient task error
+   * (isRetryableTaskStatus) is re-submitted with a short backoff, and still
    * fails closed when it persists. Transport retries and re-submissions draw
    * on one MAX_SERP_CALLS_PER_QUERY budget, so a query never makes more than
    * that many billable calls. The query is named in every task error so a
@@ -523,6 +639,7 @@ export class DataForSeoClient {
         const attempts = attempt > 1 ? `, after ${attempt} attempts` : "";
         throw new DataForSeoTaskError(
           `DataForSEO task error for "${keyword}": ${container?.status_message ?? "unknown"} (status ${status}${attempts})`,
+          status,
         );
       }
       await this.pause(TASK_RETRY_DELAY_MS);
@@ -554,6 +671,7 @@ export class DataForSeoClient {
     if (!Array.isArray(taskContainer?.result) || taskContainer.result.length === 0) {
       throw new DataForSeoTaskError(
         `DataForSEO task error for "${params.keyword}": ${taskContainer?.status_message ?? "no result returned"} (status ${taskContainer?.status_code ?? "unknown"})`,
+        taskContainer?.status_code,
       );
     }
     const task = taskContainer.result[0];

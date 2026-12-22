@@ -212,6 +212,18 @@ export type FaqOptimizationOutcome =
       unowned: string[];
     };
 
+/**
+ * The id build-intelligence artifacts are stored under. Website-Bot seals them
+ * under its own `client_id`, kept at registration as `config.canonicalClientId`;
+ * `clientId` on a job is SEO-Bot's database uuid. A client registered without a
+ * canonical id falls back to the database id.
+ */
+function artifactClientId(clientId: string, clientConfig: unknown): string {
+  const canonical = (clientConfig as { canonicalClientId?: unknown } | null | undefined)
+    ?.canonicalClientId;
+  return typeof canonical === "string" && canonical.trim() ? canonical.trim() : clientId;
+}
+
 /** The client's latest sealed PageContentContract: the route-owned content plan. */
 async function loadContentPlan(clientId: string): Promise<PageContentContractV1 | undefined> {
   const table = schema.buildIntelligenceArtifacts;
@@ -232,13 +244,13 @@ async function optimizeFaqs(job: Job): Promise<void> {
 }
 
 export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutcome> {
-  const { clientId, clientDomain } = job.data;
+  const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return { status: "skipped", reason: "no_client" };
 
   const db = getDb();
   const notifications = getNotificationService();
 
-  const plan = await loadContentPlan(clientId);
+  const plan = await loadContentPlan(artifactClientId(clientId, clientConfig));
   if (!plan) {
     logger.info({ clientDomain }, "No content plan for the client; FAQ optimization not run");
     return { status: "no_content_plan" };
