@@ -152,9 +152,9 @@ describe("redactClientConfig", () => {
   });
 
   it("distinguishes a configured credential from an absent one", () => {
-    // `siteConfigFromClient` forces dry-run on a blank token, so "blank" and
-    // "set" are operationally different states. Redacting both to the same
-    // marker would hide the difference on the endpoint that has to show it.
+    // "Blank" and "set" are different states: only the second is a credential
+    // left in the database to remove. Redacting both to the same marker would
+    // hide the difference on the endpoint that has to show it.
     const out = redactClientConfig({
       site_deployment: { githubToken: "", vercelDeployHook: DEPLOY_HOOK },
     }) as { site_deployment: Record<string, unknown> };

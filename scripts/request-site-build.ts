@@ -1,61 +1,26 @@
 /* L9_META
  * layer: module
  * role: seo_bot_engine
- * status: active
+ * status: retired
  */
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * L9 SEO Bot — Request Site Build (operator CLI)
+ * L9 SEO Bot — Request Site Build (RETIRED operator CLI)
  *
- * Fires a `build-site` repository_dispatch at the Website-Bot repo so its
- * factory pipeline builds + deploys + registers a client's site on demand.
+ * This script used to fire a `build-site` repository_dispatch at the
+ * Website-Bot repository. That dispatch is removed: SEO-Bot never mutates
+ * customer website source, repositories or deployments (AGENTS §9). Site builds
+ * are owned by Website-Bot; start one from the Website-Bot repository.
  *
- * Usage:  npm run request-site-build -- <clientId> [specPath]
- *    or:  tsx scripts/request-site-build.ts <clientId> [specPath]
- *   <clientId>  becomes CLIENT_ID in the Website-Bot pipeline
- *   [specPath]  path to the client's normalized domain spec ALREADY committed in
- *               the Website-Bot repo (default: domain_spec/domain_spec.normalized.yaml)
- *
- * Requires GITHUB_TOKEN (repo:write on WEBSITE_BOT_REPO) + WEBSITE_BOT_REPO in the
- * environment (or Infisical). Without them, this is a no-op dry-run.
+ * The file is kept as an explanatory stub because `npm run request-site-build`
+ * still names it. It loads no secret, makes no request, and exits non-zero.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { bootstrapEnvironment } from "../src/core/boot.js";
-import { requestSiteBuild } from "../src/services/site-deployment.js";
-
-async function main() {
-  // Validate args before any secret loading — a bad invocation should print
-  // usage immediately and do no Infisical/.env work.
-  const clientId = process.argv[2];
-  const specPath = process.argv[3];
-
-  if (!clientId) {
-    console.error("Usage: npm run request-site-build -- <clientId> [specPath]");
-    console.error("   or: tsx scripts/request-site-build.ts <clientId> [specPath]");
-    process.exit(1);
-  }
-
-  await bootstrapEnvironment();
-
-  const result = await requestSiteBuild({ clientId, specPath });
-
-  if (result.dryRun) {
-    console.log(
-      `[dry-run] Not dispatched — set GITHUB_TOKEN + WEBSITE_BOT_REPO to fire. ` +
-        `clientId=${result.clientId} specPath=${result.specPath}`,
-    );
-  } else {
-    console.log(
-      `✅ Dispatched build-site (clientId=${result.clientId}, specPath=${result.specPath})`,
-    );
-  }
-}
-
-try {
-  await main();
-} catch (err) {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-}
+console.error(
+  "request-site-build is retired: SEO-Bot does not build, dispatch or deploy sites. " +
+    "Site builds are owned by Website-Bot — start the build from the Website-Bot repository. " +
+    "Nothing was dispatched.",
+);
+process.exit(1);

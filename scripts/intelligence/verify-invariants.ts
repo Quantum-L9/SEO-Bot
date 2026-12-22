@@ -143,16 +143,19 @@ export const INVARIANTS: readonly Invariant[] = [
   },
   {
     id: "INTEL-06",
-    title: "The live-site write job never ran",
+    title: "Surpass plans were only ever recorded as proposals",
     meaning:
-      "`serp:execute-surpass-plans` is excluded from TRIGGERABLE_JOBS and ships disabled. A " +
-      "job_executions row for it means something reached it anyway — through a manual enqueue, " +
-      "a widened allow-list, or a flipped `enabled` flag.",
+      "`serp:execute-surpass-plans` records proposals for the operator and applies nothing; site " +
+      "source belongs to Website-Bot (AGENTS §9). A surpass-plan row logged as executed means the " +
+      "retired site-write path ran, before its removal or because something brought it back. The " +
+      "job running is not itself a violation.",
     sql: `
-      SELECT id, client_id, status, started_at
-      FROM job_executions
-      WHERE job_name = 'serp:execute-surpass-plans'
-      ORDER BY started_at DESC
+      SELECT id, client_id, action, status, executed_at, created_at
+      FROM action_log
+      WHERE module = 'serp-intelligence'
+        AND triggered_by LIKE 'gap-analysis:%'
+        AND (status = 'auto_executed' OR executed_at IS NOT NULL)
+      ORDER BY created_at DESC
     `,
   },
   {

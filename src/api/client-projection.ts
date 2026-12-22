@@ -61,10 +61,9 @@ export const REDACTED = "[redacted]";
  *
  * Structure is preserved: a redacted key stays present with a marker value
  * rather than being deleted, so an operator can tell "this client has a token
- * configured" from "this client has none" — which is exactly the distinction
- * that decides whether `siteConfigFromClient` forces a dry-run. Deleting the key
- * would make a configured client and an unconfigured one look identical on the
- * endpoint whose job is to show the difference.
+ * stored" from "this client has none". A stored token enables nothing (every
+ * client is dry-run, AGENTS §9), so it is one to remove, and deleting the key
+ * here would hide it on the endpoint whose job is to show it.
  */
 export function redactClientConfig(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactClientConfig);
@@ -74,8 +73,8 @@ export function redactClientConfig(value: unknown): unknown {
   for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
     if (CLIENT_CONFIG_SECRET_KEYS.has(key.toLowerCase())) {
       // A blank/absent credential is reported as absent rather than as a
-      // redacted one: `siteConfigFromClient` treats blank as unconfigured, and
-      // the projection should not claim a credential the executor will not use.
+      // redacted one: the projection should not claim a stored credential where
+      // there is none.
       out[key] = typeof nested === "string" && nested.trim() === "" ? nested : REDACTED;
       continue;
     }

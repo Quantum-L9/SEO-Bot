@@ -1,120 +1,100 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mock axios (site-deployment uses `import axios from 'axios'`).
-const { postMock, getMock, putMock } = vi.hoisted(() => ({
-  postMock: vi.fn(),
-  getMock: vi.fn(),
-  putMock: vi.fn(),
-}));
-vi.mock("axios", () => ({ default: { post: postMock, get: getMock, put: putMock } }));
+// Any outbound call from the site-deployment module would land on one of these.
+const { axiosSpies, axiosRequest } = vi.hoisted(() => {
+  const axiosRequest = vi.fn();
+  return {
+    axiosRequest,
+    axiosSpies: {
+      get: vi.fn(),
+      post: vi.fn(),
+      put: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+      request: axiosRequest,
+    },
+  };
+});
+vi.mock("axios", () => ({ default: Object.assign(axiosRequest, axiosSpies) }));
 
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-import {
-  requestSiteBuild,
-  type SiteDeploymentConfig,
-  siteConfigFromClient,
-  updateMetaTitle,
-  yamlDoubleQuoted,
-} from "../../src/services/site-deployment.js";
+import * as siteDeployment from "../../src/services/site-deployment.js";
+import { siteConfigFromClient, siteConfigFromEnv } from "../../src/services/site-deployment.js";
 import type { ClientConfig } from "../../src/types/index.js";
 
+const ROOT = resolve(__dirname, "../..");
+
 /** A partial ClientConfig carrying only a site_deployment block — mirrors the
- *  JSONB reality where existing clients may omit it. `siteConfigFromClient`
- *  accepts `Partial<ClientConfig>`, so no cast is required. */
+ *  JSONB reality where existing clients may omit it. */
 function clientWithDeployment(sd?: ClientConfig["site_deployment"]): Partial<ClientConfig> {
   return sd ? { site_deployment: sd } : {};
 }
 
-const liveConfig: SiteDeploymentConfig = {
-  githubToken: "tok",
-  vercelDeployHook: "",
-  websiteBotRepo: "Quantum-L9/Website-Bot",
-  sourceBranch: "main",
-  dryRun: false,
-};
+const fetchSpy = vi.fn().mockRejectedValue(new Error("no network in site-deployment"));
 
 beforeEach(() => {
-  postMock.mockReset();
-  postMock.mockResolvedValue({ data: {} });
-  getMock.mockReset();
-  putMock.mockReset();
+  vi.clearAllMocks();
+  vi.stubGlobal("fetch", fetchSpy);
+  // Neutralize the env kill switches the retired path honored, and supply the
+  // credentials it needed: only the code itself may keep this dry-run.
+  vi.stubEnv("NODE_ENV", "production");
+  vi.stubEnv("SITE_DEPLOY_DRY_RUN", "false");
+  vi.stubEnv("GITHUB_TOKEN", "ghp_env");
+  vi.stubEnv("VERCEL_DEPLOY_HOOK", "https://hook.vercel/env");
+  vi.stubEnv("WEBSITE_BOT_REPO", "Quantum-L9/Website-Bot");
+  vi.stubEnv("SITE_SOURCE_BRANCH", "release");
 });
 
-describe("requestSiteBuild", () => {
-  it("POSTs a build-site repository_dispatch with the client_payload", async () => {
-    const result = await requestSiteBuild(
-      { clientId: "c1", specPath: "inputs/c1.yaml" },
-      liveConfig,
-    );
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
-    expect(postMock).toHaveBeenCalledTimes(1);
-    const [url, body, opts] = postMock.mock.calls[0];
-    expect(url).toBe("https://api.github.com/repos/Quantum-L9/Website-Bot/dispatches");
-    expect(body).toEqual({
-      event_type: "build-site",
-      client_payload: { client_id: "c1", spec_path: "inputs/c1.yaml" },
-    });
-    expect(opts.headers.Authorization).toBe("Bearer tok");
-    expect(result).toMatchObject({
-      dispatched: true,
-      dryRun: false,
-      clientId: "c1",
-      specPath: "inputs/c1.yaml",
-    });
+function expectNoOutboundRequest() {
+  expect(fetchSpy).not.toHaveBeenCalled();
+  for (const [method, spy] of Object.entries(axiosSpies)) {
+    expect(spy, `axios.${method}`).not.toHaveBeenCalled();
+  }
+}
+
+describe("site-deployment — the write surface is gone", () => {
+  it("exports only the two target-description builders", () => {
+    // The retired exports — updateMetaTitle, updateMetaDescription, injectSchema,
+    // updateHeading, rewritePageContent, updateFaq, triggerVercelDeploy,
+    // requestSiteBuild, getSiteDeploymentService — must not come back unnoticed.
+    expect(Object.keys(siteDeployment).sort()).toEqual([
+      "siteConfigFromClient",
+      "siteConfigFromEnv",
+    ]);
   });
+});
 
-  it("defaults spec_path to the canonical normalized spec when omitted", async () => {
-    await requestSiteBuild({ clientId: "c2" }, liveConfig);
-    expect(postMock.mock.calls[0][1].client_payload.spec_path).toBe(
-      "domain_spec/domain_spec.normalized.yaml",
-    );
-  });
-
-  it("is a no-op dry-run (no axios call) when config is dry-run", async () => {
-    const result = await requestSiteBuild({ clientId: "c3" }, { ...liveConfig, dryRun: true });
-    expect(postMock).not.toHaveBeenCalled();
-    expect(result).toEqual({
-      dispatched: false,
+describe("siteConfigFromEnv — always dry-run", () => {
+  it("names the env target and stays dry-run with a full write environment", () => {
+    expect(siteConfigFromEnv()).toEqual({
+      websiteBotRepo: "Quantum-L9/Website-Bot",
+      sourceBranch: "release",
       dryRun: true,
-      clientId: "c3",
-      specPath: "domain_spec/domain_spec.normalized.yaml",
     });
+    expectNoOutboundRequest();
+  });
+
+  it("defaults the branch and tolerates an unset target", () => {
+    vi.stubEnv("WEBSITE_BOT_REPO", "");
+    vi.stubEnv("SITE_SOURCE_BRANCH", "");
+    expect(siteConfigFromEnv()).toEqual({ websiteBotRepo: "", sourceBranch: "main", dryRun: true });
   });
 });
 
-describe("yamlDoubleQuoted", () => {
-  it("escapes embedded double-quotes so frontmatter stays valid YAML", () => {
-    expect(yamlDoubleQuoted('Best "Roofer" in Austin')).toBe('"Best \\"Roofer\\" in Austin"');
-  });
-
-  it("collapses newlines so a value cannot inject an extra frontmatter key", () => {
-    expect(yamlDoubleQuoted("Title\nmalicious: true")).toBe('"Title malicious: true"');
-  });
-
-  it("escapes backslashes and tolerates empty/nullish input", () => {
-    expect(yamlDoubleQuoted("a\\b")).toBe('"a\\\\b"');
-    expect(yamlDoubleQuoted("")).toBe('""');
-    expect(yamlDoubleQuoted(null)).toBe('""');
-    expect(yamlDoubleQuoted(undefined)).toBe('""');
-  });
-});
-
-describe("siteConfigFromClient — MT dry-run guard (G6)", () => {
-  const savedEnv = { ...process.env };
-  beforeEach(() => {
-    // Neutralize the global env kills so the config's own guard is what we test.
-    delete process.env.NODE_ENV;
-    delete process.env.SITE_DEPLOY_DRY_RUN;
-  });
-  afterEach(() => {
-    process.env.NODE_ENV = savedEnv.NODE_ENV;
-    process.env.SITE_DEPLOY_DRY_RUN = savedEnv.SITE_DEPLOY_DRY_RUN;
-  });
-
-  it("a fully-populated site_deployment yields dryRun:false and carries the fields", () => {
+describe("siteConfigFromClient — always dry-run (MT)", () => {
+  // Inverts the retired G6 control: a fully-populated site_deployment used to
+  // yield dryRun:false and carry the token.
+  it("a fully-populated raw-token site_deployment resolves dry-run and carries no credential", () => {
     const cfg = siteConfigFromClient(
       clientWithDeployment({
         githubToken: "ghp_live",
@@ -124,172 +104,140 @@ describe("siteConfigFromClient — MT dry-run guard (G6)", () => {
       }),
     );
     expect(cfg).toEqual({
-      githubToken: "ghp_live",
       websiteBotRepo: "Quantum-L9/tenant-a",
-      vercelDeployHook: "https://hook/a",
       sourceBranch: "release",
-      dryRun: false,
+      dryRun: true,
     });
+    expectNoOutboundRequest();
   });
 
-  it("a missing token forces dryRun:true", () => {
-    const cfg = siteConfigFromClient(
-      clientWithDeployment({
-        websiteBotRepo: "Quantum-L9/tenant-a",
+  it('a canonical schemaVersion "2.0" ready config does NOT enable writes', () => {
+    const cfg = siteConfigFromClient({
+      site_deployment: {
+        schemaVersion: "2.0",
+        status: "ready",
+        githubCredentialRef: "env://GITHUB_TOKEN",
+        vercelDeployHookRef: "env://VERCEL_DEPLOY_HOOK",
+        websiteBotRepo: "Quantum-L9/tenant-v2",
         sourceBranch: "main",
-      }),
-    );
-    expect(cfg.dryRun).toBe(true);
-  });
-
-  it("an EMPTY-STRING repo forces dryRun:true (blank ≠ configured)", () => {
-    const cfg = siteConfigFromClient(
-      clientWithDeployment({
-        githubToken: "ghp_live",
-        websiteBotRepo: "",
-        sourceBranch: "main",
-      }),
-    );
-    expect(cfg.dryRun).toBe(true);
-  });
-
-  it("an absent site_deployment block forces dryRun:true", () => {
-    const cfg = siteConfigFromClient(clientWithDeployment());
-    expect(cfg.dryRun).toBe(true);
-    expect(cfg.sourceBranch).toBe("main");
-  });
-
-  it("still honors the NODE_ENV=test global kill even with a full config", () => {
-    process.env.NODE_ENV = "test";
-    const cfg = siteConfigFromClient(
-      clientWithDeployment({
-        githubToken: "ghp_live",
-        websiteBotRepo: "Quantum-L9/tenant-a",
-      }),
-    );
-    expect(cfg.dryRun).toBe(true);
-  });
-});
-
-describe("updateMetaTitle — explicit config overrides env", () => {
-  it("reads/writes against the injected config's repo, not the env fallback", async () => {
-    getMock.mockResolvedValue({
-      data: { content: Buffer.from("title: old\n").toString("base64"), sha: "sha-1" },
-    });
-    putMock.mockResolvedValue({
-      data: { content: { sha: "sha-2" }, commit: { html_url: "https://gh/commit/2" } },
-    });
-
-    const explicit: SiteDeploymentConfig = {
-      githubToken: "ghp_explicit",
-      vercelDeployHook: "",
-      websiteBotRepo: "Quantum-L9/explicit-repo",
-      sourceBranch: "main",
-      dryRun: false,
-    };
-
-    await updateMetaTitle("src/pages/index.astro", "New Title", "tenant.com", explicit);
-
-    expect(getMock).toHaveBeenCalledTimes(1);
-    expect(getMock.mock.calls[0][0]).toContain("Quantum-L9/explicit-repo");
-    expect(getMock.mock.calls[0][1].headers.Authorization).toBe("Bearer ghp_explicit");
-    expect(putMock).toHaveBeenCalledTimes(1);
-    expect(putMock.mock.calls[0][0]).toContain("Quantum-L9/explicit-repo");
-  });
-
-  it("makes NO outbound call (no GET/PUT) when the config is dry-run", async () => {
-    const dryRun: SiteDeploymentConfig = {
-      githubToken: "",
-      vercelDeployHook: "",
-      websiteBotRepo: "",
+        verifiedCommitSha: "a".repeat(40),
+        sourceDigest: "b".repeat(64),
+        contractId: `client:build:${"a".repeat(40)}`,
+        contractDigest: "c".repeat(64),
+        verifiedAt: "2026-07-20T12:01:00.000Z",
+        managedManifestPath: ".l9/generated-manifest.json",
+        editableRoot: "src/pages",
+        pagePathStrategy: "directory-index-astro",
+      },
+    } as unknown as Partial<ClientConfig>);
+    expect(cfg).toEqual({
+      websiteBotRepo: "Quantum-L9/tenant-v2",
       sourceBranch: "main",
       dryRun: true,
-    };
+    });
+    expect(JSON.stringify(cfg)).not.toContain("ghp_env");
+  });
 
-    const result = await updateMetaTitle(
-      "src/pages/index.astro",
-      "New Title",
-      "tenant.com",
-      dryRun,
-    );
-
-    // An unconfigured multi-tenant client must be a true no-op — no GitHub read
-    // (which would 401 on the empty token) and no write.
-    expect(getMock).not.toHaveBeenCalled();
-    expect(putMock).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ dryRun: true, success: true });
+  it("a missing token, a blank repo and an absent block all stay dry-run", () => {
+    expect(
+      siteConfigFromClient(clientWithDeployment({ websiteBotRepo: "Quantum-L9/tenant-a" })).dryRun,
+    ).toBe(true);
+    expect(
+      siteConfigFromClient(clientWithDeployment({ githubToken: "ghp_live", websiteBotRepo: "" }))
+        .dryRun,
+    ).toBe(true);
+    const absent = siteConfigFromClient(clientWithDeployment());
+    expect(absent.dryRun).toBe(true);
+    expect(absent.sourceBranch).toBe("main");
+    expect(siteConfigFromClient().dryRun).toBe(true);
   });
 });
 
-// ── GAP-003: the GitHub Contents PUT is only safe if its BODY is asserted ──────
-// The existing test proves the PUT targets the right repo, but never inspects the
-// body. A regression that wrote plaintext instead of base64, dropped the `sha`
-// optimistic-concurrency precondition, or hardcoded `branch: 'main'` over the
-// tenant branch would still pass. These pin the full write envelope.
-describe("site-deployment write — GitHub Contents PUT body (GAP-003)", () => {
-  const explicit: SiteDeploymentConfig = {
-    githubToken: "ghp_write",
-    vercelDeployHook: "",
-    websiteBotRepo: "Quantum-L9/tenant-site",
-    sourceBranch: "release", // NON-default branch — proves branch is threaded, not hardcoded.
-    dryRun: false,
-  };
+// ── Source-level invariant ─────────────────────────────────────────────────────
+// SEO-Bot never mutates customer website source, repositories or deployments.
+// No source path may issue PUT/POST/PATCH/DELETE to
+// api.github.com/repos/*/contents, dispatch a repository build, or fire a
+// deploy hook. Reads (GET) of the contents API stay legal.
+describe("source invariant — no SEO-Bot path writes customer site source", () => {
+  function* walk(dir: string): Generator<string> {
+    for (const entry of readdirSync(dir)) {
+      if (entry === "node_modules" || entry === "dist") continue;
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) yield* walk(full);
+      else if (/\.[cm]?tsx?$/.test(entry)) yield full;
+    }
+  }
 
-  it("base64-encodes content, sends the read SHA as precondition, on the tenant branch", async () => {
-    const original = "title: old\ndescription: keep\n";
-    getMock.mockResolvedValue({
-      data: { content: Buffer.from(original).toString("base64"), sha: "orig-sha-42" },
-    });
-    putMock.mockResolvedValue({
-      data: { content: { sha: "new-sha" }, commit: { html_url: "https://gh/commit/x" } },
-    });
+  function stripComments(source: string): string {
+    return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  }
 
-    await updateMetaTitle(
-      "src/pages/services/index.astro",
-      'Best Roofer "Austin"',
-      "tenant.com",
-      explicit,
-    );
+  const files = ["src", "scripts"].flatMap((dir) =>
+    [...walk(join(ROOT, dir))].map((file) => ({
+      name: relative(ROOT, file),
+      code: stripComments(readFileSync(file, "utf8")),
+    })),
+  );
 
-    expect(putMock).toHaveBeenCalledTimes(1);
-    const [url, body] = putMock.mock.calls[0];
-    expect(url).toBe(
-      "https://api.github.com/repos/Quantum-L9/tenant-site/contents/src/pages/services/index.astro",
-    );
+  const GITHUB_REPO_API = /api\.github\.com\/repos\//;
+  // A contents endpoint, written literally or as a template (`/contents/${path}`).
+  const CONTENTS_ENDPOINT = /\/contents(?:\/|\b)/;
+  const NON_GET_CALL = /\.\s*(?:put|post|patch|delete)\s*\(/i;
+  const NON_GET_METHOD = /method\s*:\s*["'`](?:PUT|POST|PATCH|DELETE)["'`]/i;
 
-    // The written content is the MUTATED file, base64-encoded (never plaintext).
-    const expectedContent = original.replace(/^title:.*$/m, 'title: "Best Roofer \\"Austin\\""');
-    expect(body.content).toBe(Buffer.from(expectedContent, "utf-8").toString("base64"));
-    expect(Buffer.from(body.content, "base64").toString("utf-8")).toContain(
-      'title: "Best Roofer \\"Austin\\""',
-    );
-
-    // Optimistic-concurrency precondition = the SHA read from GET (not undefined).
-    expect(body.sha).toBe("orig-sha-42");
-    // Commit lands on the tenant's configured branch, not a hardcoded 'main'.
-    expect(body.branch).toBe("release");
-    expect(body.message).toContain("tenant.com");
+  it("walks a real tree (guards against a vacuous pass)", () => {
+    expect(files.length).toBeGreaterThan(50);
+    expect(files.some((f) => f.name === join("src", "services", "site-deployment.ts"))).toBe(true);
+    expect(files.some((f) => f.name === join("src", "services", "plan-executor.ts"))).toBe(true);
   });
 
-  it("sends Bearer auth + GitHub Accept/API-version headers and a bounded timeout", async () => {
-    getMock.mockResolvedValue({
-      data: { content: Buffer.from("title: old\n").toString("base64"), sha: "s1" },
-    });
-    putMock.mockResolvedValue({
-      data: { content: { sha: "s2" }, commit: { html_url: "https://gh/c" } },
-    });
+  it("the detector fires on the retired write shapes", () => {
+    const retiredPut =
+      "const url = base + '/repos/' + repo + '/contents/' + filePath; await axios.put(url, body);";
+    const retiredFetch =
+      'await fetch("https://api.github.com/repos/o/r/contents/a.md", { method: "PUT" });';
+    expect(CONTENTS_ENDPOINT.test(retiredPut) && NON_GET_CALL.test(retiredPut)).toBe(true);
+    expect(CONTENTS_ENDPOINT.test(retiredFetch) && NON_GET_METHOD.test(retiredFetch)).toBe(true);
+  });
 
-    await updateMetaTitle("src/pages/index.astro", "New Title", "tenant.com", explicit);
+  it("no file that addresses a GitHub contents endpoint issues a non-GET request", () => {
+    const offenders = files
+      .filter(
+        (f) =>
+          CONTENTS_ENDPOINT.test(f.code) &&
+          (GITHUB_REPO_API.test(f.code) || /\/repos\//.test(f.code)) &&
+          (NON_GET_CALL.test(f.code) || NON_GET_METHOD.test(f.code)),
+      )
+      .map((f) => f.name);
+    expect(
+      offenders,
+      "SEO-Bot must not write to api.github.com/repos/*/contents (AGENTS §9). " +
+        "Record a proposal through execution-policy instead.",
+    ).toEqual([]);
+  });
 
-    const [, , opts] = putMock.mock.calls[0];
-    expect(opts.headers.Authorization).toBe("Bearer ghp_write");
-    expect(opts.headers.Accept).toBe("application/vnd.github.v3+json");
-    expect(opts.headers["X-GitHub-Api-Version"]).toBe("2022-11-28");
-    expect(opts.timeout).toBe(15_000);
+  it("no file dispatches a repository build or fires a deploy hook", () => {
+    const offenders: string[] = [];
+    for (const f of files) {
+      if (/\/repos\/[^"'`\s]*\/dispatches/.test(f.code)) offenders.push(`${f.name} → /dispatches`);
+      if (/event_type\s*:\s*["'`]build-site["'`]/.test(f.code))
+        offenders.push(`${f.name} → build-site`);
+      if (/\.\s*(?:put|post|patch|delete)\s*\([^)]*[dD]eployHook/.test(f.code))
+        offenders.push(`${f.name} → deploy hook request`);
+    }
+    expect(offenders).toEqual([]);
+  });
 
-    // The GET read is likewise bounded and authenticated.
-    const [, getOpts] = getMock.mock.calls[0];
-    expect(getOpts.headers.Authorization).toBe("Bearer ghp_write");
-    expect(getOpts.timeout).toBe(15_000);
+  it("the site-deployment modules and the plan executor import no HTTP client", () => {
+    for (const name of [
+      "src/services/site-deployment.ts",
+      "src/services/site-deployment-config.ts",
+      "src/services/plan-executor.ts",
+      "scripts/request-site-build.ts",
+    ]) {
+      const code = stripComments(readFileSync(join(ROOT, name), "utf8"));
+      expect(code, name).not.toMatch(/from\s+["'](?:axios|node:https?|undici)["']/);
+      expect(code, name).not.toMatch(/\bfetch\s*\(/);
+    }
   });
 });

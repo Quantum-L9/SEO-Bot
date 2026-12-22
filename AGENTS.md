@@ -120,12 +120,16 @@ don't propagate the stale prose.
 
 ## 9. Safety boundaries (stop → get operator/ADR sign-off)
 
-- **Live-site mutation (highest blast radius):** `src/services/site-deployment.ts` writes the client's live
-  Astro site (GitHub Contents API + Vercel deploy hook); `src/services/plan-executor.ts` drives it. Its job
-  `serp:execute-surpass-plans` ships **`enabled: false`** and defaults to `SITE_DEPLOY_DRY_RUN`. **Do not
-  enable, un-dry-run, or extend this path without operator sign-off.** Note: this capability conflicts with
-  ADR-0001 (single-purpose) / AGENTS §1-history — it exists but is **gated, not blessed**; superseding
-  ADR-0001 requires operator approval (§ADR rule below).
+- **Live-site mutation (retired in code):** SEO-Bot never directly mutates customer website source,
+  repositories or deployments. `src/services/site-deployment.ts` no longer writes (no GitHub Contents API
+  write, no Vercel deploy hook, no `build-site` dispatch); it only names a site target, and its config
+  builders always resolve `dryRun: true`. `src/services/plan-executor.ts` records each surpass action as a
+  **proposal** through `execution-policy` (`createProposal` / `logAction`, logged `pending_approval`) and
+  applies nothing. Its job `serp:execute-surpass-plans` still ships **`enabled: false`**. This supersedes
+  the earlier "**gated, not blessed**" statement: the capability that conflicted with ADR-0001
+  (single-purpose) no longer exists. **Do not reintroduce a site-source write, deploy trigger or build
+  dispatch without operator sign-off** and a superseding ADR (§ADR rule below). Site builds and source
+  edits are owned by Website-Bot.
 - **Execution policy:** `src/core/execution-policy.ts` auto-executes LOW/MED/HIGH and queues only CRITICAL
   for human approval. Don't widen auto-execute or reclassify CRITICAL without sign-off.
 - **Secrets/credentials:** never read/commit real `.env`/`.env.local`, never print secret values, never

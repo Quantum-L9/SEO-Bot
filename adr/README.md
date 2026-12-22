@@ -26,6 +26,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 | [ADR-0018](ADR-0018-llm-port-task-profiles.md) | LLM Port with Named Task Profiles (DeepSeek default, router optional) | proposed | 2026-11-29 |
 | [ADR-0019](ADR-0019-semantic-judge-enforcement.md) | Semantic-Judge Enforcement and the Evidence-Bound Judge Report | proposed | 2026-11-29 |
 | [ADR-0020](ADR-0020-mandatory-discoverability.md) | Discoverability Is a Mandatory Product Acceptance Obligation | proposed | 2026-12-04 |
+| [ADR-0021](ADR-0021-site-source-write-retirement.md) | SEO-Bot Has No Site-Source Write Path | proposed | 2026-12-22 |
 
 > ADR-0010–ADR-0014 form the `redesign-improve/v1` architecture pack
 > (accepted 2026-08-14). They amend ADR-0001 and ADR-0003; ADR-0001 through
@@ -36,6 +37,9 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 > primary consumer. Neither amends an earlier ADR: the intelligence plane
 > proposes into the existing execution policy and approval flow rather than
 > widening it, and the gated site-deployment path (AGENTS §9) is untouched.
+
+> ADR-0021 (proposed, operator acceptance pending) records that the site-deployment
+> path no longer exists. It amends ADR-0009 and ADR-0016.
 
 ## Format
 

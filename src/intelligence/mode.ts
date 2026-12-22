@@ -32,7 +32,9 @@
  * no amount of measurement makes safe to infer from a mode name:
  *
  *   - outreach routing sends mail to third parties (`INTELLIGENCE_ALLOW_OUTREACH_ROUTING`)
- *   - site mutation writes to a client's live site (`INTELLIGENCE_ALLOW_SITE_MUTATION`)
+ *   - site mutation queues a job classed as site-mutating
+ *     (`INTELLIGENCE_ALLOW_SITE_MUTATION`). No such job writes today: SEO-Bot
+ *     records proposals and site source is mutated only by Website-Bot (AGENTS §9).
  *
  * An operator raising the mode to `full` to get better ranking must not thereby
  * acquire the right to email a stranger. Both flags require the ladder AND the
@@ -76,7 +78,7 @@ export interface IntelligenceCapabilities {
   readonly llmPlanning: boolean;
   /** Queue the outreach follow-up job, which sends mail to third parties. */
   readonly outreach: boolean;
-  /** Queue work that writes to a client's live site. */
+  /** Queue work classed as site-mutating (today: proposal records only, AGENTS §9). */
   readonly siteMutation: boolean;
 }
 
@@ -124,13 +126,15 @@ export function resolveCapabilities(input: {
 export const OUTREACH_FOLLOW_UP_JOBS: ReadonlySet<string> = new Set(["links:process-outreach"]);
 
 /**
- * Follow-up jobs that write to a client's live site.
+ * Follow-up jobs classed as site-mutating.
  *
- * `serp:execute-surpass-plans` is already excluded from the scheduler's
- * `TRIGGERABLE_JOBS` allow-list (AGENTS §9), so the plane cannot reach it today
- * and this set is a second lock on a door that is already bolted. It is here so
- * that the day someone adds a live-write job to that allow-list, the rollout gate
- * already knows the job is site-mutating instead of silently treating it as safe.
+ * `serp:execute-surpass-plans` no longer writes anything: the site-source write
+ * path is retired in code, the job only records improvement proposals, and site
+ * source is owned and mutated only by Website-Bot (AGENTS §9). It is also
+ * excluded from the scheduler's `TRIGGERABLE_JOBS` allow-list, so the plane
+ * cannot reach it. This set stays as a second lock on a door that is already
+ * bolted: the rollout gate keeps treating the job as site-mutating instead of
+ * silently treating it as safe.
  */
 export const SITE_MUTATING_FOLLOW_UP_JOBS: ReadonlySet<string> = new Set([
   "serp:execute-surpass-plans",

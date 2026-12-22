@@ -232,6 +232,14 @@ describe("logAction — persisted status reflects the decision (GAP-001)", () =>
     await logAction(p, evaluateExecution(p));
     expect(insertValuesMock.mock.calls[0][0]).toMatchObject({ status: "auto_executed" });
   });
+
+  it("writes on the transaction it is given, not on the shared connection", async () => {
+    const txInsert = vi.fn(() => ({ values: insertValuesMock }));
+    const p = proposal({ riskLevel: "low", action: "meta_title_update" });
+    await logAction(p, evaluateExecution(p), { insert: txInsert } as never);
+    expect(txInsert).toHaveBeenCalledTimes(1);
+    expect(insertMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("approveAction / rejectAction — resolve a single action (GAP-001)", () => {
