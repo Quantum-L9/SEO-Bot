@@ -54,7 +54,7 @@ don't propagate the stale prose.
 - **Webhook contract:** live handoff is `@quantum-l9/bot-interop` `WebsiteFactoryHandoffV3`
   (`schema_version: '3.0'`), validated by `assertWebsiteFactoryHandoffV3` on
   `POST /api/clients/register`. `contracts/website_factory_integration.yaml` is a convenience
-  copy (archival `2.0` body). Do not recreate `src/contracts/website_factory_v2.ts`. PostHog
+  copy (PostHog alignment block only; site source is owned by Website-Bot). Do not recreate `src/contracts/website_factory_v2.ts`. PostHog
   event names: `src/contracts/posthog_events.ts`.
 - **Decisions:** `adr/` (ADR-0001..0006, all accepted) + `adr/README.md`; `DECISION_LOG.md`.
 - **Do-not-edit / generated:** `drizzle/` migrations + `drizzle/meta/` (regenerate, never hand-edit),
