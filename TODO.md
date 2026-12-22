@@ -34,7 +34,6 @@ nothing else. That is an operator decision. The production gate assertion
 
 **Still open:**
 
-- Operator acceptance of ADR-0021 (status: Proposed).
 - `.env.example`, sections "Site Deployment Transport" and
   `INTELLIGENCE_ALLOW_SITE_MUTATION`: the comments still describe the retired
   write path and ask for a `GITHUB_TOKEN` with repo:write. No write scope is
