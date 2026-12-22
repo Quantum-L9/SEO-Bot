@@ -19,10 +19,11 @@
  * the whole argument rests on and which no test in this repo had ever exercised.
  */
 
+import { createHash } from "node:crypto";
 import { Queue } from "bullmq";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deterministicJobId, isBullMqSafeJobId } from "../../src/core/job-id.js";
-import { fanoutChildJobId } from "../../src/core/scheduler.js";
+import { fanoutChildJobId, removeStaleJobSchedulers } from "../../src/core/scheduler.js";
 import { opportunityFingerprint } from "../../src/intelligence/types.js";
 import { liveServicesUnavailable, REDIS_URL, redisClient } from "./services.js";
 
@@ -119,6 +120,29 @@ describe.skipIf(skip)("BullMQ dedup on real Redis", () => {
         `${jobId}: predicate said no, BullMQ accepted it`,
       ).rejects.toThrow();
     }
+  });
+
+  it("clears a repeatable a BullMQ 5 build left behind and keeps the owned scheduler", async () => {
+    // The two writes bullmq@5.81.6 makes for `add(name, data, { repeat })`.
+    // BullMQ 6 does not refuse this entry: it lists and runs it as a scheduler.
+    const name = "vitals:check-all-sources";
+    const pattern = "0 */6 * * *";
+    const v5Key = createHash("md5").update(`${name}::::${pattern}`).digest("hex");
+    const redis = redisClient();
+    try {
+      await redis.zadd(`bull:${QUEUE_NAME}:repeat`, Date.now() + 3_600_000, v5Key);
+      await redis.hset(`bull:${QUEUE_NAME}:repeat:${v5Key}`, { name, pattern });
+    } finally {
+      redis.disconnect();
+    }
+    await queue.upsertJobScheduler(name, { pattern }, { name, data: {} });
+    const keys = async () => (await queue.getJobSchedulers()).map((s) => s.key).sort();
+    expect(await keys()).toEqual([v5Key, name]);
+
+    expect(await removeStaleJobSchedulers(queue, new Set([name]))).toBe(1);
+    expect(await keys()).toEqual([name]);
+    // Every later boot finds nothing to do.
+    expect(await removeStaleJobSchedulers(queue, new Set([name]))).toBe(0);
   });
 
   it("talks to a Redis that is actually there", async () => {
