@@ -10,11 +10,12 @@ import rateLimit from "@fastify/rate-limit";
 import {
   assertWebsiteFactoryHandoffV3,
   buildSeoBotRegistrationAck,
+  type ImprovementResult,
   type SeoBotProbe,
   type SeoBotRegistrationAck,
   type WebsiteFactoryHandoffV3,
 } from "@quantum-l9/bot-interop";
-import { eq, type SQL, sql } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
@@ -33,6 +34,12 @@ import {
   verifyMaintenanceReadiness,
 } from "../../services/maintenance-readiness.js";
 import { constantTimeEqual } from "../security.js";
+import {
+  type LastProductionRelease,
+  productionRelease,
+  READY_AT_MAX_AHEAD_MS,
+  stampImprovements,
+} from "./improvement-stamps.js";
 import {
   type EnqueueMonitoringJob,
   enrollClientMonitoring,
@@ -157,15 +164,42 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/**
+ * How the PostHog project a handoff names relates to the one on the client row.
+ * The row's project is only ever filled in, never replaced: an operator may have
+ * mapped it on purpose, and a replaced one would silently read another project.
+ */
+type AnalyticsMapping = "stored" | "matches" | "conflict";
+
+function analyticsMapping(
+  contract: WebsiteFactoryHandoffV3,
+  storedProjectId: string | null | undefined,
+): AnalyticsMapping | undefined {
+  if (contract.analytics === undefined) return undefined;
+  const stored = storedProjectId?.trim();
+  if (!stored) return "stored";
+  return stored === contract.analytics.project_id ? "matches" : "conflict";
+}
+
 function buildClientConfig(
   contract: WebsiteFactoryHandoffV3,
   discoverability: DiscoverabilityConfig,
+  release: LastProductionRelease | undefined,
+  analytics: AnalyticsMapping | undefined,
   readiness?: MaintenanceReadinessResult,
 ) {
   const repo = contract.site.repository;
   const deployment = contract.site.deployment;
   return {
     ...discoverability,
+    // Written by a production release only, so a preview never becomes the
+    // release that later ones are compared with.
+    ...(release ? { last_production_release: release } : {}),
+    // The outcome only. The project id stays in its own column, which no client
+    // API returns, and the handoff's host is never used for a query.
+    ...(analytics
+      ? { analytics_mapping: { status: analytics, contractId: contract.contract_id } }
+      : {}),
     canonicalClientId: contract.client.id,
     targetKeywords: contract.seo.target_keywords.map((item) => ({
       keyword: item.keyword,
@@ -231,6 +265,7 @@ interface ExistingClient {
   id: string;
   active: boolean;
   config: Record<string, unknown>;
+  posthogProjectId?: string | null;
 }
 
 /** The client row stored for a domain, if any. */
@@ -240,12 +275,18 @@ async function existingClient(domain: string): Promise<ExistingClient | undefine
       id: schema.clients.id,
       active: schema.clients.active,
       config: schema.clients.config,
+      posthogProjectId: schema.clients.posthogProjectId,
     })
     .from(schema.clients)
     .where(eq(schema.clients.domain, domain))
     .limit(1);
   if (!row) return undefined;
-  return { id: row.id, active: row.active === true, config: asRecord(row.config) ?? {} };
+  return {
+    id: row.id,
+    active: row.active === true,
+    config: asRecord(row.config) ?? {},
+    posthogProjectId: row.posthogProjectId,
+  };
 }
 
 /** The verified registration a client row records: its handoff digest and when it was verified. */
@@ -331,6 +372,18 @@ function invalidEmittedAt(emittedAt: unknown, now: Date): string | undefined {
   return undefined;
 }
 
+/**
+ * Why a release's `ready_at` cannot date a release, if it cannot. A time far ahead
+ * would block every later release from becoming the last one, and its proposals
+ * would wait for it before being measured.
+ */
+function invalidReadyAt(contract: WebsiteFactoryHandoffV3, now: Date): string | undefined {
+  if (contract.release === undefined) return undefined;
+  return Date.parse(contract.release.ready_at) - now.getTime() > READY_AT_MAX_AHEAD_MS
+    ? `release.ready_at is more than ${READY_AT_MAX_AHEAD_MS / 60_000} minutes ahead of the server clock (${now.toISOString()})`
+    : undefined;
+}
+
 /** Validates a handoff's site spec before anything is read; returns why it was refused. */
 function invalidSiteSpec(contract: WebsiteFactoryHandoffV3): string | undefined {
   if (contract.discoverability_site_spec === undefined) return undefined;
@@ -389,12 +442,14 @@ function discoverabilityForHandoff(
 }
 
 /** What a handoff can be answered from the stored row alone, before any probe. */
-interface RecordAnswer {
-  status: 201 | 409;
-  body: Record<string, unknown> | SeoBotRegistrationAck;
-  /** Baselines the acknowledged registration planned and never queued. */
-  owed?: PlannedJob[];
-}
+type RecordAnswer =
+  | { status: 409; body: Record<string, unknown> }
+  | {
+      status: 201;
+      body: SeoBotRegistrationAck;
+      /** Baselines the acknowledged registration planned and never queued. */
+      owed: PlannedJob[];
+    };
 
 /**
  * The answer the stored row already gives this handoff, or undefined when it
@@ -507,11 +562,17 @@ interface StoredRegistration {
   plan: PlannedJob[];
   keptStoredRegistration: boolean;
   recency: HandoffRecency;
+  /** One answer per proposal the handoff names; undefined when none was given. */
+  improvements?: ImprovementResult[];
 }
 
 /**
  * Upserts one registration, decided against `existing`. Returns undefined, with
  * nothing written, when the row no longer records the handoff `existing` does.
+ *
+ * A handoff that names proposals stores the client row and their release stamps in
+ * one transaction: a site registered without its stamps, or a stamp without its
+ * registration, would never be noticed.
  */
 async function storeRegistration(
   contract: WebsiteFactoryHandoffV3,
@@ -558,10 +619,12 @@ async function storeRegistration(
     maintenance_readiness: maintenanceRecord(contract, outcome, now),
     ...enrollmentRecord(plan),
   };
+  const release = productionRelease(contract, existing?.config);
+  const analytics = analyticsMapping(contract, existing?.posthogProjectId);
   // `config` is what a first insert stores. On conflict with a kept row
   // only the attempt record is merged in; otherwise the handoff's keys are.
   const config: Record<string, unknown> = {
-    ...buildClientConfig(contract, discoverability.config, readiness),
+    ...buildClientConfig(contract, discoverability.config, release.record, analytics, readiness),
     ...attempt,
   };
   const identity = {
@@ -571,23 +634,58 @@ async function storeRegistration(
     state: contract.client.state ?? null,
   };
 
-  const [client] = await getDb()
-    .insert(schema.clients)
-    .values({ ...identity, domain, config, active: true })
-    .onConflictDoUpdate({
-      target: schema.clients.domain,
-      set: {
-        ...(keepVerified ? {} : identity),
-        config: keepVerified
-          ? sql`${schema.clients.config} || ${JSON.stringify(attempt)}::jsonb`
-          : mergedConfig(),
+  const projectId = contract.analytics?.project_id;
+
+  const upsert = (db: Pick<ReturnType<typeof getDb>, "insert">) =>
+    db
+      .insert(schema.clients)
+      .values({
+        ...identity,
+        domain,
+        config,
         active: true,
-        updatedAt: new Date(),
-      },
-      setWhere: storedHandoffIs(existing?.config.website_factory_handoff),
-    })
-    .returning();
+        ...(projectId ? { posthogProjectId: projectId } : {}),
+      })
+      .onConflictDoUpdate({
+        target: schema.clients.domain,
+        set: {
+          ...(keepVerified ? {} : identity),
+          ...(projectId && !keepVerified
+            ? {
+                posthogProjectId: sql`coalesce(nullif(btrim(${schema.clients.posthogProjectId}), ''), ${projectId})`,
+              }
+            : {}),
+          config: keepVerified
+            ? sql`${schema.clients.config} || ${JSON.stringify(attempt)}::jsonb`
+            : mergedConfig(),
+          active: true,
+          updatedAt: new Date(),
+        },
+        setWhere: storedHandoffIs(existing?.config.website_factory_handoff),
+      })
+      .returning();
+
+  // A different handoff with the stored one's `emitted_at` has no order against
+  // it, so nothing says which of the two is live: it stamps nothing.
+  const names = contract.improvement_refs !== undefined && recency !== "equal";
+  const { client, improvements } = names
+    ? await getDb().transaction(async (tx) => {
+        const [row] = await upsert(tx);
+        if (!row?.id) return { client: undefined, improvements: undefined };
+        return {
+          client: row,
+          improvements: await stampImprovements(tx, contract, release.comparison),
+        };
+      })
+    : { client: (await upsert(getDb()))[0], improvements: undefined };
   if (!client?.id) return undefined;
+
+  if (analytics === "conflict" && !keepVerified) {
+    logger.warn(
+      { clientId: client.id, domain, contractId: contract.contract_id },
+      "The release sends analytics to another PostHog project than the one stored; the stored one is kept",
+    );
+  }
   return {
     clientId: client.id,
     config: asRecord(client.config) ?? {
@@ -597,7 +695,48 @@ async function storeRegistration(
     plan,
     keptStoredRegistration: keepVerified,
     recency,
+    ...(improvements ? { improvements } : {}),
   };
+}
+
+/**
+ * Checks and stamps the proposals of a handoff the row already records, for a
+ * repeat of it. Returns undefined, with nothing written, when the row records
+ * another handoff by now.
+ */
+async function repairStamps(
+  contract: WebsiteFactoryHandoffV3,
+  existing: ExistingClient,
+): Promise<ImprovementResult[] | undefined> {
+  const { comparison } = productionRelease(contract, existing.config);
+  return getDb().transaction(async (tx) => {
+    const [current] = await tx
+      .select({ id: schema.clients.id })
+      .from(schema.clients)
+      .where(
+        and(
+          eq(schema.clients.id, existing.id),
+          storedHandoffIs(existing.config.website_factory_handoff),
+        ),
+      )
+      .for("no key update");
+    return current ? stampImprovements(tx, contract, comparison) : undefined;
+  });
+}
+
+function logImprovements(
+  clientId: string,
+  contract: WebsiteFactoryHandoffV3,
+  improvements: ImprovementResult[] | undefined,
+): void {
+  if (contract.improvement_refs === undefined) return;
+  const log = { clientId, contractId: contract.contract_id };
+  if (improvements) logger.info({ ...log, improvements }, "Named proposals checked");
+  else
+    logger.warn(
+      log,
+      "Named proposals not checked: another handoff has the same emitted_at; a repeat of this one checks them",
+    );
 }
 
 /** Persists per-client LLM budgets (fail-open): only providers that keep per-client state take part. */
@@ -680,6 +819,12 @@ export async function registerClientRoutes(
           .status(400)
           .send({ registered: false, error: "invalid emitted_at", detail: badEmittedAt });
       }
+      const badReadyAt = invalidReadyAt(contract, now());
+      if (badReadyAt !== undefined) {
+        return reply
+          .status(400)
+          .send({ registered: false, error: "invalid release.ready_at", detail: badReadyAt });
+      }
       const idempotencyKey = request.headers["idempotency-key"];
       if (idempotencyKey && idempotencyKey !== contract.contract_id) {
         return reply
@@ -705,7 +850,29 @@ export async function registerClientRoutes(
       for (let attempt = 1; ; attempt += 1) {
         const answer = answerFromRecord(contract, domain, existing);
         if (answer) {
-          if (existing && answer.owed && answer.owed.length > 0) {
+          if (answer.status === 409 || !existing) {
+            return reply.status(answer.status).send(answer.body);
+          }
+          let ack = answer.body;
+          if (contract.improvement_refs) {
+            const improvements = await repairStamps(contract, existing);
+            if (!improvements) {
+              // Another handoff was stored since the row was read: decide again.
+              if (attempt >= MAX_WRITE_ATTEMPTS) {
+                throw new Error("client registration kept changing while a repeat was answered");
+              }
+              existing = await existingClient(domain);
+              continue;
+            }
+            logImprovements(existing.id, contract, improvements);
+            ack = buildSeoBotRegistrationAck(
+              contract,
+              ack.probes,
+              ack.acknowledged_at,
+              improvements,
+            );
+          }
+          if (answer.owed.length > 0) {
             await initLlmBudget(existing.id);
             await enrollAndSettle(
               {
@@ -717,7 +884,7 @@ export async function registerClientRoutes(
               enqueue,
             );
           }
-          return reply.status(answer.status).send(answer.body);
+          return reply.status(answer.status).send(ack);
         }
         outcome ??= await probeMaintenance(contract, deps);
         stored = await storeRegistration(contract, domain, existing, outcome, now());
@@ -739,7 +906,8 @@ export async function registerClientRoutes(
         }
         existing = current;
       }
-      const { clientId } = stored;
+      const { clientId, improvements } = stored;
+      logImprovements(clientId, contract, improvements);
       const { readiness, failure } = outcome;
 
       await initLlmBudget(clientId);
@@ -766,6 +934,7 @@ export async function registerClientRoutes(
           clientId,
           error: failure?.code,
           probes: failure?.probes ?? [],
+          ...(improvements ? { improvements } : {}),
         });
       }
 
@@ -773,6 +942,7 @@ export async function registerClientRoutes(
         contract,
         ackProbes(readiness.probes),
         readiness.verifiedAt,
+        improvements,
       );
       logger.info(
         {

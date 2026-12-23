@@ -20,7 +20,8 @@
  * row other code also writes, so it is validated on every read: a stamp that
  * does not parse is no stamp, and the proposal stays unmeasured. A writer must
  * MERGE the key (`metadata || '{"release": …}'::jsonb`) and leave `status` and
- * `executed_at` alone.
+ * `executed_at` alone. The writer is `src/api/clients/improvement-stamps.ts`; the
+ * only code that takes a stamp back is `release-withdrawal.ts`.
  *
  * The same check exists twice on purpose. `confirmedRelease` is the authority.
  * `releaseConfirmedSql` states it in SQL so that a sweep with a LIMIT never
@@ -37,6 +38,42 @@ export interface ReleaseStamp {
   readonly contractId: string;
   /** Instant the release went live: ISO 8601, `Z` or a numeric offset. */
   readonly releasedAt: string;
+}
+
+/**
+ * `action_log.metadata.release_label`, written with the stamp when it says less
+ * than "the page changed":
+ *
+ *  - `no_baseline`: no earlier production release is known to compare with.
+ *  - `operator_declared`: page content cannot show the change, so only the
+ *    operator's word says it shipped.
+ */
+export type ReleaseLabel = "no_baseline" | "operator_declared";
+
+/** One entry of `action_log.metadata.release_withdrawals`, oldest first. */
+export interface ReleaseWithdrawal {
+  readonly contractId: string | null;
+  readonly releasedAt: string | null;
+  readonly label: string | null;
+  /** The measurement that was closed with it, if one was open. */
+  readonly experimentId: string | null;
+  readonly by: string;
+  /** ISO instant, UTC. */
+  readonly at: string;
+}
+
+/**
+ * Contract ids of releases the operator reported as withdrawn. A repeat of such a
+ * release's handoff must not stamp the proposal again.
+ */
+export function withdrawnReleases(metadata: unknown): string[] {
+  const history = (metadata as { release_withdrawals?: unknown } | null | undefined)
+    ?.release_withdrawals;
+  if (!Array.isArray(history)) return [];
+  return history.flatMap((entry) => {
+    const id = (entry as { contractId?: unknown } | null)?.contractId;
+    return typeof id === "string" ? [id] : [];
+  });
 }
 
 /**
