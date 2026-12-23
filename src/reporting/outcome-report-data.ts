@@ -13,8 +13,8 @@
  * Snapshots are stored as `job_executions` rows (`job_name =
  * reports:outcome-snapshot`, report in `metadata`). That table is already
  * migrated, client-scoped and append-style, so no schema migration is needed.
- * A snapshot is written once per (client, period): a re-run of the weekly job
- * for the same week finds the existing row and writes nothing.
+ * A snapshot is written once per (client, period). A re-run for the same week
+ * only fills in sections that had failed to load; otherwise it writes nothing.
  */
 
 import { and, desc, eq, gte, lt, lte, sql } from "drizzle-orm";
@@ -25,14 +25,23 @@ import {
   readLeadFormAttempts,
 } from "../modules/behavior-intelligence/lead-attempts.js";
 import { searchConsoleProperty } from "../modules/search-measurement/client-config.js";
+import { propertyOwnership } from "../modules/search-measurement/property-ownership.js";
 import { bareHost } from "../services/client-host.js";
 import {
   buildOutcomeReport,
+  type DayWindow,
+  failedSections,
+  lastSearchDay,
   type OutcomeReport,
   type OutcomeReportInput,
+  type ReferringDomainObservations,
+  type RepairableSection,
   renderOutcomeReportMarkdown,
   reportDays,
   type SearchConsoleObservations,
+  type SectionUnavailable,
+  searchWindowDays,
+  searchWindows,
 } from "./outcome-report.js";
 
 export const OUTCOME_SNAPSHOT_JOB = "reports:outcome-snapshot";
@@ -44,6 +53,33 @@ const SEARCH_TOP_LIMIT = 10;
 /** Weekly snapshots listed as referring-domain history: half a year. */
 const REFERRING_DOMAIN_HISTORY = 26;
 
+const MEASUREMENT_MIGRATION = "0007_search_measurement";
+
+/** Postgres 42P01 for exactly this table, however deeply the driver error is wrapped. */
+function isMissingTable(error: unknown, table: string): boolean {
+  for (let e = error, depth = 0; e instanceof Error && depth < 5; e = e.cause, depth++) {
+    if ((e as { code?: unknown }).code === "42P01") return e.message.includes(`"${table}"`);
+  }
+  return false;
+}
+
+/**
+ * The search measurement tables are newer than the report, so on a database
+ * without their migration only their own section is empty. Any other error is a
+ * fault and still fails the report.
+ */
+async function orUnmigrated<T>(table: string, load: Promise<T>): Promise<T | SectionUnavailable> {
+  try {
+    return await load;
+  } catch (error) {
+    if (!isMissingTable(error, table)) throw error;
+    return {
+      unavailable: `the table ${table} does not exist. Apply migration ${MEASUREMENT_MIGRATION}.`,
+      retry: true,
+    };
+  }
+}
+
 async function loadSearchConsole(
   clientId: string,
   property: string,
@@ -52,20 +88,18 @@ async function loadSearchConsole(
   const db = getDb();
   const table = schema.searchConsoleDaily;
   const days = reportDays(period);
-  const previousFirst = new Date(Date.parse(days.first) - days.count * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  const scope = (dimension: string, first: string) =>
+  const windowDays = searchWindowDays(period);
+  const scope = (dimension: string, window: DayWindow) =>
     and(
       eq(table.clientId, clientId),
       eq(table.property, property),
       eq(table.dimension, dimension),
-      gte(table.date, first),
-      lte(table.date, days.last),
+      gte(table.date, window.from),
+      lte(table.date, window.to),
     );
   const clicks = sql<number>`sum(${table.clicks})::int`;
   const impressions = sql<number>`sum(${table.impressions})::int`;
-  const top = (dimension: "page" | "query") =>
+  const top = (dimension: "page" | "query", window: DayWindow) =>
     db
       .select({
         key: table.key,
@@ -76,31 +110,54 @@ async function loadSearchConsole(
         >`sum(${table.position} * ${table.impressions}) / nullif(sum(${table.impressions}), 0)`,
       })
       .from(table)
-      .where(scope(dimension, days.first))
+      .where(scope(dimension, window))
       .groupBy(table.key)
       .orderBy(desc(clicks), desc(impressions), table.key)
       .limit(SEARCH_TOP_LIMIT);
-  const [totals, topPages, topQueries] = await Promise.all([
-    db
-      .select({
-        date: table.date,
-        clicks: table.clicks,
-        impressions: table.impressions,
-        position: table.position,
-      })
-      .from(table)
-      .where(scope("total", previousFirst)),
-    top("page"),
-    top("query"),
-  ]);
+  // The last finalized day is known only from the totals, and can be as early as
+  // the first day of the period: read far enough back for both windows then.
+  const totals = await db
+    .select({
+      date: table.date,
+      clicks: table.clicks,
+      impressions: table.impressions,
+      position: table.position,
+    })
+    .from(table)
+    .where(
+      scope("total", {
+        from: searchWindows(days.first, windowDays).previous.from,
+        to: days.last,
+      }),
+    );
+  const lastDay = lastSearchDay(totals, period);
+  if (lastDay === null) return { property, totals, topPages: [], topQueries: [] };
+  const { current } = searchWindows(lastDay, windowDays);
+  const [topPages, topQueries] = await Promise.all([top("page", current), top("query", current)]);
   return { property, totals, topPages, topQueries };
+}
+
+/** The client's own rows, and only for a property that is the client's own. */
+async function loadOwnSearchConsole(
+  client: { id: string; domain: string; config: unknown },
+  period: { from: Date; to: Date },
+): Promise<SearchConsoleObservations | SectionUnavailable> {
+  const property = searchConsoleProperty(client.domain, client.config);
+  const ownership = propertyOwnership(property, client);
+  if (!ownership.owned) {
+    return {
+      unavailable: `the Search Console property was refused: ${ownership.reason}.`,
+      retry: false,
+    };
+  }
+  return loadSearchConsole(client.id, property, period);
 }
 
 async function loadReferringDomains(
   clientId: string,
   domain: string,
   period: { from: Date; to: Date },
-): Promise<OutcomeReportInput["referringDomains"]> {
+): Promise<ReferringDomainObservations> {
   const target = bareHost(domain);
   if (!target) return { target, snapshots: [] };
   const table = schema.referringDomainSnapshots;
@@ -247,8 +304,11 @@ export async function loadOutcomeReportInput(
           lt(schema.llmUsage.timestamp, to),
         ),
       ),
-    loadSearchConsole(clientId, searchConsoleProperty(client.domain, client.config), period),
-    loadReferringDomains(clientId, client.domain, period),
+    orUnmigrated("search_console_daily", loadOwnSearchConsole(client, period)),
+    orUnmigrated(
+      "referring_domain_snapshots",
+      loadReferringDomains(clientId, client.domain, period),
+    ),
     loadLeadAttempts({ domain: client.domain, posthogProjectId, posthogApiKey }, period),
   ]);
 
@@ -280,6 +340,9 @@ interface SnapshotMetadata {
   periodTo: string;
   report: OutcomeReport;
   markdown: string;
+  /** Sections that failed to load and wait for a repair. Absent on older snapshots. */
+  failedSections?: RepairableSection[];
+  repairedAt?: string;
 }
 
 function isSnapshotMetadata(value: unknown): value is SnapshotMetadata {
@@ -287,19 +350,73 @@ function isSnapshotMetadata(value: unknown): value is SnapshotMetadata {
   return !!m && m.kind === "outcome_report" && typeof m.markdown === "string" && !!m.report;
 }
 
+export interface SnapshotResult {
+  created: boolean;
+  /** Sections a repair filled in. */
+  repaired: RepairableSection[];
+}
+
 /**
- * Build and persist the snapshot for one client and period. Returns
- * `created: false` when a snapshot for that exact period already exists.
+ * Replace the sections of a stored snapshot that failed to load and load now.
+ * Every other section stays as it was stored. Nothing is written when none
+ * recovered, and a concurrent repair of the same row makes this one a no-op.
+ */
+async function repairSnapshot(
+  row: { id: string; metadata: unknown },
+  clientId: string,
+  period: { from: Date; to: Date },
+  now: Date,
+): Promise<RepairableSection[]> {
+  if (!isSnapshotMetadata(row.metadata)) return [];
+  const stored = row.metadata;
+  const failed = stored.failedSections ?? [];
+  if (failed.length === 0) return [];
+
+  const input = await loadOutcomeReportInput(clientId, period, now);
+  if (!input) return [];
+  const stillFailed = failedSections(input);
+  const repaired = failed.filter((name) => !stillFailed.includes(name));
+  if (repaired.length === 0) return [];
+
+  const fresh = buildOutcomeReport(input);
+  const report: OutcomeReport = { ...stored.report };
+  if (repaired.includes("leads")) report.leads = fresh.leads;
+  if (repaired.includes("searchConsole")) report.searchConsole = fresh.searchConsole;
+  if (repaired.includes("referringDomains")) report.referringDomains = fresh.referringDomains;
+  const metadata: SnapshotMetadata = {
+    ...stored,
+    report,
+    markdown: renderOutcomeReportMarkdown(report),
+    failedSections: failed.filter((name) => !repaired.includes(name)),
+    repairedAt: now.toISOString(),
+  };
+  const updated = await getDb()
+    .update(schema.jobExecutions)
+    .set({ metadata })
+    .where(
+      and(
+        eq(schema.jobExecutions.id, row.id),
+        sql`${schema.jobExecutions.metadata}->'failedSections' = ${JSON.stringify(failed)}::jsonb`,
+      ),
+    )
+    .returning({ id: schema.jobExecutions.id });
+  return updated.length > 0 ? repaired : [];
+}
+
+/**
+ * Store the snapshot for one client and period, once. When it exists, only its
+ * failed sections are repaired. `repairOnly` never creates one.
  */
 export async function persistOutcomeSnapshot(
   clientId: string,
   period: { from: Date; to: Date },
   now: Date = new Date(),
-): Promise<{ created: boolean; report: OutcomeReport | null }> {
+  options: { repairOnly?: boolean } = {},
+): Promise<SnapshotResult> {
   const db = getDb();
   const periodFrom = period.from.toISOString();
   const [existing] = await db
-    .select({ id: schema.jobExecutions.id })
+    .select({ id: schema.jobExecutions.id, metadata: schema.jobExecutions.metadata })
     .from(schema.jobExecutions)
     .where(
       and(
@@ -309,10 +426,13 @@ export async function persistOutcomeSnapshot(
       ),
     )
     .limit(1);
-  if (existing) return { created: false, report: null };
+  if (existing) {
+    return { created: false, repaired: await repairSnapshot(existing, clientId, period, now) };
+  }
+  if (options.repairOnly) return { created: false, repaired: [] };
 
   const input = await loadOutcomeReportInput(clientId, period, now);
-  if (!input) return { created: false, report: null };
+  if (!input) return { created: false, repaired: [] };
   const report = buildOutcomeReport(input);
   const metadata: SnapshotMetadata = {
     kind: "outcome_report",
@@ -320,6 +440,7 @@ export async function persistOutcomeSnapshot(
     periodTo: period.to.toISOString(),
     report,
     markdown: renderOutcomeReportMarkdown(report),
+    failedSections: failedSections(input),
   };
   await db.insert(schema.jobExecutions).values({
     jobName: OUTCOME_SNAPSHOT_JOB,
@@ -330,7 +451,7 @@ export async function persistOutcomeSnapshot(
     durationMs: 0,
     metadata,
   });
-  return { created: true, report };
+  return { created: true, repaired: [] };
 }
 
 export async function loadLatestOutcomeSnapshot(clientId: string): Promise<OutcomeSnapshot | null> {

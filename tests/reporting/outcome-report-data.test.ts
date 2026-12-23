@@ -17,6 +17,12 @@ const CLIENT = "33333333-3333-3333-3333-333333333333";
 const KEY = "phx_fixture client key";
 const statements = vi.hoisted(() => [] as Array<{ text: string; values: unknown[] }>);
 const http = vi.hoisted(() => ({ post: vi.fn() }));
+/** Rows by a fragment of the statement; `failure` throws for a table, as Postgres would. */
+const database = vi.hoisted(() => ({
+  totals: [] as unknown[][],
+  snapshot: undefined as { id: string; metadata: unknown } | undefined,
+  failure: undefined as { table: string; code: string; message: string } | undefined,
+}));
 
 vi.mock("axios", () => ({ default: { post: http.post, isAxiosError: () => false } }));
 vi.mock("../../src/core/logger.js", () => ({
@@ -33,10 +39,33 @@ vi.mock("../../src/core/database/index.js", async () => {
   const ext = await import("../../src/core/database/schema-extensions.js");
   const client = {
     query: async (query: { text: string }, values: unknown[] = []) => {
-      statements.push({ text: query.text, values });
-      const rows = query.text.includes('from "clients"')
-        ? [[CLIENT, "Site", "www.site.example", {}, "7", KEY]]
-        : [];
+      const { text } = query;
+      statements.push({ text, values });
+      const { failure, snapshot } = database;
+      if (failure && text.includes(`from "${failure.table}"`)) {
+        throw Object.assign(new Error(failure.message), { code: failure.code });
+      }
+      let rows: unknown[][] = [];
+      if (text.includes('from "clients"')) {
+        rows = [[CLIENT, "Site", "www.site.example", {}, "7", KEY]];
+      } else if (text.includes('from "search_console_daily"') && values.includes("total")) {
+        rows = database.totals;
+      } else if (text.startsWith("select") && text.includes('from "job_executions"')) {
+        rows = snapshot ? [[snapshot.id, snapshot.metadata]] : [];
+      } else if (text.startsWith("insert")) {
+        const metadata = values.find((v) => String(v).startsWith("{"));
+        database.snapshot = { id: "snap-1", metadata: JSON.parse(String(metadata)) };
+      } else if (text.startsWith("update") && snapshot) {
+        const metadata = JSON.parse(String(values[0]));
+        // The guard: the row must still hold the failures this repair read.
+        const held = JSON.stringify(
+          (snapshot.metadata as { failedSections: unknown }).failedSections,
+        );
+        if (values.includes(held)) {
+          database.snapshot = { ...snapshot, metadata };
+          rows = [[snapshot.id]];
+        }
+      }
       return { rows, rowCount: rows.length };
     },
   };
@@ -44,18 +73,25 @@ vi.mock("../../src/core/database/index.js", async () => {
   return { schema: { ...base, ...ext }, getDb: () => db };
 });
 
-import { loadOutcomeReportInput } from "../../src/reporting/outcome-report-data.js";
+import {
+  loadOutcomeReportInput,
+  persistOutcomeSnapshot,
+} from "../../src/reporting/outcome-report-data.js";
 
 const period = { from: new Date("2026-12-14T00:00:00Z"), to: new Date("2026-12-21T00:00:00Z") };
 
 beforeEach(() => {
   statements.length = 0;
+  database.totals = [];
+  database.snapshot = undefined;
+  database.failure = undefined;
   http.post.mockReset();
   http.post.mockResolvedValue({ data: { results: [[2, 40]] } });
 });
 
 describe("loadOutcomeReportInput", () => {
   it("scopes every statement to the client and keeps the PostHog key out of the input", async () => {
+    database.totals = [["2026-12-17", 5, 100, 4]];
     const input = await loadOutcomeReportInput(CLIENT, period);
     expect(statements.length).toBeGreaterThan(9);
     for (const s of statements) expect(s.values, s.text).toContain(CLIENT);
@@ -69,15 +105,109 @@ describe("loadOutcomeReportInput", () => {
     expect(JSON.stringify(input)).not.toContain(KEY);
   });
 
-  it("reads the client's own property for the period and the equally long window before it", async () => {
+  it("reads the client's own property, and the top rows of the latest finalized days", async () => {
+    // Thursday is the last finalized day of the week.
+    database.totals = [["2026-12-17", 5, 100, 4]];
     await loadOutcomeReportInput(CLIENT, period);
     const search = statements.filter((s) => s.text.includes('from "search_console_daily"'));
     expect(search.map((s) => s.values)).toEqual([
-      [CLIENT, "https://www.site.example/", "total", "2026-12-07", "2026-12-20"],
-      [CLIENT, "https://www.site.example/", "page", "2026-12-14", "2026-12-20", 10],
-      [CLIENT, "https://www.site.example/", "query", "2026-12-14", "2026-12-20", 10],
+      [CLIENT, "https://www.site.example/", "total", "2026-12-01", "2026-12-20"],
+      [CLIENT, "https://www.site.example/", "page", "2026-12-11", "2026-12-17", 10],
+      [CLIENT, "https://www.site.example/", "query", "2026-12-11", "2026-12-17", 10],
     ]);
     const domains = statements.find((s) => s.text.includes('from "referring_domain_snapshots"'));
     expect(domains?.values).toEqual([CLIENT, "site.example", "2026-12-20", 26]);
+  });
+});
+
+describe("a database without migration 0007", () => {
+  const missing = (table: string) => ({
+    table,
+    code: "42P01",
+    message: `relation "${table}" does not exist`,
+  });
+
+  it.each([
+    ["search_console_daily", "searchConsole", "referringDomains"],
+    ["referring_domain_snapshots", "referringDomains", "searchConsole"],
+  ] as const)("without %s only %s is empty, naming the migration", async (table, gone, kept) => {
+    database.failure = missing(table);
+    const input = await loadOutcomeReportInput(CLIENT, period);
+    expect(input?.[gone]).toEqual({
+      unavailable: `the table ${table} does not exist. Apply migration 0007_search_measurement.`,
+      retry: true,
+    });
+    expect(input?.[kept]).not.toHaveProperty("unavailable");
+    expect(input?.leadAttempts.status).toBe("ok");
+  });
+
+  it("still fails for another error on that table, and for another missing table", async () => {
+    database.failure = {
+      table: "search_console_daily",
+      code: "42501",
+      message: 'permission denied for table "search_console_daily"',
+    };
+    await expect(loadOutcomeReportInput(CLIENT, period)).rejects.toThrow();
+    database.failure = missing("serp_rankings");
+    await expect(loadOutcomeReportInput(CLIENT, period)).rejects.toThrow();
+  });
+});
+
+describe("persistOutcomeSnapshot", () => {
+  const MONDAY = new Date("2026-12-21T07:00:00Z");
+  const TUESDAY = new Date("2026-12-22T07:00:00Z");
+  const writes = () => statements.filter((s) => /^(insert|update)/.test(s.text));
+  const stored = () =>
+    database.snapshot?.metadata as {
+      report: { leads: { status: string; data: unknown }; generatedAt: string };
+      markdown: string;
+      failedSections: string[];
+    };
+
+  it("fills in leads after PostHog was down, once, and leaves the rest as stored", async () => {
+    http.post.mockRejectedValueOnce(new Error("down"));
+    expect(await persistOutcomeSnapshot(CLIENT, period, MONDAY)).toEqual({
+      created: true,
+      repaired: [],
+    });
+    expect(stored()).toMatchObject({
+      report: { leads: { status: "no_data" } },
+      failedSections: ["leads"],
+    });
+
+    const repair = () => persistOutcomeSnapshot(CLIENT, period, TUESDAY, { repairOnly: true });
+    expect(await repair()).toEqual({ created: false, repaired: ["leads"] });
+    expect(stored()).toMatchObject({
+      report: {
+        leads: { status: "ok", data: { formSubmitAttempts: 2 } },
+        generatedAt: MONDAY.toISOString(),
+      },
+      failedSections: [],
+    });
+    expect(stored().markdown).toContain("Lead form submit attempts: 2.");
+
+    statements.length = 0;
+    http.post.mockClear();
+    expect(await repair()).toEqual({ created: false, repaired: [] });
+    expect(statements).toHaveLength(1);
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing while the section still fails", async () => {
+    http.post.mockRejectedValue(new Error("down"));
+    await persistOutcomeSnapshot(CLIENT, period, MONDAY);
+    statements.length = 0;
+    expect(await persistOutcomeSnapshot(CLIENT, period, TUESDAY, { repairOnly: true })).toEqual({
+      created: false,
+      repaired: [],
+    });
+    expect(writes()).toEqual([]);
+    expect(stored().failedSections).toEqual(["leads"]);
+  });
+
+  it("creates no report on a repair run", async () => {
+    await persistOutcomeSnapshot(CLIENT, period, TUESDAY, { repairOnly: true });
+    expect(writes()).toEqual([]);
+    expect(http.post).not.toHaveBeenCalled();
   });
 });

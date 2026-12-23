@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOutcomeReport,
+  failedSections,
   OUTCOME_REPORT_SCHEMA,
   type OutcomeReportInput,
   previousWeekPeriod,
@@ -292,42 +293,120 @@ describe("buildOutcomeReport — Search Console", () => {
     position,
   });
 
-  it("weights position by impressions, states coverage and compares with the window before", () => {
+  /** One stored day per date from `from` to `to`. */
+  const daily = (
+    from: string,
+    to: string,
+    of: (i: number) => [clicks: number, impressions: number, position: number],
+  ) => {
+    const rows: ReturnType<typeof total>[] = [];
+    for (let at = Date.parse(from), i = 0; at <= Date.parse(to); at += 86_400_000, i++) {
+      rows.push(total(new Date(at).toISOString().slice(0, 10), ...of(i)));
+    }
+    return rows;
+  };
+
+  it("compares whole windows, so Google's reporting lag shows no drop", () => {
+    // Steady traffic. When the report runs, only Mon-Thu of the week is final.
+    const input = emptyInput();
+    input.searchConsole = {
+      property: "sc-domain:quantumaipartners.com",
+      totals: daily("2026-10-27", "2026-11-12", () => [10, 100, 5]),
+      topPages: [],
+      topQueries: [],
+    };
+    const section = buildOutcomeReport(input).searchConsole;
+    expect(section.data).toMatchObject({
+      windowDays: 7,
+      current: { from: "2026-11-06", to: "2026-11-12", days: 7, clicks: 70 },
+      previous: { from: "2026-10-30", to: "2026-11-05", days: 7, clicks: 70 },
+    });
+    expect(section.note).toContain(
+      "2026-11-06 to 2026-11-12, compared with 2026-10-30 to 2026-11-05",
+    );
+  });
+
+  it("weights position by impressions and keeps a query inside its cell", () => {
     const input = emptyInput();
     input.searchConsole = {
       property: "sc-domain:quantumaipartners.com",
       totals: [
-        total("2026-11-07", 2, 100, 20),
-        total("2026-11-09", 4, 100, 10),
-        total("2026-11-12", 6, 300, 6),
+        ...daily("2026-10-30", "2026-11-05", () => [1, 50, 20]),
+        // One busy day at 3 among quiet ones at 10: the plain average would be 9.
+        ...daily("2026-11-06", "2026-11-12", (i) => (i === 0 ? [40, 940, 3] : [1, 10, 10])),
       ],
       topPages: [
         { key: "https://quantumaipartners.com/", clicks: 9, impressions: 300, position: 6.25 },
       ],
       topQueries: [
         { key: "ai | consulting\n| fake | row", clicks: 1, impressions: 0, position: null },
+        { key: "a\\| b\\", clicks: 1, impressions: 0, position: null },
       ],
     };
     const report = buildOutcomeReport(input);
     expect(report.searchConsole).toMatchObject({
       status: "ok",
-      note: expect.stringMatching(/Covers 2 of 7 days \(last stored day 2026-11-12\)/),
       data: {
-        current: { days: 2, clicks: 10, impressions: 400, ctrPct: 2.5, averagePosition: 7 },
-        previous: { days: 1, clicks: 2, impressions: 100, ctrPct: 2, averagePosition: 20 },
+        current: { clicks: 46, impressions: 1000, ctrPct: 4.6, averagePosition: 3.4 },
+        previous: { clicks: 7, impressions: 350, ctrPct: 2, averagePosition: 20 },
       },
     });
     const md = renderOutcomeReportMarkdown(report);
-    expect(md).toContain("| This period | 2 | 10 | 400 | 2.5 | 7 |");
+    expect(md).toContain(
+      "| Latest 7 days | 2026-11-06 to 2026-11-12 | 7 | 46 | 1000 | 4.6 | 3.4 |",
+    );
+    expect(md).toContain("| 7 days before | 2026-10-30 to 2026-11-05 | 7 | 7 | 350 | 2 | 20 |");
     expect(md).toContain("| https://quantumaipartners.com/ | 9 | 300 | 3 | 6.3 |");
     // A search query is text a stranger typed: it stays inside its own cell.
     expect(md).toContain("| ai \\| consulting \\| fake \\| row | 1 | 0 | — | — |");
+    // Its own backslashes are escaped first, so none can free a pipe.
+    expect(md).toContain("| a\\\\\\| b\\\\ | 1 | 0 | — | — |");
+  });
+
+  it("offers no comparison when a day of either window is missing, and says so", () => {
+    const input = emptyInput();
+    input.searchConsole = {
+      property: "sc-domain:quantumaipartners.com",
+      totals: daily("2026-11-03", "2026-11-12", () => [10, 100, 5]),
+      topPages: [],
+      topQueries: [],
+    };
+    const section = buildOutcomeReport(input).searchConsole;
+    expect(section.data).toMatchObject({ current: { days: 7 }, previous: null });
+    expect(section.note).toContain(
+      "not compared with 2026-10-30 to 2026-11-05, because 7 and 3 of 7 days are stored",
+    );
+  });
+
+  it("names a missing migration, and a refused property only when collection is on", () => {
+    const missing = emptyInput();
+    missing.searchConsole = { unavailable: "Apply migration 0007.", retry: true };
+    missing.referringDomains = { unavailable: "Apply migration 0007.", retry: true };
+    const report = buildOutcomeReport(missing);
+    expect(report.searchConsole.note).toBe("No data yet: Apply migration 0007.");
+    expect(report.referringDomains.note).toBe("No data yet: Apply migration 0007.");
+    expect(failedSections(missing)).toEqual(["searchConsole", "referringDomains"]);
+
+    const refused = { unavailable: "the property was refused.", retry: false };
+    const off = { ...emptyInput(), searchConsole: refused };
+    expect(buildOutcomeReport(off).searchConsole.note).toMatch(/not switched on/);
+    const on = {
+      ...emptyInput({ discoverability: { capabilities: { search_performance: true } } }),
+      searchConsole: refused,
+    };
+    expect(buildOutcomeReport(on).searchConsole.note).toMatch(/the property was refused/);
+    expect(failedSections(on)).toEqual([]);
   });
 
   it("tells collection being off apart from data that has not arrived", () => {
     expect(buildOutcomeReport(emptyInput()).searchConsole.note).toMatch(/not switched on/);
     const on = emptyInput({ discoverability: { capabilities: { search_performance: true } } });
-    on.searchConsole.totals = [total("2026-11-07", 2, 100, 20)];
+    on.searchConsole = {
+      property: "https://quantumaipartners.com/",
+      totals: [total("2026-11-07", 2, 100, 20)],
+      topPages: [],
+      topQueries: [],
+    };
     const section = buildOutcomeReport(on).searchConsole;
     expect(section).toMatchObject({ status: "no_data", data: null });
     expect(section.note).toMatch(/no finalized Search Console day is stored/);
@@ -346,7 +425,7 @@ describe("buildOutcomeReport — referring domains", () => {
   });
   const report = (snapshots: ReturnType<typeof snap>[], config: unknown = {}) => {
     const input = emptyInput(config);
-    input.referringDomains.snapshots = snapshots;
+    input.referringDomains = { target: "quantumaipartners.com", snapshots };
     return buildOutcomeReport(input);
   };
 

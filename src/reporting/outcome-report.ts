@@ -89,10 +89,18 @@ export interface SearchConsoleKeyTotal {
   position: number | null;
 }
 
+/** A section whose observations could not be read. */
+export interface SectionUnavailable {
+  unavailable: string;
+  /** True when a later run may succeed, so a stored report should be repaired. */
+  retry: boolean;
+}
+
 export interface SearchConsoleObservations {
   property: string;
-  /** Days of the period and of the equally long window before it. */
+  /** Every stored day of the comparison windows (see searchWindows). */
   totals: SearchConsoleTotal[];
+  /** Summed over the current window. */
   topPages: SearchConsoleKeyTotal[];
   topQueries: SearchConsoleKeyTotal[];
 }
@@ -102,6 +110,12 @@ export interface ReferringDomainObservation {
   snapshotDate: string;
   referringDomains: number;
   backlinks: number | null;
+}
+
+export interface ReferringDomainObservations {
+  target: string | null;
+  /** Up to the end of the period, earlier snapshots included. */
+  snapshots: ReferringDomainObservation[];
 }
 
 export interface OutcomeReportInput {
@@ -117,12 +131,8 @@ export interface OutcomeReportInput {
   citations: CitationObservation[];
   llmUsage: LlmUsageObservation[];
   leadAttempts: LeadAttemptsReading;
-  searchConsole: SearchConsoleObservations;
-  referringDomains: {
-    target: string | null;
-    /** Up to the end of the period, earlier snapshots included. */
-    snapshots: ReferringDomainObservation[];
-  };
+  searchConsole: SearchConsoleObservations | SectionUnavailable;
+  referringDomains: ReferringDomainObservations | SectionUnavailable;
 }
 
 // ─── Output ──────────────────────────────────────────────────────────────────
@@ -192,6 +202,10 @@ export interface SpendOutcome {
 }
 
 export interface SearchTraffic {
+  /** First and last Pacific Time day of the window, inclusive. */
+  from: string;
+  to: string;
+  /** Days of the window that are stored. */
   days: number;
   clicks: number;
   impressions: number;
@@ -201,16 +215,16 @@ export interface SearchTraffic {
   averagePosition: number | null;
 }
 
-export interface SearchKeyTraffic extends Omit<SearchTraffic, "days"> {
+export interface SearchKeyTraffic extends Omit<SearchTraffic, "from" | "to" | "days"> {
   key: string;
 }
 
 export interface SearchConsoleOutcome {
   property: string;
-  daysInPeriod: number;
-  lastDate: string;
+  /** Length of both windows, in days. */
+  windowDays: number;
   current: SearchTraffic;
-  /** The equally long window before the period; null when no day of it is stored. */
+  /** The window before; null unless every day of both windows is stored. */
   previous: SearchTraffic | null;
   topPages: SearchKeyTraffic[];
   topQueries: SearchKeyTraffic[];
@@ -522,11 +536,53 @@ function rates(clicks: number, impressions: number, position: number | null) {
   };
 }
 
-function searchTraffic(rows: SearchConsoleTotal[]): SearchTraffic {
+const shiftDay = (day: string, by: number) => isoDay(new Date(Date.parse(day) + by * 86_400_000));
+
+export interface DayWindow {
+  from: string;
+  to: string;
+}
+
+/** Length of the Search Console windows: the period in whole days. */
+export function searchWindowDays(period: { from: Date; to: Date }): number {
+  return Math.max(1, Math.round((period.to.getTime() - period.from.getTime()) / 86_400_000));
+}
+
+/**
+ * Two equally long windows ending at the last finalized day. Google finalizes
+ * 2-3 days late, so the calendar period itself would set a part of a week
+ * against a whole one and show a drop that did not happen.
+ */
+export function searchWindows(
+  lastDay: string,
+  days: number,
+): { current: DayWindow; previous: DayWindow } {
+  const from = shiftDay(lastDay, 1 - days);
+  return {
+    current: { from, to: lastDay },
+    previous: { from: shiftDay(from, -days), to: shiftDay(from, -1) },
+  };
+}
+
+/** The last stored day inside the period, or null. */
+export function lastSearchDay(
+  totals: readonly { date: string }[],
+  period: { from: Date; to: Date },
+): string | null {
+  const days = reportDays(period);
+  return totals
+    .map((t) => t.date)
+    .filter((date) => date >= days.first && date <= days.last)
+    .reduce<string | null>((last, date) => (last === null || date > last ? date : last), null);
+}
+
+function searchTraffic(window: DayWindow, totals: SearchConsoleTotal[]): SearchTraffic {
+  const rows = totals.filter((t) => t.date >= window.from && t.date <= window.to);
   const clicks = rows.reduce((sum, r) => sum + r.clicks, 0);
   const impressions = rows.reduce((sum, r) => sum + r.impressions, 0);
   const weighted = rows.reduce((sum, r) => sum + r.position * r.impressions, 0);
   return {
+    ...window,
     days: rows.length,
     ...rates(clicks, impressions, impressions > 0 ? weighted / impressions : null),
   };
@@ -537,37 +593,60 @@ const keyTraffic = (row: SearchConsoleKeyTotal): SearchKeyTraffic => ({
   ...rates(row.clicks, row.impressions, row.position),
 });
 
+function unavailableSection(source: string, reading: SectionUnavailable) {
+  return {
+    source,
+    status: "no_data" as const,
+    note: `No data yet: ${reading.unavailable}`,
+    data: null,
+  };
+}
+
 function searchConsoleSection(input: OutcomeReportInput): OutcomeReport["searchConsole"] {
   const source =
     "search_console_daily (Google Search Console, web search, finalized data; job serp:pull-search-console)";
-  const { property, totals, topPages, topQueries } = input.searchConsole;
-  const days = reportDays(input.period);
-  const current = totals.filter((t) => t.date >= days.first && t.date <= days.last);
-  if (current.length === 0) {
-    const enabled = measurementEnabled(input.client.config, SEARCH_PERFORMANCE_CAPABILITY);
-    return {
-      source,
-      status: "no_data",
-      note: enabled
-        ? `No data yet: no finalized Search Console day is stored for ${property} in this period. Google finalizes data 2-3 days late.`
-        : "No data yet: Search Console collection is not switched on for this client.",
-      data: null,
-    };
+  const reading = input.searchConsole;
+  const enabled = measurementEnabled(input.client.config, SEARCH_PERFORMANCE_CAPABILITY);
+  const off = {
+    unavailable: "Search Console collection is not switched on for this client.",
+    retry: false,
+  };
+  if ("unavailable" in reading) {
+    return unavailableSection(source, enabled || reading.retry ? reading : off);
   }
-  const before = totals.filter((t) => t.date < days.first);
-  const lastDate = current.reduce((last, t) => (t.date > last ? t.date : last), days.first);
+  const { property, totals, topPages, topQueries } = reading;
+  const lastDay = lastSearchDay(totals, input.period);
+  if (lastDay === null) {
+    return unavailableSection(
+      source,
+      enabled
+        ? {
+            unavailable: `no finalized Search Console day is stored for ${property} in this period. Google finalizes data 2-3 days late.`,
+            retry: false,
+          }
+        : off,
+    );
+  }
+  const windowDays = searchWindowDays(input.period);
+  const windows = searchWindows(lastDay, windowDays);
+  const current = searchTraffic(windows.current, totals);
+  const previous = searchTraffic(windows.previous, totals);
+  const comparable = current.days === windowDays && previous.days === windowDays;
+  const comparison = comparable
+    ? `compared with ${previous.from} to ${previous.to}`
+    : `not compared with ${previous.from} to ${previous.to}, because ${current.days} and ${previous.days} of ${windowDays} days are stored`;
   return {
     source,
     status: "ok",
     note:
-      `Covers ${current.length} of ${days.count} days (last stored day ${lastDate}); Google finalizes data 2-3 days late and ` +
-      "omits days without data. Days are Pacific Time. Page and query rows need not add up to the totals.",
+      `Covers the latest ${windowDays} finalized days, ${current.from} to ${current.to}, ${comparison}. ` +
+      "Google finalizes data 2-3 days late and omits days without data. Days are Pacific Time. " +
+      "Page and query rows need not add up to the totals.",
     data: {
       property,
-      daysInPeriod: days.count,
-      lastDate,
-      current: searchTraffic(current),
-      previous: before.length > 0 ? searchTraffic(before) : null,
+      windowDays,
+      current,
+      previous: comparable ? previous : null,
       topPages: topPages.map(keyTraffic),
       topQueries: topQueries.map(keyTraffic),
     },
@@ -577,6 +656,9 @@ function searchConsoleSection(input: OutcomeReportInput): OutcomeReport["searchC
 function referringDomainsSection(input: OutcomeReportInput): OutcomeReport["referringDomains"] {
   const source =
     "referring_domain_snapshots (DataForSEO backlinks summary; job links:snapshot-referring-domains)";
+  if ("unavailable" in input.referringDomains) {
+    return unavailableSection(source, input.referringDomains);
+  }
   const { target } = input.referringDomains;
   const days = reportDays(input.period);
   const history = [...input.referringDomains.snapshots]
@@ -650,6 +732,21 @@ function spendSection(input: OutcomeReportInput): OutcomeReport["spend"] {
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
+export type RepairableSection = "leads" | "searchConsole" | "referringDomains";
+
+/** Sections that failed to load, as opposed to having no data, and may load later. */
+export function failedSections(input: OutcomeReportInput): RepairableSection[] {
+  const failed: RepairableSection[] = [];
+  if (input.leadAttempts.status === "no_data" && input.leadAttempts.reason === "query_failed") {
+    failed.push("leads");
+  }
+  for (const name of ["searchConsole", "referringDomains"] as const) {
+    const observations = input[name];
+    if ("unavailable" in observations && observations.retry) failed.push(name);
+  }
+  return failed;
+}
+
 export function buildOutcomeReport(input: OutcomeReportInput): OutcomeReport {
   const canonical = record(input.client.config).canonicalClientId;
   return {
@@ -672,6 +769,15 @@ export function buildOutcomeReport(input: OutcomeReportInput): OutcomeReport {
   };
 }
 
+/**
+ * Free text (a query is typed by a stranger) kept inside its own table cell.
+ * Backslashes go first: in a query that already holds one before a pipe, escaping
+ * the pipe alone would leave an escaped backslash and a live cell border.
+ */
+function cellText(value: string): string {
+  return value.replace(/\s+/g, " ").replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+}
+
 function searchKeyTable(title: string, rows: SearchKeyTraffic[]): string[] {
   if (rows.length === 0) return [];
   return [
@@ -679,8 +785,7 @@ function searchKeyTable(title: string, rows: SearchKeyTraffic[]): string[] {
     "|---|---|---|---|---|",
     ...rows.map(
       (r) =>
-        // A query is free text typed by a stranger: it may not open a new cell or row.
-        `| ${r.key.replace(/\s+/g, " ").replace(/\|/g, "\\|")} | ${r.clicks} | ${r.impressions} | ${cell(r.ctrPct)} | ${cell(r.averagePosition)} |`,
+        `| ${cellText(r.key)} | ${r.clicks} | ${r.impressions} | ${cell(r.ctrPct)} | ${cell(r.averagePosition)} |`,
     ),
     "",
   ];
@@ -688,12 +793,12 @@ function searchKeyTable(title: string, rows: SearchKeyTraffic[]): string[] {
 
 function searchConsoleLines(data: SearchConsoleOutcome): string[] {
   const line = (label: string, t: SearchTraffic) =>
-    `| ${label} | ${t.days} | ${t.clicks} | ${t.impressions} | ${cell(t.ctrPct)} | ${cell(t.averagePosition)} |`;
+    `| ${label} | ${t.from} to ${t.to} | ${t.days} | ${t.clicks} | ${t.impressions} | ${cell(t.ctrPct)} | ${cell(t.averagePosition)} |`;
   return [
-    "| Window | Days with data | Clicks | Impressions | CTR (%) | Position |",
-    "|---|---|---|---|---|---|",
-    line("This period", data.current),
-    ...(data.previous ? [line("Previous period", data.previous)] : []),
+    "| Window | Dates | Days with data | Clicks | Impressions | CTR (%) | Position |",
+    "|---|---|---|---|---|---|---|",
+    line(`Latest ${data.windowDays} days`, data.current),
+    ...(data.previous ? [line(`${data.windowDays} days before`, data.previous)] : []),
     "",
     ...searchKeyTable("Page", data.topPages),
     ...searchKeyTable("Query", data.topQueries),
