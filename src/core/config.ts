@@ -59,6 +59,18 @@ const envSchema = z.object({
   POSTHOG_API_URL: z.string().url(),
   POSTHOG_PERSONAL_API_KEY: z.string().min(1),
 
+  // Paid work: the weekly behavior report (one LLM call per client and week) for
+  // clients without a PostHog key of their own, whose data is read with the shared
+  // key. Their free data pull runs either way. A client with its own key gets the
+  // report whatever this says. Off unless "true" or "1".
+  BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED: z.preprocess(
+    blankToUndefined,
+    z
+      .enum(["true", "1", "false", "0"])
+      .default("false")
+      .transform((value) => value === "true" || value === "1"),
+  ),
+
   // DataForSEO
   DATAFORSEO_LOGIN: z.string().min(1),
   DATAFORSEO_PASSWORD: z.string().min(1),

@@ -187,6 +187,17 @@ describe("behavior:pull-engagement", () => {
     expect(text).not.toMatch(/properties\.\$(is_exit|session_duration|session_page_count|entry_)/);
   });
 
+  it("leaves out a session that ended or started on someone else's host", async () => {
+    await run("behavior:pull-engagement");
+    const [, sessions, landings] = state.posted;
+    expect(sessions.query).toContain("lower(domain(any(session.$exit_current_url))) AS exit_host");
+    expect(sessions.query).toContain("exit_host IN ({host_0}, {host_1})");
+    expect(landings.query).toContain(
+      "lower(domain(any(session.$entry_current_url))) AS landing_host",
+    );
+    expect(landings.query).toContain("landing_host IN ({host_0}, {host_1})");
+  });
+
   it("stores the rates under the page key an experiment compares with", async () => {
     state.answers = [
       [

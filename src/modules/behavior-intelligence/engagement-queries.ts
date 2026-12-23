@@ -19,6 +19,10 @@
  * loaded the page. A session PostHog has no such value for is left out of the rate;
  * when none has one, the query returns no row and the metric is stored as null.
  *
+ * A session can cross hosts that share a cookie, and a path alone does not say
+ * whose page it is. So the page a session ended or started on must be on one of the
+ * client's hosts too; a session that ended or started elsewhere is left out.
+ *
  * Pages are keyed by path without query or trailing slash, the form
  * `normalizePageKey` gives an experiment's page, so a stored rate can be found
  * again. Filtering and grouping use bound values only.
@@ -88,6 +92,7 @@ export function pageSessionsQuery(hosts: readonly string[]): HogQlQuery {
         ${pageKey("properties.$pathname")} AS page_path,
         $session_id AS session_key,
         ${pageKey("any(session.$exit_pathname)")} AS exit_path,
+        lower(domain(any(session.$exit_current_url))) AS exit_host,
         any(session.$session_duration) AS duration
       FROM events
       WHERE event = {pageview_event}
@@ -97,7 +102,7 @@ export function pageSessionsQuery(hosts: readonly string[]): HogQlQuery {
         AND timestamp > now() - interval 1 day
       GROUP BY page_path, session_key
     )
-    WHERE notEmpty(exit_path)
+    WHERE notEmpty(exit_path) AND exit_host IN (${host.placeholders})
     GROUP BY page_path
     HAVING sessions >= ${MIN_EXIT_SESSIONS}
     ORDER BY sessions DESC
@@ -120,6 +125,7 @@ export function landingPagesQuery(hosts: readonly string[]): HogQlQuery {
       SELECT
         $session_id AS session_key,
         ${pageKey("any(session.$entry_pathname)")} AS landing_path,
+        lower(domain(any(session.$entry_current_url))) AS landing_host,
         any(session.$is_bounce) AS is_bounce
       FROM events
       WHERE event = {pageview_event}
@@ -128,7 +134,9 @@ export function landingPagesQuery(hosts: readonly string[]): HogQlQuery {
         AND timestamp > now() - interval 1 day
       GROUP BY session_key
     )
-    WHERE notEmpty(landing_path) AND isNotNull(is_bounce)
+    WHERE notEmpty(landing_path)
+      AND landing_host IN (${host.placeholders})
+      AND isNotNull(is_bounce)
     GROUP BY landing_path
     HAVING sessions >= ${MIN_BOUNCE_SESSIONS}
     ORDER BY sessions DESC

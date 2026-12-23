@@ -88,11 +88,15 @@ export async function resolveAnalyticsScope(
  */
 export function hostFilter(hosts: readonly string[]): {
   sql: string;
+  /** The hosts as placeholders, to compare another host expression with. */
+  placeholders: string;
   values: Record<string, string>;
 } {
   const values = Object.fromEntries(hosts.map((host, index) => [`host_${index}`, host]));
-  const placeholders = Object.keys(values).map((name) => `{${name}}`);
-  return { sql: `lower(properties.$host) IN (${placeholders.join(", ")})`, values };
+  const placeholders = Object.keys(values)
+    .map((name) => `{${name}}`)
+    .join(", ");
+  return { sql: `lower(properties.$host) IN (${placeholders})`, placeholders, values };
 }
 
 /** The Query API address of a project (posthog.com/docs/api/queries). */

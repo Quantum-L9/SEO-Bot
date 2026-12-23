@@ -13,6 +13,13 @@ const state = vi.hoisted(() => ({
   queryResults: [] as unknown[][],
 }));
 
+const CLIENT = vi.hoisted(() => ({
+  id: "c-1",
+  domain: "site.example",
+  posthogProjectId: "7",
+  posthogApiKey: "fixture project key",
+}));
+
 vi.mock("../../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
@@ -38,7 +45,10 @@ vi.mock("../../../src/core/database/index.js", async () => {
   return {
     schema: { ...base, ...ext },
     getDb: () => ({
-      select: () => ({ from: result }),
+      select: () => ({
+        from: (table: unknown) =>
+          table === base.clients ? { where: () => ({ limit: async () => [CLIENT] }) } : result(),
+      }),
       insert: () => ({
         values: async (value: Record<string, unknown>) => {
           state.inserted.push(value);
@@ -128,14 +138,6 @@ describe("scroll depth is stored as a percent and judged as a fraction", () => {
   });
 
   it("stores PostHog's percent unchanged and null when no scroll event was captured", async () => {
-    state.rows = [
-      {
-        id: "c-1",
-        domain: "site.example",
-        posthogProjectId: "7",
-        posthogApiKey: "fixture project key",
-      },
-    ];
     state.queryResults = [
       [
         ["/a", 10, 8, 47.5],

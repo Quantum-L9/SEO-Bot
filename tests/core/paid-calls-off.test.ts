@@ -175,7 +175,14 @@ const contentPlan = {
     ],
   },
 };
-const page = { pagePath: "/", totalPageviews: 10, avgTimeOnPage: 5, avgScrollDepth: 0.5 };
+const page = {
+  pagePath: "/",
+  totalPageviews: 10,
+  avgTimeOnPage: 5,
+  avgScrollDepth: 0.5,
+  // Every read returns these rows, the client's own included: a client with its own key.
+  posthogApiKey: "phc_own",
+};
 const evidenceSummary = {
   client: { industry: "roofing", market: "TX" },
   opportunity: {

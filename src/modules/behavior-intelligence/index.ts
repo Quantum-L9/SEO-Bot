@@ -188,6 +188,22 @@ async function generateInsights(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
+
+  // A paid call. Reading clients with the shared key gave many more of them the
+  // data this report needs, and that alone must not start buying it for them.
+  const [client] = await db
+    .select({ posthogApiKey: schema.clients.posthogApiKey })
+    .from(schema.clients)
+    .where(eq(schema.clients.id, clientId))
+    .limit(1);
+  if (!client?.posthogApiKey?.trim() && !getConfig().BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED) {
+    logger.info(
+      { clientId, clientDomain },
+      "Behavior insights skipped: the client has no PostHog key of its own and BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED is off",
+    );
+    return;
+  }
+
   const notifications = getNotificationService();
 
   // Get last 7 days of engagement data
