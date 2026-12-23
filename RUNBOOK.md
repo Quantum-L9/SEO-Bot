@@ -65,6 +65,22 @@ Valid modules (the `TRIGGERABLE_JOBS` allow-list in `src/core/scheduler.ts`, sha
 
 `serp:execute-surpass-plans` is deliberately absent and ships disabled. It only records each surpass action as a proposal on `/dashboard/approvals`; it writes to no site, repository or deployment. Website-Bot owns site changes (AGENTS §9, ADR-0021).
 
+### Improvement proposals: from accepted to measured
+
+`/dashboard/approvals` shows three lists:
+
+1. **Pending Approvals.** *Accept for the next release* puts a proposal on the list Website-Bot can import. Nothing changes on the site.
+2. **Accepted, waiting for release.** Website-Bot imports these with `import-improvements.ts`; the change itself is an edit of the site specification. *Withdraw acceptance* returns one to the pending list, and an import made before that no longer counts. A red line says why a proposal cannot be imported; reject it or have it proposed again.
+3. **Released, being measured.** A production release that named the proposal was registered. `no_baseline` means there was no earlier production release to compare the page with. `operator_declared` means the page content cannot show the change (a new or removed page, a redirect, robots rules, loading speed), so your word is the only evidence.
+
+**After a rollback, press *Release withdrawn*.** SEO-Bot cannot see a rollback. The button stops the measurement of every proposal in that release and returns them to the waiting list. It is refused once the release has a verdict. The same release cannot claim those proposals again; the next one can.
+
+What registration answered for each proposal is in the log line `Named proposals checked`; the answers are listed in `docs/api/handoff-and-outcome-report.md`.
+
+### Page rates before and after this version
+
+Exit rate, bounce rate and time on page are read from PostHog's session data since the release that added bot-interop 1.10.0. Before it, every page got an exit rate of 0 that nobody had measured. Those rows stay in `page_engagement`. Page experiments ignore every row older than the client's first exit rate above 0, so a page change released in the first two weeks after the upgrade can end `inconclusive`. Averages over older rows, such as the exit-rate columns of `reporting.portfolio_benchmarks`, are too low for those months.
+
 ## Reporting SQL Plane
 
 Cross-client and cross-module questions go through the named-query gateway, not a database connection.
@@ -613,7 +629,7 @@ Keep credential planes separate (SEO-Bot#18 / #17):
 
 | Credential | Home | Notes |
 |---|---|---|
-| Per-client PostHog **project** key (`phc_*`) | DB `clients.posthog_api_key` | Tracking snippet + readiness gate; never returned by operator API |
+| Per-client PostHog **project** key (`phc_*`) | DB `clients.posthog_api_key` | Tracking snippet; never returned by operator API. Not needed to read a client: the shared key below is used |
 | Per-client PostHog **personal** key (`phx_*`) | Same column when tenant has its own PostHog org | Query API override via `resolvePostHogQueryApiKey` |
 | Shared `POSTHOG_PERSONAL_API_KEY` | Infisical + GitHub org/Actions secrets | Default Query API key for the shared self-hosted instance |
 | `NODE_AUTH_TOKEN` (GitHub Packages) | Agent: AWS `openclaw-igorbot/github#token` → env; CI: `GITHUB_TOKEN` with `packages: read` | Not committed; see `scripts/ensure-npm-auth.sh` |

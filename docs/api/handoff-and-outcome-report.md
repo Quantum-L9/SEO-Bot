@@ -4,7 +4,7 @@
 
 Contract: `@quantum-l9/bot-interop` `WebsiteFactoryHandoffV3` (`schema_version: "3.0"`),
 emitted by Website-Bot `src/stages/HandoffEmitterStage.ts`. Both repos vendor the same
-`packages/bot-interop` 1.3.0 sources.
+`packages/bot-interop` 1.10.0 sources.
 
 | Request part | Value | Checked by |
 |---|---|---|
@@ -12,6 +12,7 @@ emitted by Website-Bot `src/stages/HandoffEmitterStage.ts`. Both repos vendor th
 | `Idempotency-Key` | `contract_id` | 409 on mismatch |
 | body | sealed v3 handoff | `assertWebsiteFactoryHandoffV3` (digest-sealed); 400 on failure |
 | body `emitted_at` | ISO timestamp string | 400 if it is not a string, does not parse, or is more than 5 minutes ahead of the server clock (`error:"invalid emitted_at"` with a `detail`); nothing is stored |
+| body `release.ready_at` | UTC ISO timestamp, optional | 400 (`error:"invalid release.ready_at"`) if it is more than 5 minutes ahead of the server clock; nothing is stored |
 
 Outcomes:
 
@@ -76,6 +77,68 @@ Idempotency:
   and a repeat of the handoff queues what is still pending, under the same job ids and without
   probing GitHub. A newer handoff also queues pending paid baselines. A row registered before
   this record existed has nothing pending.
+
+### Release facts and accepted proposals (bot-interop 1.10.0)
+
+`release`, `improvement_refs` and `analytics` are optional. A handoff without them is handled as
+before and stores no new key.
+
+`improvement_refs` names the proposals the release contains. Each gets one answer in
+`improvements`, in the order they were sent: in the `201` acknowledgement, and in the `202` body
+beside `probes`.
+
+```json
+{ "proposal_id": "…", "outcome": "stamped", "detail": "no_baseline" }
+```
+
+The first check that fails is the answer:
+
+| Outcome | When |
+|---|---|
+| `unknown` | no such proposal on any site of this client, or not a site change. Another client's id answers the same |
+| `not_approved` | pending, rejected, or this release was withdrawn by the operator (`detail` says so) |
+| `changed_since_import` | the digest rebuilt from the row is not the one sent |
+| `not_production` | `release.target` is `preview` |
+| `accepted_after_release` | recorded or accepted after `ready_at` |
+| `already_stamped` / `released_elsewhere` | this contract, or another one, recorded it before |
+| `page_unchanged` | its page has the same `content_digest` as in the last production release |
+| `stamped` | recorded now. `detail` is absent when the page changed, else `no_baseline` or `operator_declared` |
+
+- A refused proposal never fails the registration. A malformed reference is a `400` and stores nothing.
+- The client row and the stamps are one transaction. A `202` stamps too: the site is live either way.
+- A repeat of a recorded handoff checks its proposals again and writes a missing stamp. It is
+  judged by the comparison made the first time.
+- A `409` stamps nothing. Neither does a different handoff with the stored one's `emitted_at`: it
+  is answered without `improvements`, and a repeat of it then answers them.
+- `operator_declared`: the proposal names no page, the page is new or gone in this release, or the
+  action does not show in page content (robots rules, redirects, canonical, sitemap, image alt text, speed).
+- Paths are compared without a trailing slash, query or fragment, and percent-decoded.
+
+`clients.config.last_production_release` holds the release later ones are compared with:
+`{contractId, readyAt, routes, comparison, withdrawn?}`. Only a production release that went live
+after the stored one replaces it.
+
+`analytics.project_id` is stored as the client's PostHog project when it has none. A different
+stored project is kept, and `clients.config.analytics_mapping.status` says `conflict`; the client's
+dashboard page shows it. `analytics.ingestion_host` is not stored and never queried.
+
+### `GET /api/build-intelligence/improvement-proposals`
+
+Accepted proposals of one client that wait for a release. Machine surface: `SEO_BOT_API_KEY` only.
+It changes no row.
+
+| Query | Default | Notes |
+|---|---|---|
+| `client_id` | required | the canonical client id (`client.id` of the handoff) |
+| `limit` | 50 | 1 to 100 |
+| `cursor` | none | `next_cursor` of the page before |
+
+`200`: `{contract_digest, client_id, listed_at, proposals, next_cursor?}`, oldest acceptance first.
+`proposals` are sealed `l9.improvement-proposal/v1` documents and can be empty. `400`
+`{error, code:"invalid_request", detail}`; `404` `{error, code:"unknown_client"}`; `401` without the key.
+
+A page can hold fewer proposals than `limit` while `next_cursor` is present: a proposal the
+contract cannot express is left out, logged with its id and reason, and marked on the approvals page.
 
 ## 2. Client outcome report
 
