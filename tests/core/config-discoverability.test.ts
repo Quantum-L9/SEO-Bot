@@ -50,6 +50,20 @@ describe("discoverability config", () => {
     expect(config.SEARCH_SUBMISSION_MAX_URLS).toBe(100);
   });
 
+  it("caps scheduled SERP keywords at 100 by default and refuses a cap below 1", async () => {
+    expect((await loadWith({})).SERP_MAX_KEYWORDS_PER_RUN).toBe(100);
+    expect((await loadWith({ SERP_MAX_KEYWORDS_PER_RUN: "20" })).SERP_MAX_KEYWORDS_PER_RUN).toBe(
+      20,
+    );
+    await expect(loadWith({ SERP_MAX_KEYWORDS_PER_RUN: "0" })).rejects.toThrow();
+  });
+
+  it("no longer carries REQUIRE_APPROVAL_ONLY_FOR, which nothing enforced", async () => {
+    const config = await loadWith({ REQUIRE_APPROVAL_ONLY_FOR: "critical" });
+    expect(config).not.toHaveProperty("REQUIRE_APPROVAL_ONLY_FOR");
+    expect(config.AUTO_EXECUTE_THRESHOLD).toBe("high");
+  });
+
   it("alerts on certificate expiry at 21 days and escalates at 7 by default (F-012)", async () => {
     const defaults = await loadWith({});
     expect(defaults.DISCOVERABILITY_CERT_WARN_DAYS).toBe(21);

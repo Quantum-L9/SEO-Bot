@@ -68,6 +68,9 @@ const envSchema = z.object({
   // so a blank, non-numeric, or non-positive deployment value fails at startup
   // rather than reaching axios as NaN and failing every provider request.
   DATAFORSEO_TIMEOUT_MS: z.coerce.number().int().positive().default(90_000),
+  // Cap on keywords per client in one scheduled run of serp:check-rankings and
+  // of serp:competitor-analysis. Dropped keywords are named in a warning.
+  SERP_MAX_KEYWORDS_PER_RUN: z.coerce.number().int().min(1).max(1000).default(100),
 
   // Google APIs
   PAGESPEED_API_KEY: z.string().min(1),
@@ -253,19 +256,21 @@ const envSchema = z.object({
   DEFAULT_CLIENT_WEEKLY_CEILING: z.coerce.number().default(100.0),
   GLOBAL_MONTHLY_HARD_CEILING: z.coerce.number().default(2000.0),
   SURGE_THRESHOLD: z.coerce.number().default(0.6),
+  // The client and global ceilings and the daily cap also bound DataForSEO calls,
+  // in builds and in scheduled jobs (src/build-intelligence/spend-ledger.ts).
   // Optional hard daily LLM spend cap (USD). When set, execute() defers tasks
   // once the day's recorded spend reaches this value. Unset = no daily cap
   // (the router's weekly/monthly/global ceilings still apply).
   DAILY_SPEND_CAP: z.coerce.number().optional(),
 
   // Execution Policy
+  // The highest risk level that may run without approval. It only tightens:
+  // critical actions, and the outreach and publishing classes in
+  // src/core/execution-policy.ts, need approval at every value.
   AUTO_EXECUTE_THRESHOLD: z.enum(["low", "medium", "high"]).default("high"),
 
   // Site target (C-01 / GAP-08). The site-source write transport is retired in
   // code (AGENTS §9): SEO-Bot records improvement proposals only, and site source
-  // The highest risk level that may run without approval. It only tightens:
-  // critical actions, and the outreach and publishing classes in
-  // src/core/execution-policy.ts, need approval at every value.
   // is owned and mutated only by Website-Bot. WEBSITE_BOT_REPO and
   // SITE_SOURCE_BRANCH still name the target on those proposal records; no key
   // here enables a write, and SITE_DEPLOY_DRY_RUN no longer switches anything

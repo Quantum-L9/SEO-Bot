@@ -38,10 +38,14 @@ import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
+import type { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
+import { failOnSpendRefusal, scheduledDataForSeo } from "../../services/scheduled-dataforseo.js";
 import { LINK_VELOCITY, velocityRunLimit } from "./velocity.js";
 
 const logger = createModuleLogger("link-building");
+
+const DISCOVER_JOB = "links:discover-prospects";
 
 // ─── Safety Controls ─────────────────────────────────────────────────────────
 
@@ -102,6 +106,7 @@ async function findEmail(domain: string): Promise<{ email: string | null; name: 
 // ─── DataForSEO Backlink Prospect Discovery ──────────────────────────────────
 
 async function discoverBacklinkProspects(
+  dataForSeo: DataForSeoClient,
   competitorDomain: string,
   clientDomain: string,
 ): Promise<
@@ -113,31 +118,13 @@ async function discoverBacklinkProspects(
     tactic: LinkTactic;
   }>
 > {
-  const config = getConfig();
-  const auth = Buffer.from(`${config.DATAFORSEO_LOGIN}:${config.DATAFORSEO_PASSWORD}`).toString(
-    "base64",
-  );
-
   try {
     // Get competitor's backlinks that client doesn't have
-    const response = await axios.post(
-      "https://api.dataforseo.com/v3/backlinks/backlinks/live",
-      [
-        {
-          target: competitorDomain,
-          mode: "as_is",
-          limit: 50,
-          order_by: ["rank,desc"],
-          filters: [["dofollow", "=", true], "and", ["rank", ">=", SAFETY.minDomainRating]],
-        },
-      ],
-      {
-        headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json" },
-        timeout: 30000,
-      },
-    );
-
-    const items = response.data.tasks?.[0]?.result?.[0]?.items || [];
+    const items = await dataForSeo.getDofollowBacklinks({
+      domain: competitorDomain,
+      minRank: SAFETY.minDomainRating,
+      limit: 50,
+    });
 
     return items
       .filter((item: Record<string, unknown>) => {
@@ -153,6 +140,7 @@ async function discoverBacklinkProspects(
       }))
       .slice(0, 20);
   } catch (error: unknown) {
+    failOnSpendRefusal(error, `backlinks of ${competitorDomain} not read`);
     logger.error(
       { competitorDomain, error: error instanceof Error ? error.message : String(error) },
       "Backlink discovery failed",
@@ -209,10 +197,11 @@ async function discoverProspects(job: Job): Promise<void> {
 
   logger.info({ clientDomain, competitorCount: competitors.length }, "Discovering link prospects");
 
+  const dataForSeo = scheduledDataForSeo(clientId, DISCOVER_JOB);
   let totalProspects = 0;
 
   for (const comp of competitors) {
-    const prospects = await discoverBacklinkProspects(comp.domain, clientDomain);
+    const prospects = await discoverBacklinkProspects(dataForSeo, comp.domain, clientDomain);
 
     for (const prospect of prospects) {
       // Check if already in DB
@@ -438,7 +427,7 @@ Write the outreach email:`,
 // ─── Register Handlers ───────────────────────────────────────────────────────
 
 export function registerLinkHandlers(scheduler: Scheduler): void {
-  scheduler.registerHandler("links:discover-prospects", discoverProspects);
+  scheduler.registerHandler(DISCOVER_JOB, discoverProspects);
   scheduler.registerHandler("links:process-outreach", processOutreach);
   logger.info("Link Building handlers registered");
 }

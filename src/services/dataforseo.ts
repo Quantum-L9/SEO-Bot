@@ -21,6 +21,7 @@
  *   - getRankings(...)        client-vs-competitor view used by scheduled jobs.
  *   - getPageContent(...)     deterministic on-page content metrics.
  *   - getBacklinkProfile(...) backlink summary metrics.
+ *   - getDofollowBacklinks(...) a domain's highest-ranked dofollow backlinks.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -283,6 +284,12 @@ export const DATAFORSEO_PRICE_TABLE = {
       unit: "per task + $0.000036 per row; the row count is not known before the call, so it is unpriced",
       source: "https://dataforseo.com/pricing/backlinks/backlinks",
     },
+    "/backlinks/backlinks/live": {
+      base_usd: 0.024,
+      row_usd: 0.000036,
+      unit: "per task + $0.000036 per row, the same Backlinks API rate; the request's `limit` bounds the rows, and without a limit it is unpriced",
+      source: "https://dataforseo.com/pricing/backlinks/backlinks",
+    },
   },
 } as const;
 
@@ -350,6 +357,13 @@ function instantPageUsd(task: Record<string, unknown>): number {
   return usd + extraParsingUsd(task);
 }
 
+/** Priced at its row limit: the most rows the call can return and bill. */
+function backlinksTaskUsd(task: Record<string, unknown>): number | null {
+  if (typeof task.limit !== "number" || !(task.limit > 0)) return null;
+  const price = DATAFORSEO_PRICE_TABLE.endpoints["/backlinks/backlinks/live"];
+  return price.base_usd + price.row_usd * task.limit;
+}
+
 function extraParsingUsd(task: Record<string, unknown>): number {
   return (
     (task.enable_content_parsing === true ? 0.00015 : 0) +
@@ -369,6 +383,7 @@ export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): n
     let usd: number | null;
     if (endpoint === "/serp/google/organic/live/advanced") usd = organicTaskUsd(task);
     else if (endpoint === "/on_page/instant_pages") usd = instantPageUsd(task);
+    else if (endpoint === "/backlinks/backlinks/live") usd = backlinksTaskUsd(task);
     else usd = null;
     if (usd === null) return null;
     total += usd;
@@ -819,6 +834,34 @@ export class DataForSeoClient {
       referringDomains: data.referring_domains || 0,
       domainRating: data.rank || 0,
     };
+  }
+
+  /**
+   * A domain's dofollow backlinks at or above `minRank`, highest rank first, as
+   * the provider returned them. A failed task throws; it is never "no backlinks".
+   */
+  async getDofollowBacklinks(params: {
+    domain: string;
+    minRank: number;
+    limit: number;
+  }): Promise<Array<Record<string, unknown>>> {
+    const result = await this.request("/backlinks/backlinks/live", [
+      {
+        target: params.domain,
+        mode: "as_is",
+        limit: params.limit,
+        order_by: ["rank,desc"],
+        filters: [["dofollow", "=", true], "and", ["rank", ">=", params.minRank]],
+      },
+    ]);
+    const task = result.tasks?.[0];
+    if (task?.status_code !== undefined && task.status_code !== 20000) {
+      throw new DataForSeoTaskError(
+        `DataForSEO task error for backlinks of "${params.domain}": ${task.status_message ?? "unknown"} (status ${task.status_code})`,
+        task.status_code,
+      );
+    }
+    return (task?.result?.[0]?.items ?? []) as unknown as Array<Record<string, unknown>>;
   }
 
   async getPageContent(url: string): Promise<{

@@ -14,15 +14,20 @@
  *   DataForSeoClient, whether the ranking URL for each tracked keyword sits on
  *   the production origin. A ranking URL on another host (a stale site, an
  *   old domain) is the search-side symptom of a canonical-origin mismatch.
- *   Disabled by default; keyword count is capped and DataForSeoClient keeps
- *   its own per-query call cap.
+ *   Disabled by default; keyword count is capped, DataForSeoClient keeps its
+ *   own per-query call cap, and every call is reserved on the spend ledger.
  */
 
 import type { Job } from "bullmq";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
-import { DataForSeoClient } from "../../services/dataforseo.js";
+import type { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
+import {
+  capScheduledKeywords,
+  failOnSpendRefusal,
+  scheduledDataForSeo,
+} from "../../services/scheduled-dataforseo.js";
 import {
   createSubmissionAdapters,
   type SearchSubmissionAdapter,
@@ -99,12 +104,24 @@ async function rankMonitor(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId || !capabilityGate(job.data, "rank_monitor")) return;
   const target = monitoringTargetFromClient(clientDomain, clientConfig);
-  const result = await monitorProductionOriginRankings(
-    target.productionOrigin,
-    trackedKeywords(clientConfig),
-    getConfig().DISCOVERABILITY_MAX_KEYWORDS,
-    new DataForSeoClient(),
-  );
+  const max = getConfig().DISCOVERABILITY_MAX_KEYWORDS;
+  const keywords = capScheduledKeywords(
+    trackedKeywords(clientConfig).map((keyword) => ({ keyword })),
+    max,
+    { clientId, jobName: RANK_MONITOR_JOB, setting: "DISCOVERABILITY_MAX_KEYWORDS" },
+  ).map((k) => k.keyword);
+  let result: RankMonitorResult;
+  try {
+    result = await monitorProductionOriginRankings(
+      target.productionOrigin,
+      keywords,
+      max,
+      scheduledDataForSeo(clientId, RANK_MONITOR_JOB),
+    );
+  } catch (error: unknown) {
+    failOnSpendRefusal(error, "rank origin check incomplete, nothing reported");
+    throw error;
+  }
   logger.info(
     { clientId, origin: result.origin, observations: result.observations.length },
     "Rank origin check",

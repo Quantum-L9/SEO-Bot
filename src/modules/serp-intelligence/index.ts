@@ -24,12 +24,17 @@
 
 import type { Job } from "bullmq";
 import { and, desc, eq } from "drizzle-orm";
+import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
-import { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
+import {
+  capScheduledKeywords,
+  failOnSpendRefusal,
+  scheduledDataForSeo,
+} from "../../services/scheduled-dataforseo.js";
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
 import { registerDiscoverabilitySerpHandlers } from "./discoverability-monitor.js";
 
@@ -39,6 +44,27 @@ const logger = createModuleLogger("serp-intelligence");
 // The single DataForSEO client now lives in src/services/dataforseo.ts (one
 // implementation, reused by the build-time CompetitiveLandscape producer). The
 // scheduled getRankings/getPageContent/getBacklinkProfile behavior is unchanged.
+// Scheduled jobs build it through src/services/scheduled-dataforseo.ts, so every
+// call is reserved on the spend ledger before it is sent.
+
+const RANKINGS_JOB = "serp:check-rankings";
+const COMPETITOR_JOB = "serp:competitor-analysis";
+
+/**
+ * Keywords analysed for a client that has no critical or high keyword (a site
+ * handoff registers every keyword as medium). Three, because the weekly surpass
+ * plan reads at most three pending gaps per client.
+ */
+export const UNRANKED_COMPETITOR_KEYWORDS = 3;
+
+/**
+ * The keywords competitor analysis covers: every critical and high one, or,
+ * when there is none, the first UNRANKED_COMPETITOR_KEYWORDS in existing order.
+ */
+export function competitorAnalysisKeywords(keywords: TargetKeyword[]): TargetKeyword[] {
+  const ranked = keywords.filter((k) => k.priority === "critical" || k.priority === "high");
+  return ranked.length > 0 ? ranked : keywords.slice(0, UNRANKED_COMPETITOR_KEYWORDS);
+}
 
 // ─── Handler: Check Rankings (ZERO TOKENS) ───────────────────────────────────
 
@@ -47,13 +73,17 @@ async function checkRankings(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const client = new DataForSeoClient();
+  const client = scheduledDataForSeo(clientId, RANKINGS_JOB);
   const notifications = getNotificationService();
-  const keywords = clientConfig?.targetKeywords || [];
+  const keywords: TargetKeyword[] = capScheduledKeywords(
+    clientConfig?.targetKeywords || [],
+    getConfig().SERP_MAX_KEYWORDS_PER_RUN,
+    { clientId, jobName: RANKINGS_JOB, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
+  );
 
   logger.info({ clientDomain, keywordCount: keywords.length }, "Checking rankings");
 
-  for (const kw of keywords) {
+  for (const [index, kw] of keywords.entries()) {
     try {
       const result = await client.getRankings(kw.keyword, clientDomain);
 
@@ -112,6 +142,7 @@ async function checkRankings(job: Job): Promise<void> {
       // Rate limit: 1 request per 2 seconds
       await new Promise((resolve) => setTimeout(resolve, 2000));
     } catch (error: unknown) {
+      failOnSpendRefusal(error, `${index} of ${keywords.length} keywords checked`);
       logger.error(
         { keyword: kw.keyword, error: error instanceof Error ? error.message : String(error) },
         "Failed to check ranking",
@@ -129,15 +160,16 @@ async function analyzeCompetitors(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
-  const dataForSeo = new DataForSeoClient();
-  const keywords =
-    clientConfig?.targetKeywords?.filter(
-      (k: TargetKeyword) => k.priority === "critical" || k.priority === "high",
-    ) || [];
+  const dataForSeo = scheduledDataForSeo(clientId, COMPETITOR_JOB);
+  const keywords = capScheduledKeywords(
+    competitorAnalysisKeywords(clientConfig?.targetKeywords || []),
+    getConfig().SERP_MAX_KEYWORDS_PER_RUN,
+    { clientId, jobName: COMPETITOR_JOB, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
+  );
 
   logger.info({ clientDomain, keywordCount: keywords.length }, "Analyzing competitors");
 
-  for (const kw of keywords) {
+  for (const [index, kw] of keywords.entries()) {
     try {
       // Get current SERP state
       const serp = await dataForSeo.getRankings(kw.keyword, clientDomain);
@@ -197,6 +229,7 @@ serp_features (featured snippets, PAA, etc.)`,
 
       await new Promise((resolve) => setTimeout(resolve, 3000));
     } catch (error: unknown) {
+      failOnSpendRefusal(error, `${index} of ${keywords.length} keywords analysed`);
       logger.error(
         { keyword: kw.keyword, error: error instanceof Error ? error.message : String(error) },
         "Competitor analysis failed",
@@ -332,8 +365,8 @@ Generate a brief HTML report.`,
 // ─── Register Handlers ───────────────────────────────────────────────────────
 
 export function registerSerpHandlers(scheduler: Scheduler): void {
-  scheduler.registerHandler("serp:check-rankings", checkRankings);
-  scheduler.registerHandler("serp:competitor-analysis", analyzeCompetitors);
+  scheduler.registerHandler(RANKINGS_JOB, checkRankings);
+  scheduler.registerHandler(COMPETITOR_JOB, analyzeCompetitors);
   scheduler.registerHandler("serp:generate-surpass-plan", generateSurpassPlan);
   scheduler.registerHandler("reports:weekly-summary", generateWeeklyReport);
   registerDiscoverabilitySerpHandlers(scheduler);

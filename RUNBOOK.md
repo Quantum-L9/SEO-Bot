@@ -191,6 +191,27 @@ To stop the plane spending tokens entirely, unset `INTELLIGENCE_LLM_PLANNING_ENA
 
 To slow the plane globally instead, lower `INTELLIGENCE_MAX_ACTIONS_PER_RUN` (0 stops proposals entirely, leaving observation and measurement running) or raise `INTELLIGENCE_MIN_OPPORTUNITY_SCORE`.
 
+### A scheduled job stopped on a spend limit
+
+`serp:check-rankings`, `serp:competitor-analysis`, `links:discover-prospects` and
+`serp:discoverability-rank-monitor` reserve every DataForSEO call on the spend
+ledger. When a limit refuses a call, the job stops, is not retried, and is
+recorded as failed with the limit's name:
+
+```sql
+SELECT job_name, client_id, completed_at, error
+FROM job_executions
+WHERE status = 'failed' AND error LIKE '%Job stopped:%'
+ORDER BY completed_at DESC;
+```
+
+The limits are `DEFAULT_CLIENT_WEEKLY_CEILING`, `DEFAULT_CLIENT_MONTHLY_BUDGET`,
+`GLOBAL_MONTHLY_HARD_CEILING` and, when set, `DAILY_SPEND_CAP`. Work done before
+the refusal is kept, and the job runs again at its next scheduled time.
+
+One job's spend for a week reads from
+`GET /api/build-intelligence/build-spend?client_id=<id>&build_id=scheduled:<job>:<year>-W<week>`.
+
 ### The approval queue is filling up
 
 Fingerprint suppression (`INTELLIGENCE_SIGNAL_COOLDOWN_DAYS`, default 7) should stop an unchanged problem regenerating every cycle. If the queue is still growing:
@@ -396,6 +417,10 @@ Only after Phase 3 has produced measured outcomes you trust:
 INTELLIGENCE_ALLOW_OUTREACH_ROUTING=true
 ```
 
+An outreach proposal still waits on `/dashboard/approvals`. The flag lets the
+lifecycle sweep queue `links:process-outreach` once an operator approves it. The
+job drafts pitches and sends no email.
+
 Leave these as they are. SEO-Bot has no site-source write path to enable
 (AGENTS §9, ADR-0021): neither value switches a write on, and
 `SITE_DEPLOY_DRY_RUN` no longer switches anything:
@@ -417,10 +442,6 @@ anonymity floor.
 DATABASE_URL=postgres://... npx tsx scripts/intelligence/verify-invariants.ts
 # or, from a checkout with the env already loaded:
 npm run verify:intelligence
-An outreach proposal still waits on `/dashboard/approvals`. The flag lets the
-lifecycle sweep queue `links:process-outreach` once an operator approves it. The
-job drafts pitches and sends no email.
-
 ```
 
 Every invariant is phrased so that **rows mean a violation** — there is no
@@ -513,6 +534,8 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `OPENAI_API_KEY` | Yes | LLM strategic reasoning |
 | `DATAFORSEO_LOGIN` | Yes | SERP tracking and competitor analysis |
 | `DATAFORSEO_PASSWORD` | Yes | SERP tracking and competitor analysis |
+| `SERP_MAX_KEYWORDS_PER_RUN` | No | Default `100` (1-1000). Keywords per client in one run of `serp:check-rankings` and of `serp:competitor-analysis`; dropped keywords are named in a warning |
+| `AUTO_EXECUTE_THRESHOLD` | No | Default `high`. Highest risk level that runs without approval (`low`, `medium`, `high`). Only tightens: critical actions, outreach, and publishing or rewriting content always need approval |
 | `HUNTER_API_KEY` | No | Email extraction for link building |
 | `POSTHOG_API_URL` | Yes | Self-hosted PostHog base URL (Query API) |
 | `POSTHOG_PERSONAL_API_KEY` | Yes | Shared PostHog **personal** key (`phx_*`) for HogQL / Query API |

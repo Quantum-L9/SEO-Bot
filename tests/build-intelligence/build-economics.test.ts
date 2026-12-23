@@ -143,11 +143,18 @@ describe("DataForSEO price table (official pricing, retrieved 2026-12-04)", () =
         { url: "https://a.example/", load_resources: true },
       ]),
     ).toBe(0.00045);
+    // Backlinks: $0.024 per task + $0.000036 per row, at the request's row limit.
+    expect(
+      estimateDataForSeoCostUsd("/backlinks/backlinks/live", [{ target: "a.example", limit: 50 }]),
+    ).toBe(0.0258);
   });
 
   it("returns null where the price cannot be bounded in advance", () => {
     expect(
       estimateDataForSeoCostUsd("/backlinks/summary/live", [{ target: "a.example" }]),
+    ).toBeNull();
+    expect(
+      estimateDataForSeoCostUsd("/backlinks/backlinks/live", [{ target: "a.example" }]),
     ).toBeNull();
     expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", max_crawl_pages: 3 }])).toBeNull();
     expect(estimateDataForSeoCostUsd("/keywords_data/google/search_volume/live", [{}])).toBeNull();
