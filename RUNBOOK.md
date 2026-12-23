@@ -30,7 +30,8 @@ A site released by Website-Bot on a `*.vercel.app` address has one client row un
 
 - Import accepted proposals again after the move. An import made before it answers `changed_since_import`, and the proposal stays on the waiting list.
 - A production release that names a `*.vercel.app` address of the same Vercel project counts for the row on the real domain, which keeps it. This covers late retries and a release sent before the domain served it.
-- A release of the real domain that is older than the last one registered is answered as superseded.
+- A release of the real domain that is older than the last production release registered is answered as superseded.
+- A preview never changes the row of the live site.
 
 The row does **not** move, and the real domain gets a row of its own with its own paid first checks, when any of these holds:
 

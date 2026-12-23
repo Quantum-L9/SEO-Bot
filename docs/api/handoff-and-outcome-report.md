@@ -45,10 +45,11 @@ Idempotency:
   with everything a re-handoff stores, if no row has that domain and exactly one active row has the
   same `client.id`, `site.repository.full_name` and Vercel project and a `*.vercel.app` domain. Of
   several such rows the one that records a production release counts. It is a re-handoff of a known
-  client, so no paid baseline is queued, and one older than the row's own is superseded (409).
+  client, so no paid baseline is queued, and one older than the row's own production release is
+  superseded (409).
   `clients.config.former_addresses` records `{host, movedAt, contractId}`. Anything else gets a row
   of its own.
-- A handoff that names a `*.vercel.app` address is one for the row on the real domain, which keeps
+- A handoff that names a `*.vercel.app` address, and is not a preview, is one for the row on the real domain, which keeps
   that domain, when it names a former address of that row, or is a production release of the same
   Vercel project. A preview gets a row of its own.
 - `clients.config` is **merged** (`config || excluded.config`): handoff-owned keys are

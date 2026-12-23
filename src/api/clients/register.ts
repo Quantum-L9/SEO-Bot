@@ -341,8 +341,9 @@ const only = <T>(items: readonly T[]): T | undefined => (items.length === 1 ? it
  * A handoff may also name a `*.vercel.app` address of a site whose row is on its
  * real domain: a late retry after the move, or a production release sent before
  * the domain served it. It is a handoff for that row, which keeps its real
- * address; a new row would be the same duplicate the other way round. So is a
- * release older than the row's own: it is answered as superseded.
+ * address; a new row would be the same duplicate the other way round. A preview
+ * never is one: it must not overwrite what is recorded of the live site. A
+ * release older than the row's own production release is answered as superseded.
  */
 async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promise<Site> {
   const [row] = await getDb()
@@ -372,13 +373,14 @@ async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promis
   });
 
   if (provisional) {
+    if (contract.release?.target === "preview") return { domain: named };
     const host = bareHost(named);
     const moved = only(
       ofRepository.filter(
         ({ config }) => host !== null && formerHosts(config[FORMER_ADDRESSES_KEY]).includes(host),
       ),
     );
-    // Not a preview: it gets a row of its own, and a Vercel project is one site.
+    // A Vercel project is one site.
     const established =
       contract.release?.target === "production"
         ? only(
@@ -401,7 +403,10 @@ async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promis
     only(waiting.filter(({ config }) => asRecord(config.last_production_release) !== undefined));
   if (!site) return { domain: named };
   if (handoffRecency(contract, site.config) === "older") {
-    return { existing: site, domain: site.domain };
+    // Newer than this release, but perhaps only a preview: then the site has no row yet.
+    return asRecord(site.config.last_production_release)
+      ? { existing: site, domain: site.domain }
+      : { domain: named };
   }
   return { existing: site, domain: named, movedFrom: site.domain };
 }

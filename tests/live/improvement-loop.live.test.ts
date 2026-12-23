@@ -1026,6 +1026,58 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       expect(paid()).toEqual([]);
     });
 
+    it("registers a late production release when only a preview was registered since", async () => {
+      await getDb().delete(clients).where(eq(clients.id, site));
+      const preview = handoff({
+        build: "b2",
+        readyAt: T3,
+        domain: "acme-git-topic.vercel.app",
+        target: "preview",
+      });
+      expect((await register(preview)).statusCode).toBe(201);
+      expect((await register(real())).statusCode).toBe(201);
+      expect((await rows()).map((row) => row.domain).sort()).toEqual([
+        "acme-git-topic.vercel.app",
+        REAL,
+      ]);
+    });
+
+    it("never writes a preview over the live site's row", async () => {
+      expect((await register(real())).statusCode).toBe(201);
+      const [live] = await rows();
+      const preview = handoff({
+        build: "b2",
+        readyAt: T3,
+        domain: PROVISIONAL,
+        target: "preview",
+      });
+      expect((await register(preview)).statusCode).toBe(201);
+      const after = await rows();
+      expect(after).toHaveLength(2);
+      expect(after).toContainEqual(live);
+    });
+
+    it.each([
+      ["whose row is inactive", { active: false }],
+      ["whose row names no Vercel project", { project: null }],
+      ["whose row names another Vercel project", { project: "prj_other" }],
+    ])("gives a vercel.app release of a client %s a row of its own", async (_name, change) => {
+      expect((await register(real())).statusCode).toBe(201);
+      const set =
+        "active" in change
+          ? { active: change.active }
+          : {
+              config: sql`jsonb_set(${clients.config}, '{site_deployment,vercelProjectId}', ${JSON.stringify(change.project)}::jsonb)`,
+            };
+      await getDb().update(clients).set(set).where(eq(clients.id, site));
+      const before = await rows();
+      const elsewhere = handoff({ build: "b2", readyAt: T3, domain: "acme-team.vercel.app" });
+      expect((await register(elsewhere)).statusCode).toBe(201);
+      const after = await rows();
+      expect(after).toHaveLength(2);
+      expect(after).toContainEqual(before[0]);
+    });
+
     it("moves the production row, not a preview's row beside it", async () => {
       const preview = await addClient("acme-git-topic.vercel.app", "acme", {
         site_deployment: { websiteBotRepo: REPO },
