@@ -8,7 +8,8 @@
  * PostHog credential planes (SEO-Bot#18).
  *
  * 1. Per-client project key — `clients.posthog_api_key` (usually `phc_*`):
- *    ingestion / tracking snippet + "PostHog configured" gate.
+ *    ingestion / tracking snippet. No reader requires one: whether a client can be
+ *    queried is decided on the resolved query key (analytics-scope.ts).
  * 2. Shared query key — `POSTHOG_PERSONAL_API_KEY` (`phx_*`): HogQL / Query API
  *    against the self-hosted instance (org secret + Infisical, not per-repo git).
  *

@@ -128,11 +128,18 @@ describe("scroll depth is stored as a percent and judged as a fraction", () => {
   });
 
   it("stores PostHog's percent unchanged and null when no scroll event was captured", async () => {
-    state.rows = [{ id: "c-1", posthogProjectId: "7", posthogApiKey: "fixture project key" }];
+    state.rows = [
+      {
+        id: "c-1",
+        domain: "site.example",
+        posthogProjectId: "7",
+        posthogApiKey: "fixture project key",
+      },
+    ];
     state.queryResults = [
       [
-        ["https://site.example/a", 10, 8, 60, 47.5],
-        ["https://site.example/b", 9, 7, 50, null],
+        ["/a", 10, 8, 47.5],
+        ["/b", 9, 7, null],
       ],
     ];
     await run("behavior:pull-engagement");
