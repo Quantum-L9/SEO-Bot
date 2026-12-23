@@ -179,7 +179,6 @@ describe("source invariant — no SEO-Bot path writes customer site source", () 
     })),
   );
 
-  const GITHUB_REPO_API = /api\.github\.com\/repos\//;
   // A contents endpoint, written literally or as a template (`/contents/${path}`).
   const CONTENTS_ENDPOINT = /\/contents(?:\/|\b)/;
   const NON_GET_CALL = /\.\s*(?:put|post|patch|delete)\s*\(/i;
@@ -205,7 +204,7 @@ describe("source invariant — no SEO-Bot path writes customer site source", () 
       .filter(
         (f) =>
           CONTENTS_ENDPOINT.test(f.code) &&
-          (GITHUB_REPO_API.test(f.code) || /\/repos\//.test(f.code)) &&
+          /\/repos\//.test(f.code) &&
           (NON_GET_CALL.test(f.code) || NON_GET_METHOD.test(f.code)),
       )
       .map((f) => f.name);

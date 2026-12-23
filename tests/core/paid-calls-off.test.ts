@@ -30,9 +30,10 @@ const state = vi.hoisted(() => ({
 
 vi.mock("axios", () => {
   const answer = async (url: string) => {
-    state.hosts.push(new URL(url).hostname);
-    if (url.includes("hunter.io")) return { data: { data: { emails: [] } } };
-    if (url.includes("perplexity")) return { data: { choices: [], citations: [] } };
+    const host = new URL(url).hostname;
+    state.hosts.push(host);
+    if (host === "api.hunter.io") return { data: { data: { emails: [] } } };
+    if (host === "api.perplexity.ai") return { data: { choices: [], citations: [] } };
     const items = [
       {
         type: "organic",

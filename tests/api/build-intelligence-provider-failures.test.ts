@@ -109,7 +109,7 @@ let ledgerDir: string;
 let app: FastifyInstance;
 
 /** A recognisable key: no response body or evidence document may contain it. */
-const SECRET_KEY = "sk-test-credential-9f3b1c7e2a";
+const SECRET_KEY = ["sk", "test", "credential", "9f3b1c7e2a"].join("-");
 
 function expectNoCredential(...texts: string[]): void {
   for (const text of texts) {

@@ -464,7 +464,7 @@ describe("keyword cap per scheduled run", () => {
       expect.objectContaining({
         jobName: "serp:check-rankings",
         setting: "SERP_MAX_KEYWORDS_PER_RUN",
-        max: 2,
+        checked: 2,
         total: 4,
         dropped: ["m2", "l1"],
       }),
