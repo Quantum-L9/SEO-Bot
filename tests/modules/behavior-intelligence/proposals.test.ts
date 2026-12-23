@@ -9,14 +9,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const inserted = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+const pending = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock("../../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 vi.mock("../../../src/core/config.js", () => ({ getConfig: () => ({}) }));
 vi.mock("../../../src/llm/module-calls.js", () => ({ extractJson: vi.fn() }));
-vi.mock("../../../src/core/database/index.js", () => ({
-  schema: { actionLog: { id: "al.id" } },
+vi.mock("../../../src/core/database/index.js", async () => ({
+  schema: await import("../../../src/core/database/schema-extensions.js"),
   getDb: () => ({
+    select: () => ({ from: () => ({ where: async () => pending }) }),
     insert: () => ({
       values: (value: Record<string, unknown>) => {
         inserted.push(value);
@@ -53,6 +55,7 @@ const recommendation = (options: ReturnType<typeof option>[]) => ({
 
 beforeEach(() => {
   inserted.length = 0;
+  pending.length = 0;
 });
 
 describe("processRecommendations", () => {
@@ -81,6 +84,16 @@ describe("processRecommendations", () => {
       ]);
     },
   );
+
+  it("does not repeat a fix that is already waiting, or one listed twice", async () => {
+    pending.push({ action: "fix_scroll_depth", metadata: { clientUrl: "/pricing" } });
+    const same = recommendation([option("low")]);
+    const other = { ...same, issue: { ...same.issue, pagePath: "/about" } };
+    expect(await processRecommendations("c-1", [same, other, other])).toEqual({ proposed: 1 });
+    expect(inserted.map((r) => (r.metadata as { clientUrl: string }).clientUrl)).toEqual([
+      "/about",
+    ]);
+  });
 
   it("records nothing without a recommended option", async () => {
     expect(await processRecommendations("c-1", [recommendation([option("low", false)])])).toEqual({

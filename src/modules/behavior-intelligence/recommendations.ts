@@ -15,7 +15,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import type {
   ActionOption,
@@ -272,15 +272,40 @@ const PROPOSAL_ONLY_DECISION: ExecutionDecision = {
   requiresApproval: true,
 };
 
+/** `action|page` of every proposal of this module still waiting for the operator. */
+async function pendingProposalKeys(clientId: string): Promise<Set<string>> {
+  const rows = await getDb()
+    .select({ action: schema.actionLog.action, metadata: schema.actionLog.metadata })
+    .from(schema.actionLog)
+    .where(
+      and(
+        eq(schema.actionLog.clientId, clientId),
+        eq(schema.actionLog.module, "behavior-intelligence"),
+        eq(schema.actionLog.status, "pending_approval"),
+      ),
+    );
+  return new Set(
+    rows.map((r) => `${r.action}|${(r.metadata as { clientUrl?: unknown } | null)?.clientUrl}`),
+  );
+}
+
+/**
+ * A fix already waiting for the operator is not proposed again. That covers a
+ * repeated or retried cycle, not two running at once: nothing locks the queue.
+ */
 export async function processRecommendations(
   clientId: string,
   recommendations: RecommendationWithOptions[],
 ): Promise<{ proposed: number }> {
   let proposed = 0;
+  const pending = await pendingProposalKeys(clientId);
 
   for (const rec of recommendations) {
     const recommendedOption = rec.options.find((o) => o.recommended);
     if (!recommendedOption) continue;
+    const key = `fix_${rec.issue.metric}|${rec.issue.pagePath}`;
+    if (pending.has(key)) continue;
+    pending.add(key);
 
     const proposal: ActionProposal = {
       clientId,
