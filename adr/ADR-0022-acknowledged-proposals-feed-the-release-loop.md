@@ -21,6 +21,9 @@ Campaign WB-SB-ACCELERATION-01 closes both. Reading and measuring an acknowledge
 3. **The stamp comes from a registered Website-Bot release** that names the proposal. SEO-Bot must check that the proposal is acknowledged, belongs to that client and is unreleased. The code that writes the stamp is not built yet, so today no proposal is measured.
 4. **Acknowledging still changes no site.** SEO-Bot writes no site source, repository or deployment (ADR-0021 decisions 1, 2, 4, 5 and 6). The operator puts the change in the client's site specification, and Website-Bot compiles and releases it.
 
+### Not changed by this ADR
+Approving a proposal of the intelligence plane (ADR-0016) also queues its follow-up job, such as a competitor analysis or an FAQ draft, when the rollout mode allows it. That predates this ADR. The job prepares or analyses and changes no site, but it can call paid providers, within the spend limits. A surpass proposal queues nothing.
+
 ### Amendments
 - **ADR-0016**, decision 7: an approved action that needs a site change is measured from its confirmed release, not from its approval. A window already open for a change that was never released closes as `inconclusive`.
 
