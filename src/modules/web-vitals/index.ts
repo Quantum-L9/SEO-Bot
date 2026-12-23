@@ -110,6 +110,16 @@ async function fetchPageSpeedInsights(
 
 // ─── Source 2: Chrome UX Report (CrUX) API ───────────────────────────────────
 
+/**
+ * A CrUX percentile as a number. CrUX returns CLS as a decimal string ("0.12")
+ * and the timing metrics as numbers. Anything that is not a finite number,
+ * blank text included (`Number("")` is 0), is no reading.
+ */
+function finiteNumber(value: unknown): number | null {
+  const parsed = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : null;
+}
+
 async function fetchCruxData(
   origin: string,
   device: "PHONE" | "DESKTOP",
@@ -144,7 +154,7 @@ async function fetchCruxData(
 
     const getP75 = (metric: Record<string, unknown>) => {
       const percentiles = metric?.percentiles as Record<string, unknown> | undefined;
-      return typeof percentiles?.p75 === "number" ? percentiles.p75 : null;
+      return finiteNumber(percentiles?.p75);
     };
 
     return {
