@@ -42,13 +42,15 @@ Idempotency:
 - The client row is upserted on the normalized domain — one row per site.
 - A site first released on a `*.vercel.app` address keeps its row when its real domain is attached.
   The first production handoff that names the real domain moves the row there, in one transaction
-  with everything a re-handoff stores, if no row has that domain, the handoff is not older than the
-  stored one, and exactly one active row has the same `client.id`, the same
-  `site.repository.full_name`, the same Vercel project and a `*.vercel.app` domain. It is a re-handoff of a known client, so
-  no paid baseline is queued. `clients.config.former_addresses` records
-  `{host, movedAt, contractId}`. Anything else gets a row of its own.
-- After that move, a handoff of the same client, repository and Vercel project that names the former address is
-  one for the moved row, which keeps its real domain.
+  with everything a re-handoff stores, if no row has that domain and exactly one active row has the
+  same `client.id`, `site.repository.full_name` and Vercel project and a `*.vercel.app` domain. Of
+  several such rows the one that records a production release counts. It is a re-handoff of a known
+  client, so no paid baseline is queued, and one older than the row's own is superseded (409).
+  `clients.config.former_addresses` records `{host, movedAt, contractId}`. Anything else gets a row
+  of its own.
+- A handoff that names a `*.vercel.app` address is one for the row on the real domain, which keeps
+  that domain, when it names a former address of that row, or is a production release of the same
+  Vercel project. A preview gets a row of its own.
 - `clients.config` is **merged** (`config || excluded.config`): handoff-owned keys are
   replaced, operator-set keys (`ownerEmail`, `aeoQueries`, …) survive a redeploy.
 - Re-handoff is ordered by `emitted_at` (stored as `website_factory_handoff.emittedAt`):

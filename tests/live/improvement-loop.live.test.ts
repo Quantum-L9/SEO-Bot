@@ -998,13 +998,52 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       expect((await rows()).map((row) => row.domain)).toEqual([REAL, PROVISIONAL]);
     });
 
+    it("gives a production release sent before the domain served it to the row on the domain", async () => {
+      expect((await register(real())).statusCode).toBe(201);
+      queued = [];
+      const wanted = await propose({ clientId: site });
+      const early = handoff({
+        build: "b2",
+        readyAt: T3,
+        domain: "acme-team.vercel.app",
+        refs: await importRefs([wanted]),
+        pages: { ...PAGES, "/roofing": digest("d") },
+      });
+      const res = await register(early);
+      expect(res.statusCode).toBe(201);
+      expect(outcomes(res)).toEqual(["stamped"]);
+      expect(await rows()).toMatchObject([
+        { id: site, domain: REAL, config: { website_factory_handoff: { emittedAt: T3 } } },
+      ]);
+      expect(paid()).toEqual([]);
+    });
+
+    it("answers a late release of the real domain as superseded, and buys nothing", async () => {
+      const late = await register(real({ readyAt: "2026-12-11T10:00:00.000Z" }));
+      expect(late.statusCode).toBe(409);
+      expect(late.json()).toMatchObject({ superseded: true, clientId: site });
+      expect(await rows()).toMatchObject([{ id: site, domain: PROVISIONAL }]);
+      expect(paid()).toEqual([]);
+    });
+
+    it("moves the production row, not a preview's row beside it", async () => {
+      const preview = await addClient("acme-git-topic.vercel.app", "acme", {
+        site_deployment: { websiteBotRepo: REPO },
+      });
+      expect((await register(real())).statusCode).toBe(201);
+      expect(Object.fromEntries((await rows()).map(({ id, domain }) => [id, domain]))).toEqual({
+        [site]: REAL,
+        [preview]: "acme-git-topic.vercel.app",
+      });
+      expect(paid()).toEqual([]);
+    });
+
     describe("registers a separate row, as before, for", () => {
       const cases: Array<[string, Partial<Release>, (() => Promise<unknown>)?]> = [
         ["a preview", { target: "preview" }],
         ["a site of another repository", { repo: "Quantum-L9/second-site" }],
         ["another vercel.app address", { domain: "acme-two.vercel.app" }],
         ["another client", { clientId: "newcomer" }],
-        ["a release older than the stored one", { readyAt: "2026-12-11T10:00:00.000Z" }],
         [
           "a second site of the same repository, in a Vercel project of its own",
           {},
@@ -1025,7 +1064,10 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
           "a client with two vercel.app rows of that repository",
           {},
           () =>
-            addClient("acme-b.vercel.app", "acme", { site_deployment: { websiteBotRepo: REPO } }),
+            addClient("acme-b.vercel.app", "acme", {
+              site_deployment: { websiteBotRepo: REPO },
+              last_production_release: { contract_id: "other" },
+            }),
         ],
         [
           "a client whose stored site is not on vercel.app",

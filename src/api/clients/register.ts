@@ -324,6 +324,9 @@ interface Site {
 const rowDecidedOn = ({ existing }: Site) =>
   existing && [existing.id, existing.domain, ...decidedAgainst(existing.config)];
 
+/** The one item of a list, or nothing when there are none or several. */
+const only = <T>(items: readonly T[]): T | undefined => (items.length === 1 ? items[0] : undefined);
+
 /**
  * Which row a handoff that names `named` is for.
  *
@@ -335,10 +338,11 @@ const rowDecidedOn = ({ existing }: Site) =>
  * same repository and Vercel project, and still on a `*.vercel.app` address. One
  * repository can hold two sites; each has a Vercel project of its own.
  *
- * After the move a handoff may still name the old address: a late retry, or a
- * sender not told about the domain. It is a handoff for the moved row, which
- * keeps its real address; a new row would be the same duplicate the other way
- * round.
+ * A handoff may also name a `*.vercel.app` address of a site whose row is on its
+ * real domain: a late retry after the move, or a production release sent before
+ * the domain served it. It is a handoff for that row, which keeps its real
+ * address; a new row would be the same duplicate the other way round. So is a
+ * release older than the row's own: it is answered as superseded.
  */
 async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promise<Site> {
   const [row] = await getDb()
@@ -369,18 +373,35 @@ async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promis
 
   if (provisional) {
     const host = bareHost(named);
-    const [moved, ...others] = ofRepository.filter(
-      ({ config }) => host !== null && formerHosts(config[FORMER_ADDRESSES_KEY]).includes(host),
+    const moved = only(
+      ofRepository.filter(
+        ({ config }) => host !== null && formerHosts(config[FORMER_ADDRESSES_KEY]).includes(host),
+      ),
     );
-    return moved && others.length === 0
-      ? { existing: moved, domain: moved.domain }
-      : { domain: named };
+    // Not a preview: it gets a row of its own, and a Vercel project is one site.
+    const established =
+      contract.release?.target === "production"
+        ? only(
+            ofRepository.filter(
+              ({ active, domain, config }) =>
+                active &&
+                !isProvisionalHost(domain) &&
+                asRecord(config.site_deployment)?.vercelProjectId ===
+                  contract.site.deployment.project_id,
+            ),
+          )
+        : undefined;
+    const site = moved ?? established;
+    return site ? { existing: site, domain: site.domain } : { domain: named };
   }
-  const [site, ...others] = ofRepository.filter(
-    ({ active, domain }) => active && isProvisionalHost(domain),
-  );
-  if (!site || others.length > 0 || handoffRecency(contract, site.config) === "older") {
-    return { domain: named };
+  const waiting = ofRepository.filter(({ active, domain }) => active && isProvisionalHost(domain));
+  // A preview's row can stand beside the production one; only the latter records a release.
+  const site =
+    only(waiting) ??
+    only(waiting.filter(({ config }) => asRecord(config.last_production_release) !== undefined));
+  if (!site) return { domain: named };
+  if (handoffRecency(contract, site.config) === "older") {
+    return { existing: site, domain: site.domain };
   }
   return { existing: site, domain: named, movedFrom: site.domain };
 }

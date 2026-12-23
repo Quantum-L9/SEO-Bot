@@ -29,13 +29,14 @@ You will be prompted for the domain, PostHog project ID, target keywords, and in
 A site released by Website-Bot on a `*.vercel.app` address has one client row under that address. The first **production** release that names the real domain moves that row to it. Id, history, proposals, PostHog mapping and your own settings stay, and no paid first check is bought again. The log line is `Site moved from its provisional address to its real one`; `former_addresses` in the client's config records the old address and the time.
 
 - Import accepted proposals again after the move. An import made before it answers `changed_since_import`, and the proposal stays on the waiting list.
-- A late release that still names the old address counts for the moved row, which keeps its real domain.
+- A production release that names a `*.vercel.app` address of the same Vercel project counts for the row on the real domain, which keeps it. This covers late retries and a release sent before the domain served it.
+- A release of the real domain that is older than the last one registered is answered as superseded.
 
 The row does **not** move, and the real domain gets a row of its own with its own paid first checks, when any of these holds:
 
-- the release is a preview, or older than the last one registered;
+- the release is a preview;
 - the repository, the Vercel project or the client is not the one stored;
-- the `*.vercel.app` row is inactive, or the client has two of them for that repository;
+- the `*.vercel.app` row is inactive, or the client has two of them with a production release for that repository;
 - the site moves from one real domain to another.
 
 If the real domain already has a row, nothing moves and both rows stay. Two active rows for one site are both monitored by paid schedules. No route or dashboard button deactivates a client: set `active` to false on the leftover row in the database.
