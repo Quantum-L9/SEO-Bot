@@ -64,7 +64,7 @@ import { createModuleLogger } from "../core/logger.js";
 import type { Scheduler } from "../core/scheduler.js";
 import { isProposalOnly, requiresSiteRelease } from "./action-effects.js";
 import { PLAN_TEMPLATES, planTemplateFor } from "./action-planner.js";
-import { queueFollowUpJob } from "./follow-up.js";
+import { requestFollowUp } from "./follow-up.js";
 import { followUpJobBlockedReason, resolveCapabilities } from "./mode.js";
 import { type ExperimentVerdict, openExperiment, type TargetMetric } from "./outcome-attributor.js";
 import {
@@ -271,19 +271,19 @@ function errorMessage(error: unknown): string {
 // ─── On approval: the follow-up job ──────────────────────────────────────────
 
 /**
- * Queue the follow-up job of every approved action that does not have one yet.
+ * Get every approved action its follow-up job, and return how many were queued.
  *
- * Triage queues it itself when policy and rollout allow; this covers the rest: a
- * proposal withheld in `recommend`, or one the policy holds for a person. A job
- * the rollout gate blocks is not asked for at all, so the row waits — and is
- * picked up if the operator raises the mode — without using up the LIMIT.
- *
- * Enqueue, then mark. The job id derives from the action row, so a sweep that
- * dies in between, or two at once, present the same id and BullMQ keeps one job.
+ * One run serves every action of a client that needs the same job, so this is
+ * usually fewer than the actions dealt with (`follow-up.ts`). Triage asks itself
+ * when policy and rollout allow; this covers the rest: a proposal withheld in
+ * `recommend`, or one the policy holds for a person. A job the rollout gate blocks
+ * is not asked for at all, so the row waits — and is picked up if the operator
+ * raises the mode — without using up the LIMIT.
  */
 export async function queueApprovedFollowUps(
   scheduler: Scheduler | undefined,
   limit = 50,
+  now: Date = new Date(),
 ): Promise<number> {
   if (!scheduler) return 0;
   const config = getConfig();
@@ -321,7 +321,7 @@ export async function queueApprovedFollowUps(
         eq(actionLog.status, "approved"),
         isNull(actionLog.executedAt),
         inArray(intelligenceOpportunities.opportunityType, routable),
-        sql`${actionLog.metadata} ->> 'follow_up_queued' IS DISTINCT FROM 'true'`,
+        sql`${actionLog.metadata} -> 'follow_up' IS NULL`,
       ),
     )
     .orderBy(
@@ -335,23 +335,17 @@ export async function queueApprovedFollowUps(
     const job = planTemplateFor(row.opportunityType as OpportunityType)?.followUpJob;
     if (!job) continue;
     try {
-      const done = await queueFollowUpJob({
+      const handled = await requestFollowUp({
         scheduler,
         job,
+        actionLogId: row.actionLogId,
         clientId: row.clientId,
         client: { id: row.clientId, domain: row.clientDomain ?? "", config: row.clientConfig },
         capabilities,
-        dedupeKey: row.actionLogId,
+        now,
       });
-      if (!done) {
-        await defer(row.actionLogId, "follow_up_deferred_at");
-        continue;
-      }
-      queued += 1;
-      await getDb()
-        .update(actionLog)
-        .set({ metadata: mergeMetadataSql(actionLog.metadata, { follow_up_queued: true }) })
-        .where(eq(actionLog.id, row.actionLogId));
+      if (handled === "queued") queued += 1;
+      if (handled === null) await defer(row.actionLogId, "follow_up_deferred_at");
     } catch (error) {
       logger.error(
         { actionLogId: row.actionLogId, job, err: errorMessage(error) },

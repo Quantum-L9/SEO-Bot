@@ -403,24 +403,37 @@ describe("queueApprovedFollowUps", () => {
     expect(db.inserts).toHaveLength(0);
   });
 
-  it("presents the same job id every time, and one BullMQ accepts", async () => {
-    // The whole of the retry protection: a sweep that dies between the enqueue and
-    // the mark, or two sweeps at once, must collapse into one job.
-    db.selectQueue = [[approved()], [approved()]];
-    await queueApprovedFollowUps(scheduler);
-    await queueApprovedFollowUps(scheduler);
+  it("presents one job id per client, job and UTC day, and one BullMQ accepts", async () => {
+    // The retry protection: a sweep that dies between the enqueue and the record,
+    // or two sweeps at once, must collapse into one job.
+    const day = new Date("2026-08-25T23:59:59Z");
+    const other = { actionLogId: "action-2" };
+    db.selectQueue = [[approved()], [], [approved(other)], [], [approved(other)]];
+    await queueApprovedFollowUps(scheduler, 50, day);
+    await queueApprovedFollowUps(scheduler, 50, day);
+    await queueApprovedFollowUps(scheduler, 50, new Date("2026-08-26T00:00:00Z"));
 
-    const [first, second] = addJob.mock.calls.map((call) => call[2].jobId as string);
-    expect(first).toContain("action-1");
+    const [first, second, nextDay] = addJob.mock.calls.map((call) => call[2].jobId as string);
+    expect(first).toBe(`intel~${CLIENT}~serp-generate-surpass-plan~2026-08-25`);
     expect(second).toBe(first);
+    expect(nextDay).not.toBe(first);
     expect(isBullMqSafeJobId(first)).toBe(true);
+  });
+
+  it("queues nothing for an action today's run already covers, and records it as handled", async () => {
+    db.selectQueue = [[approved()], [{ at: "2026-08-25T01:00:00.000Z" }]];
+    await expect(
+      queueApprovedFollowUps(scheduler, 50, new Date("2026-08-25T20:00:00Z")),
+    ).resolves.toBe(0);
+    expect(addJob).not.toHaveBeenCalled();
+    expect(updatesFor("action_log")).toHaveLength(1);
   });
 
   it("skips a client without a domain rather than queueing a broken job", async () => {
     db.selectQueue = [[approved({ clientDomain: null }), approved({ actionLogId: "action-2" })]];
     await expect(queueApprovedFollowUps(scheduler)).resolves.toBe(1);
     expect(addJob).toHaveBeenCalledTimes(1);
-    expect(addJob.mock.calls[0][2].jobId).toContain("action-2");
+    expect(addJob.mock.calls[0][1].clientDomain).toBe("client.example");
   });
 
   it("goes on to the next action when the queue refuses one", async () => {

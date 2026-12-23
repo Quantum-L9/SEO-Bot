@@ -65,7 +65,8 @@ export function daysRemainingInMonth(now: Date): number {
 /**
  * Daily LLM headroom in USD.
  *
- * With an explicit daily cap, that cap minus today's spend. Without one, the
+ * With an explicit daily cap, that cap minus today's spend, so a cap of 0 leaves
+ * nothing and switches paid work off. Without one, the
  * month's remaining budget pro-rated across the days left — which is a real
  * daily allowance rather than a monthly figure wearing a daily name. Never
  * negative: overspend is zero headroom, not a debt to work off.
@@ -77,11 +78,23 @@ export function computeDailyLlmHeadroom(input: {
   monthToDateSpendUsd: number;
   daysRemaining: number;
 }): number {
-  if (input.dailyCapUsd !== undefined && input.dailyCapUsd > 0) {
+  if (input.dailyCapUsd !== undefined) {
     return Math.max(0, input.dailyCapUsd - input.todaySpendUsd);
   }
   const monthRemaining = Math.max(0, input.monthlyBudgetUsd - input.monthToDateSpendUsd);
   return Math.max(0, monthRemaining / Math.max(1, input.daysRemaining));
+}
+
+/**
+ * The operator's daily cap, or undefined when the variable is blank.
+ *
+ * `.env.example` ships `DAILY_SPEND_CAP=`, and a plain number coercion reads that
+ * blank as 0, which here means "off". Config that already parses a blank as unset
+ * never reaches the second check.
+ */
+function configuredDailyCap(cap: number | undefined): number | undefined {
+  const blank = process.env.DAILY_SPEND_CAP?.trim() === "";
+  return cap === 0 && blank ? undefined : cap;
 }
 
 /** True when enough of a client's tracked keywords declined to distrust attribution. */
@@ -122,7 +135,7 @@ export async function refreshPolicyState(clientId: string): Promise<PolicyState>
   const row = ((result as unknown as { rows: Record<string, unknown>[] }).rows ?? [])[0] ?? {};
 
   const dailyLlmBudgetRemaining = computeDailyLlmHeadroom({
-    dailyCapUsd: config.DAILY_SPEND_CAP,
+    dailyCapUsd: configuredDailyCap(config.DAILY_SPEND_CAP),
     todaySpendUsd: asNumber(row.today_spend) ?? 0,
     monthlyBudgetUsd: config.DEFAULT_CLIENT_MONTHLY_BUDGET,
     monthToDateSpendUsd: asNumber(row.month_spend) ?? 0,

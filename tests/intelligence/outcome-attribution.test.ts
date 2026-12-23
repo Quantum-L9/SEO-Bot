@@ -186,6 +186,18 @@ describe("policy state math", () => {
     ).toBe(6);
   });
 
+  it("reads a daily cap of 0 as off, not as no cap", () => {
+    expect(
+      computeDailyLlmHeadroom({
+        dailyCapUsd: 0,
+        todaySpendUsd: 0,
+        monthlyBudgetUsd: 200,
+        monthToDateSpendUsd: 0,
+        daysRemaining: 10,
+      }),
+    ).toBe(0);
+  });
+
   it("pro-rates the month's remainder when no daily cap is set", () => {
     // A real daily allowance, not a monthly figure wearing a daily name.
     expect(

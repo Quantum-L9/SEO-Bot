@@ -40,7 +40,7 @@ import { siteConfigFromClient, siteConfigFromEnv } from "../services/site-deploy
 import { requiresSiteRelease } from "./action-effects.js";
 import { type PlannedDecision, planOpportunity } from "./action-planner.js";
 import { buildEvidencePack } from "./evidence-pack.js";
-import { clientJobPayload, type FollowUpClient, queueFollowUpJob } from "./follow-up.js";
+import { type FollowUpClient, requestFollowUp } from "./follow-up.js";
 import { ACTIVE_OPPORTUNITY_STATUSES, markOpportunityActioned } from "./lifecycle.js";
 import {
   followUpJobBlockedReason,
@@ -333,9 +333,8 @@ async function executeCycle(
 
     // The follow-up job is the bot's own analysis and prepares the remedy, so it
     // runs as soon as policy and rollout allow that remedy. When they do not, the
-    // sweep queues it on approval; the flag tells it which rows are already done.
+    // sweep asks for it on approval.
     const followUpJob = allowed?.execute ? (planned.template?.followUpJob ?? null) : null;
-    const followUpQueued = Boolean(followUpJob && scheduler && clientJobPayload(client));
 
     const actionLogId = planned.proposal
       ? await logAction(
@@ -344,7 +343,6 @@ async function executeCycle(
             metadata: {
               ...planned.proposal.metadata,
               ...siteTargetMetadata(planned, client),
-              follow_up_queued: followUpQueued,
             },
           },
           execution ?? { execute: false, reason: "", requiresApproval: true },
@@ -398,25 +396,17 @@ async function executeCycle(
     // a moment nothing happened would attribute the world's noise to the bot.
     queuedForApproval += 1;
 
-    // Keyed on the OPPORTUNITY's fingerprint, not on any row this run wrote. It
-    // is stable across runs by construction (client + type + target), so a BullMQ
-    // retry of this handler and two runs racing the same opportunity produce the
-    // same key and BullMQ collapses them. The race is the case status suppression
-    // does not cover: both runs load the open fingerprints before either marks
-    // the opportunity actioned, so both propose, and without a stable key both
-    // would send the same outreach. It does not block a legitimate recurrence:
-    // the queue forgets a completed key long before an expired opportunity could
-    // come back.
     if (
       followUpJob &&
-      (await queueFollowUpJob({
+      actionLogId &&
+      (await requestFollowUp({
         scheduler,
         job: followUpJob,
+        actionLogId,
         clientId,
         client,
         capabilities,
-        dedupeKey: opportunity.fingerprint,
-      }))
+      })) === "queued"
     ) {
       jobsQueued += 1;
     }

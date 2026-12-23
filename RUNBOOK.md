@@ -162,10 +162,11 @@ GROUP BY status;
 -- Two things are NOT normal for longer than an hour, and either means
 -- intel:lifecycle-sweep is not running or is failing on the row (see its log):
 --   * a `release` that is filled in, dated between created_at and now;
---   * `follow_up_queued` other than true, when INTELLIGENCE_MODE routes the job.
+--   * no `follow_up`, when INTELLIGENCE_MODE routes the job. `covered` is normal:
+--     another action of this client already queued the same job that day.
 SELECT id, action, risk_level, created_at, approved_at,
        metadata -> 'release'                    AS release,
-       metadata ->> 'follow_up_queued'          AS follow_up_queued,
+       metadata -> 'follow_up'                  AS follow_up,
        metadata ->> 'measurement_deferred_at'   AS last_failed_at
 FROM action_log
 WHERE client_id = '<client-id>'

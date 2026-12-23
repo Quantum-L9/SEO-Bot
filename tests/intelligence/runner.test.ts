@@ -130,6 +130,8 @@ vi.mock("../../src/core/database/index.js", () => {
 const rollout = vi.hoisted(() => ({
   mode: "route_safe" as string,
   allowOutreachRouting: false,
+  /** Overrides for the config below. */
+  config: {} as Record<string, unknown>,
 }));
 
 vi.mock("../../src/core/config.js", () => ({
@@ -152,6 +154,7 @@ vi.mock("../../src/core/config.js", () => ({
     INTELLIGENCE_LLM_PLANNING_ENABLED: false,
     INTELLIGENCE_ALLOW_OUTREACH_ROUTING: rollout.allowOutreachRouting,
     INTELLIGENCE_ALLOW_SITE_MUTATION: false,
+    ...rollout.config,
   }),
 }));
 
@@ -205,6 +208,8 @@ beforeEach(() => {
   rollout.mode = "route_safe";
   rollout.allowOutreachRouting = false;
   outreach.active = false;
+  rollout.config = {};
+  vi.unstubAllEnvs();
 });
 
 /**
@@ -280,7 +285,6 @@ describe("runClientTriage — a site change is not done when it is proposed", ()
       proposalOnly: true,
       keyword: "roofing austin",
       clientUrl: "/roofing",
-      follow_up_queued: true,
     });
     expect(summary.autoExecuted).toBe(0);
     expect(summary.queuedForApproval).toBe(1);
@@ -310,6 +314,29 @@ describe("runClientTriage — a site change is not done when it is proposed", ()
   });
 });
 
+describe("runClientTriage — DAILY_SPEND_CAP", () => {
+  it("proposes no paid work and queues no job at 0", async () => {
+    rollout.config = { DAILY_SPEND_CAP: 0 };
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(rowsFor("decisions")[0].decision).toBe("defer_budget");
+    expect(summary.proposals).toBe(0);
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["parsed as 0", 0],
+    ["parsed as unset", undefined],
+  ])("means no daily cap when the variable is blank, %s", async (_label, cap) => {
+    vi.stubEnv("DAILY_SPEND_CAP", "");
+    rollout.config = { DAILY_SPEND_CAP: cap };
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+    expect(summary.jobsQueued).toBe(1);
+  });
+});
+
 describe("runClientTriage — a follow-up it cannot fill is not queued", () => {
   it("skips the job when the client has no domain, and says it queued none", async () => {
     seedCompoundCase();
@@ -320,7 +347,8 @@ describe("runClientTriage — a follow-up it cannot fill is not queued", () => {
 
     expect(addJob).not.toHaveBeenCalled();
     expect(summary.jobsQueued).toBe(0);
-    expect(rowsFor("action_log")[0].metadata).toMatchObject({ follow_up_queued: false });
+    // Not recorded as dealt with, so the sweep asks again after an approval.
+    expect(db.updates.filter((update) => update.table === "action_log")).toEqual([]);
   });
 });
 

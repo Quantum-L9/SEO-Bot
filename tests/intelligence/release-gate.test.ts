@@ -266,7 +266,7 @@ describe("which approvals get their follow-up job", () => {
     // it would wait in the LIMIT for as long as the operator keeps the flag off.
     expect(params).toContain("keyword_recovery");
     expect(params).not.toContain("link_outreach_batch");
-    expect(sql).toContain(`->> 'follow_up_queued' IS DISTINCT FROM 'true'`);
+    expect(sql).toContain(`-> 'follow_up' IS NULL`);
   });
 
   it("includes approved outreach once its flag is on, and nothing below the routing rung", async () => {
