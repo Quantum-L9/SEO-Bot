@@ -27,6 +27,7 @@ import { registerBuildIntelligenceRoutes } from "./build-intelligence.js";
 import { projectClientForApi } from "./client-projection.js";
 import { registerClientRoutes } from "./clients/register.js";
 import { registerDashboard } from "./dashboard.js";
+import { registerImprovementProposalRoutes } from "./improvement-proposals.js";
 import { registerReportingRoutes } from "./reporting.js";
 import { registerOutcomeReportRoutes } from "./reports/outcome.js";
 import { registerApiSecurity } from "./security.js";
@@ -119,6 +120,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
   await registerDashboard(app);
   await registerClientRoutes(app);
   await registerBuildIntelligenceRoutes(app);
+  await registerImprovementProposalRoutes(app);
   await registerReportingRoutes(app);
   await registerOutcomeReportRoutes(app);
 

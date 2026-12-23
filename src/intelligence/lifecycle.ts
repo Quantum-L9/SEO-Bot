@@ -58,7 +58,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { type AnyColumn, and, asc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { type AnyColumn, and, asc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
@@ -68,13 +68,12 @@ import { PLAN_TEMPLATES, planTemplateFor } from "./action-planner.js";
 import { requestFollowUp } from "./follow-up.js";
 import { followUpJobBlockedReason, resolveCapabilities } from "./mode.js";
 import { type ExperimentVerdict, openExperiment, type TargetMetric } from "./outcome-attributor.js";
+import { releaseCandidateSql } from "./release-candidates.js";
 import {
   confirmedRelease,
   mergeMetadataSql,
-  proposalOnlySql,
   type ReleaseStamp,
   releaseConfirmedSql,
-  requiresSiteReleaseSql,
 } from "./release-stamp.js";
 import { normalizePageKey, type OpportunityType } from "./types.js";
 
@@ -389,9 +388,8 @@ interface ApprovedRow {
 /**
  * Approved site changes whose release is confirmed and not yet picked up.
  *
- * Two kinds of row are this plane's to measure: one a decision points at, and a
- * proposal-only record. A sweep keyed on `status = 'approved'` alone would also
- * claim approvals belonging to other modules and open windows nobody asked for.
+ * Which rows qualify is `releaseCandidateSql`, the rule the machine route lists by:
+ * a proposal Website-Bot could import is one this sweep will measure.
  *
  * Readiness is decided here, in SQL, and not after the read: unreleased changes
  * can wait for weeks, and a page of them would use up the LIMIT and starve every
@@ -425,12 +423,9 @@ async function loadApprovedActions(limit: number, now: Date): Promise<ApprovedRo
     )
     .where(
       and(
-        eq(schema.actionLog.status, "approved"),
-        // The claim marker. Set once the sweep has recorded the release, so a
-        // retried sweep re-reads nothing it already handled.
-        isNull(schema.actionLog.executedAt),
-        or(isNotNull(schema.intelligenceDecisions.id), proposalOnlySql(schema.actionLog.metadata)),
-        requiresSiteReleaseSql(schema.actionLog.action, schema.actionLog.metadata),
+        // `executed_at` in this rule is the claim marker: set once the sweep has
+        // recorded the release, so a retried sweep re-reads nothing it handled.
+        releaseCandidateSql(),
         releaseConfirmedSql(schema.actionLog, now),
       ),
     )
@@ -450,7 +445,9 @@ async function loadApprovedActions(limit: number, now: Date): Promise<ApprovedRo
  * measurement window, double-counting the same change. Only the update that
  * actually returns a row proceeds.
  *
- * The row reads as executed at its release, not at the sweep that noticed it.
+ * The row must still carry the release that was read: an operator may withdraw it
+ * between the read and the claim. It reads as executed at that release, not at the
+ * sweep that noticed it.
  */
 async function claimApprovedAction(
   db: Pick<ReturnType<typeof getDb>, "update">,
@@ -463,7 +460,15 @@ async function claimApprovedAction(
       executedAt: new Date(release.releasedAt),
       executionResult: `released by Website-Bot in ${release.contractId}`,
     })
-    .where(and(eq(schema.actionLog.id, actionLogId), isNull(schema.actionLog.executedAt)))
+    .where(
+      and(
+        eq(schema.actionLog.id, actionLogId),
+        isNull(schema.actionLog.executedAt),
+        eq(schema.actionLog.status, "approved"),
+        sql`${schema.actionLog.metadata} #>> '{release,contractId}' = ${release.contractId}`,
+        sql`${schema.actionLog.metadata} #>> '{release,releasedAt}' = ${release.releasedAt}`,
+      ),
+    )
     .returning({ id: schema.actionLog.id });
   return claimed.length > 0;
 }
@@ -482,7 +487,8 @@ export function attributionEntityFromStored(
   row: { targetKeyword: string | null; targetUrl: string | null; evidence: unknown },
 ): string | null {
   if (metric === "serp_position") return row.targetKeyword;
-  if (metric === "page_exit_rate") return row.targetUrl;
+  // Page rates are stored by path; an opportunity may have recorded a full URL.
+  if (metric === "page_exit_rate") return normalizePageKey(row.targetUrl);
 
   const signals = (row.evidence as { signals?: unknown })?.signals;
   if (!Array.isArray(signals)) return null;
@@ -555,7 +561,8 @@ interface OpenedMeasurement {
  * window. The second waits, then sees what the first committed.
  *
  * The same release is the same contract, or another contract at the same instant:
- * either way the windows, and so the numbers, are identical.
+ * either way the windows, and so the numbers, are identical. A window closed because
+ * its release was withdrawn measures nothing, so nothing joins it.
  */
 async function findSharedExperiment(
   tx: Pick<ReturnType<typeof getDb>, "execute" | "select">,
@@ -575,6 +582,7 @@ async function findSharedExperiment(
         eq(experiments.clientId, clientId),
         eq(experiments.targetMetric, plan.targetMetric),
         eq(experiments.entityId, plan.entityId),
+        sql`${experiments.result} -> 'withdrawn' IS NULL`,
         or(
           eq(experiments.baselineEnd, new Date(release.releasedAt)),
           sql`${experiments.result} ->> 'release_contract_id' = ${release.contractId}`,

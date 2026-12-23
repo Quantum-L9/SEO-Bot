@@ -247,7 +247,7 @@ describe("which rows the sweep asks for", () => {
     await sweepApprovedActions(NOW);
     const { sql } = rendered("select", "action_log");
     expect(sql).toMatch(
-      /"intelligence_decisions"\."id" is not null or coalesce\("action_log"\."metadata" @> '\{"proposalOnly": true\}'/,
+      /coalesce\("action_log"\."metadata" @> '\{"proposalOnly": true\}'::jsonb, false\) OR EXISTS \(\s*SELECT 1 FROM "intelligence_decisions"\s+WHERE "intelligence_decisions"\."action_log_id" = "action_log"\."id"/,
     );
   });
 

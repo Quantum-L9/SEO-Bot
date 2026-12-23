@@ -206,7 +206,7 @@ export function planOpportunity(
       ),
       // A site change is a proposal: Website-Bot makes it. These are the keys
       // surpass-plan proposals already carry, so the approvals page renders both
-      // kinds the same way ("record only", its page) and the sweep reads them alike.
+      // kinds the same way (its page, its value) and the sweep reads them alike.
       ...(requiresSiteRelease(template.action)
         ? {
             proposalOnly: true,
