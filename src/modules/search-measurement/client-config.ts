@@ -46,6 +46,7 @@ function propertyOf(block: unknown): string | null {
  * The client's Search Console property: the operator's
  * `discoverability.search_console_property`, else the site spec's, else the
  * URL-prefix property of the production origin (the submission default).
+ * This only picks the name; property-ownership.ts decides whether it is theirs.
  */
 export function searchConsoleProperty(clientDomain: string, clientConfig: unknown): string {
   const block = (clientConfig as { discoverability?: unknown } | null | undefined)?.discoverability;

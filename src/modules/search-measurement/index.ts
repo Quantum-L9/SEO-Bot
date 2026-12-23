@@ -24,6 +24,7 @@ import {
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
 } from "./client-config.js";
+import { type HostClaim, verifyPropertyOwnership } from "./property-ownership.js";
 import {
   type BacklinkSource,
   referringDomainSpendGate,
@@ -31,6 +32,7 @@ import {
 } from "./referring-domains.js";
 import {
   SearchConsoleClient,
+  SearchConsoleError,
   type SearchConsoleSource,
   syncSearchConsolePerformance,
 } from "./search-console.js";
@@ -50,7 +52,12 @@ type MeasurementJob = Pick<Job, "data">;
 
 export async function pullSearchConsole(
   job: MeasurementJob,
-  deps: { source?: SearchConsoleSource; store?: SearchConsoleStore; now?: () => Date } = {},
+  deps: {
+    source?: SearchConsoleSource;
+    store?: SearchConsoleStore;
+    ownedByAnother?: (claim: HostClaim) => Promise<boolean>;
+    now?: () => Date;
+  } = {},
 ): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (
@@ -59,6 +66,17 @@ export async function pullSearchConsole(
   )
     return;
   const property = searchConsoleProperty(clientDomain, clientConfig);
+  const ownership = await verifyPropertyOwnership(
+    property,
+    { id: clientId, domain: clientDomain, config: clientConfig },
+    deps.ownedByAnother,
+  );
+  if (!ownership.owned) {
+    throw new SearchConsoleError(
+      "property_refused",
+      `Search Console property refused: ${ownership.reason}`,
+    );
+  }
   const result = await syncSearchConsolePerformance({
     clientId,
     property,
@@ -106,7 +124,7 @@ export async function snapshotClientReferringDomains(
         undefined,
         referringDomainSpendGate({
           clientId: ledgerClientId(clientId, clientConfig),
-          date: now().toISOString().slice(0, 10),
+          jobName: SNAPSHOT_REFERRING_DOMAINS_JOB,
           dir: deps.spendDir,
           now,
         }),
@@ -114,7 +132,8 @@ export async function snapshotClientReferringDomains(
     store: deps.store ?? new DrizzleReferringDomainStore(getDb()),
     now: now(),
   });
-  const log = outcome === "no_profile_returned" ? logger.warn : logger.info;
+  const log =
+    outcome === "no_profile_returned" || outcome === "task_failed" ? logger.warn : logger.info;
   log.call(logger, { clientId, target, outcome }, "Referring-domain snapshot");
 }
 

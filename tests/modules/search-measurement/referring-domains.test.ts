@@ -33,10 +33,19 @@ vi.mock("../../../src/core/config.js", () => ({
 }));
 
 import { snapshotClientReferringDomains } from "../../../src/modules/search-measurement/index.js";
+import {
+  type BacklinkSource,
+  snapshotReferringDomains,
+} from "../../../src/modules/search-measurement/referring-domains.js";
 import type {
   ReferringDomainSnapshot,
   ReferringDomainStore,
 } from "../../../src/modules/search-measurement/store.js";
+
+import {
+  DataForSeoTaskError,
+  DataForSeoUnavailableError,
+} from "../../../src/services/dataforseo.js";
 
 class MemoryStore implements ReferringDomainStore {
   rows: ReferringDomainSnapshot[] = [];
@@ -100,8 +109,14 @@ describe("links:snapshot-referring-domains", () => {
       }),
     ]);
     expect(ledger().entries).toEqual([
-      expect.objectContaining({ clientId: "site_example", provider: "dataforseo", usd: 0.03 }),
+      expect.objectContaining({
+        clientId: "site_example",
+        buildId: "scheduled:links:snapshot-referring-domains:2026-W51",
+        provider: "dataforseo",
+      }),
     ]);
+    // Whatever the client's price table says, the reservation covers the bill.
+    expect(ledger().entries[0].usd).toBeGreaterThanOrEqual(0.024036);
     expect(ledger().settlements).toEqual([expect.objectContaining({ usd: 0.024036 })]);
   });
 
@@ -138,9 +153,47 @@ describe("links:snapshot-referring-domains", () => {
     },
   );
 
-  it("stores no zero when the provider returned no profile", async () => {
+  it("stores nothing when the provider's task failed or its reply holds no profile", async () => {
     http.post.mockResolvedValue(summary(null));
     await run("2026-12-20T12:00:00Z");
+    http.post.mockResolvedValue({
+      data: { status_code: 20000, tasks: [{ status_code: 20000, result: [] }] },
+    });
+    await run("2026-12-20T12:00:00Z");
+    expect(http.post).toHaveBeenCalledTimes(2);
     expect(store.rows).toEqual([]);
+  });
+
+  describe("what a source reports", () => {
+    const zero = { totalBacklinks: 0, referringDomains: 0, domainRating: 0 };
+    const snapshot = (getBacklinkProfile: BacklinkSource["getBacklinkProfile"]) =>
+      snapshotReferringDomains({
+        clientId: "c-1",
+        target: "site.example",
+        source: { getBacklinkProfile },
+        store,
+        now: new Date("2026-12-20T12:00:00Z"),
+      });
+
+    it("is a real zero only when the source says it observed the number", async () => {
+      expect(await snapshot(async () => zero)).toBe("no_profile_returned");
+      expect(await snapshot(async () => ({ ...zero, observed: false }))).toBe(
+        "no_profile_returned",
+      );
+      expect(store.rows).toEqual([]);
+      expect(await snapshot(async () => ({ ...zero, observed: true }))).toBe("stored");
+      expect(store.rows).toEqual([
+        expect.objectContaining({ referringDomains: 0, backlinks: 0, domainRank: null }),
+      ]);
+    });
+
+    it("is no snapshot when the task failed, and a failed job for anything else", async () => {
+      const failing = (error: Error) => snapshot(() => Promise.reject(error));
+      expect(await failing(new DataForSeoTaskError("task failed", 40400))).toBe("task_failed");
+      await expect(failing(new DataForSeoUnavailableError("unreachable"))).rejects.toThrow(
+        "unreachable",
+      );
+      expect(store.rows).toEqual([]);
+    });
   });
 });
