@@ -105,3 +105,11 @@ The post-deploy verifier job `vitals:verify-discoverability` also checks the tra
 - **Every request is guarded.** HTTP probes use `outbound-guard.ts` with manual redirects; each hop is re-validated. A plain `http://` probe is validated as its `https://` twin on the same host, so the allow-list, DNS and address checks are unchanged. The TLS socket resolves through the same allow-list and refuses forbidden addresses. The www or apex counterpart of the canonical host is the only host added to the transport allow-list.
 - **State without a migration.** The last verified certificate per host is appended to the existing `job_executions` table (job name `vitals:verify-discoverability:transport`, `metadata.kind = "transport_certificates"`), as the outcome-report snapshots already are. Rows are only inserted.
 - **Transport does not gate submission.** The discoverability report's `status`, which gates search submission, is still computed from the contract checks. A transport failure alerts as critical but does not block submission.
+
+## Amendment 2 (2026-12-23): contract 1.3.0, HSTS required
+
+Website-Bot's shared contract carries the transport ids since 1.2.0 and sets the HSTS severity in 1.3.0. The loader accepts 1.1.0, 1.2.0 and 1.3.0 exactly, and refuses every other version.
+
+- **1.3.0 changes one check.** `transport.hsts` fails when the origin root's https response has no `Strict-Transport-Security` header, has one without a valid `max-age`, or has a `max-age` below 31536000 seconds. Under 1.2.0 an absent header stays an info advisory and a short `max-age` is not reported. The standalone transport run (contract 1.1.0, or none loaded) also stays record-only.
+- **Transport failures gate submission from 1.2.0 on.** This supersedes the last bullet of amendment 1 for a contract that declares transport ids: they are contract checks, so a failure sets the report's `status` to `fail`, and `status` gates search submission. Under 1.3.0 that includes missing or short HSTS.
+- **Earlier text this supersedes.** Decision 2 says any 1.x version from 1.1 loads, and that an unimplemented check is reported `not_run`. The loader accepts only the three versions above, and refuses a contract with a check it cannot map. The transport ids that the open questions call proposed are part of the contract since 1.2.0.
