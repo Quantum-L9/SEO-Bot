@@ -13,9 +13,10 @@
  *
  * An SEO change has no observable effect at the moment it ships. It has a
  * baseline window before and a measurement window after, and "did it work?" is
- * only a real question once both windows have closed. So every executed action
- * opens an experiment, and a separate scheduled pass measures the ones whose
- * window has ended.
+ * only a real question once both windows have closed. So every action that took
+ * effect opens an experiment, and a separate scheduled pass measures the ones
+ * whose window has ended. A change to the client's site takes effect when
+ * Website-Bot releases it, never when it was proposed or approved.
  *
  * Results land on the EXISTING `action_outcomes` row (measuredAt / success /
  * learnings). That is not incidental: `src/services/memory.ts` already promotes
@@ -29,6 +30,7 @@ import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
+import { releaseStampedBy, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
 
 const logger = createModuleLogger("intelligence:attribution");
@@ -201,20 +203,29 @@ async function compareMetric(
 
 export interface OpenExperimentInput {
   readonly clientId: string;
+  /** Null when no decision stands behind the action (a surpass-plan proposal). */
   readonly decisionId: string | null;
   readonly actionOutcomeId: string | null;
   readonly hypothesis: string;
   readonly targetMetric: TargetMetric;
   readonly entityType: string;
   readonly entityId: string;
+  /** When the action took effect: for a site change, the release instant. */
   readonly executedAt: Date;
   readonly baselineDays: number;
   readonly measurementDays: number;
 }
 
-/** Open the attribution window for an action that has just been executed. */
-export async function openExperiment(input: OpenExperimentInput): Promise<string> {
-  const db = getDb();
+/**
+ * Open the attribution window around the instant an action took effect.
+ *
+ * Pass `db` a transaction to commit the window together with the caller's own
+ * writes; by default it is written on the shared connection.
+ */
+export async function openExperiment(
+  input: OpenExperimentInput,
+  db: Pick<ReturnType<typeof getDb>, "insert"> = getDb(),
+): Promise<string> {
   const windows = buildWindows(input.executedAt, input.baselineDays, input.measurementDays);
 
   const [row] = await db
@@ -261,6 +272,47 @@ export interface MeasuredExperiment {
 }
 
 /**
+ * Close, without a verdict, windows that were opened for a site change nobody
+ * released.
+ *
+ * Nothing opens such a window any more, but windows opened before site changes
+ * waited for a release are still counting down, and each would end in a verdict
+ * on a change that never shipped — promoted to governed memory if the number
+ * happened to move the right way.
+ */
+async function voidUnreleasedExperiments(now: Date): Promise<void> {
+  const db = getDb();
+  const learnings =
+    "INCONCLUSIVE: the site change this window was opened for has no confirmed release. " +
+    "No learning recorded.";
+  const voided = await db
+    .update(schema.intelligenceExperiments)
+    .set({ status: "inconclusive", result: { verdict: "inconclusive", learnings } })
+    .where(
+      and(
+        eq(schema.intelligenceExperiments.status, "measuring"),
+        sql`EXISTS (
+          SELECT 1
+          FROM ${schema.intelligenceDecisions}
+          JOIN ${schema.actionLog}
+            ON ${schema.actionLog.id} = ${schema.intelligenceDecisions.actionLogId}
+          WHERE ${schema.intelligenceDecisions.id} = ${schema.intelligenceExperiments.decisionId}
+            AND ${requiresSiteReleaseSql(schema.actionLog.action, schema.actionLog.metadata)}
+            AND NOT ${releaseStampedBy(schema.actionLog.metadata, now)}
+        )`,
+      ),
+    )
+    .returning({ id: schema.intelligenceExperiments.id });
+
+  if (voided.length > 0) {
+    logger.warn(
+      { voided: voided.length },
+      "Attribution windows closed: site change never released",
+    );
+  }
+}
+
+/**
  * Measure every experiment whose window has closed.
  *
  * One failure does not abort the pass: an experiment that cannot be measured is
@@ -268,6 +320,7 @@ export interface MeasuredExperiment {
  */
 export async function measureDueExperiments(now: Date = new Date()): Promise<MeasuredExperiment[]> {
   const db = getDb();
+  await voidUnreleasedExperiments(now);
 
   const due = await db
     .select()

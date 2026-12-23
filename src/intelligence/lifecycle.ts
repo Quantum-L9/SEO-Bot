@@ -36,26 +36,40 @@
  * must be allowed to see it again and try something else. Only a measured
  * improvement closes an opportunity.
  *
- * The second half of C3 is the approved-action sweep. `evaluateExecution`
- * routes CRITICAL actions to the approval queue; an operator approves one and,
- * before this module, nothing read that approval — no outcome row, no
- * measurement window, no follow-up job. Only auto-executed actions were
- * measured, so the highest-risk changes were the least measured. The sweep gives
- * an approved action exactly what `onExecutedProposal` gives an auto-executed
- * one.
+ * The second half of C3 is the approved-action sweep: an operator approves an
+ * action and the sweep gives it an outcome row, a measurement window and its
+ * follow-up job. WHEN depends on who makes the action take effect
+ * (`action-effects.ts`):
+ *
+ *   - SEO-Bot carries it out itself (mail, submissions): on approval, measured
+ *     from the approval.
+ *   - it changes the client's site: only once a confirmed release is stamped on
+ *     the row (`release-stamp.ts`), measured from that release. Until then the
+ *     row stays approved and untouched — an approval is not a site change, and a
+ *     window opened on one measures noise.
+ *
+ * Surpass-plan proposals are site changes that never had a decision row. They
+ * are measured the same way, from what their own metadata says they are about.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, not, or, sql } from "drizzle-orm";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
-import { deterministicJobId } from "../core/job-id.js";
 import { createModuleLogger } from "../core/logger.js";
 import type { Scheduler } from "../core/scheduler.js";
+import { isProposalOnly, requiresSiteRelease } from "./action-effects.js";
 import { planTemplateFor } from "./action-planner.js";
-import { followUpJobBlockedReason, resolveCapabilities } from "./mode.js";
+import { type FollowUpClient, queueFollowUpJob } from "./follow-up.js";
+import { resolveCapabilities } from "./mode.js";
 import { type ExperimentVerdict, openExperiment, type TargetMetric } from "./outcome-attributor.js";
-import type { OpportunityType } from "./types.js";
+import {
+  proposalOnlySql,
+  readReleaseStamp,
+  releaseStampedBy,
+  requiresSiteReleaseSql,
+} from "./release-stamp.js";
+import { normalizePageKey, type OpportunityType } from "./types.js";
 
 const logger = createModuleLogger("intelligence:lifecycle");
 
@@ -217,7 +231,8 @@ export interface ApprovedActionPickup {
   readonly actionLogId: string;
   readonly clientId: string;
   readonly opportunityId: string | null;
-  readonly decisionId: string;
+  /** Null for a surpass-plan proposal, which no decision row stands behind. */
+  readonly decisionId: string | null;
   readonly actionOutcomeId: string;
   readonly experimentId: string | null;
   readonly followUpJobQueued: boolean;
@@ -228,8 +243,9 @@ interface ApprovedRow {
   readonly clientId: string;
   readonly action: string;
   readonly module: string;
+  readonly metadata: unknown;
   readonly approvedAt: Date | null;
-  readonly decisionId: string;
+  readonly decisionId: string | null;
   readonly opportunityId: string | null;
   readonly opportunityType: string | null;
   readonly targetUrl: string | null;
@@ -238,14 +254,17 @@ interface ApprovedRow {
 }
 
 /**
- * Approved, intelligence-originated actions that have not yet been picked up.
+ * Approved actions that are ready to be measured and have not been picked up.
  *
- * The join through `intelligence_decisions.action_log_id` is deliberate: it is
- * what makes an action *this plane's* to measure. A sweep keyed on
- * `action_log.status = 'approved'` alone would also claim approvals belonging to
- * other modules and open measurement windows nobody asked for.
+ * Two kinds of row are this plane's to measure: one a decision points at, and a
+ * proposal-only record. A sweep keyed on `status = 'approved'` alone would also
+ * claim approvals belonging to other modules and open windows nobody asked for.
+ *
+ * Readiness is decided here, in SQL, and not after the read: unreleased site
+ * changes can wait for weeks, and a page of them would use up the LIMIT and
+ * starve every row that is ready.
  */
-async function loadApprovedActions(limit: number): Promise<ApprovedRow[]> {
+async function loadApprovedActions(limit: number, now: Date): Promise<ApprovedRow[]> {
   const db = getDb();
   return db
     .select({
@@ -253,6 +272,7 @@ async function loadApprovedActions(limit: number): Promise<ApprovedRow[]> {
       clientId: schema.actionLog.clientId,
       action: schema.actionLog.action,
       module: schema.actionLog.module,
+      metadata: schema.actionLog.metadata,
       approvedAt: schema.actionLog.approvedAt,
       decisionId: schema.intelligenceDecisions.id,
       opportunityId: schema.intelligenceDecisions.opportunityId,
@@ -262,7 +282,7 @@ async function loadApprovedActions(limit: number): Promise<ApprovedRow[]> {
       evidence: schema.intelligenceOpportunities.evidence,
     })
     .from(schema.actionLog)
-    .innerJoin(
+    .leftJoin(
       schema.intelligenceDecisions,
       eq(schema.intelligenceDecisions.actionLogId, schema.actionLog.id),
     )
@@ -276,6 +296,11 @@ async function loadApprovedActions(limit: number): Promise<ApprovedRow[]> {
         // The claim marker. Set once the sweep has opened the window, so a
         // retried sweep re-reads nothing it already handled.
         isNull(schema.actionLog.executedAt),
+        or(isNotNull(schema.intelligenceDecisions.id), proposalOnlySql(schema.actionLog.metadata)),
+        or(
+          not(requiresSiteReleaseSql(schema.actionLog.action, schema.actionLog.metadata)),
+          releaseStampedBy(schema.actionLog.metadata, now),
+        ),
       ),
     )
     .limit(limit);
@@ -289,9 +314,15 @@ async function loadApprovedActions(limit: number): Promise<ApprovedRow[]> {
  * BullMQ) would otherwise both pass the `IS NULL` read and each open a
  * measurement window, double-counting the same change. Only the update that
  * actually returns a row proceeds.
+ *
+ * `at` is when the action took effect, so for a site change the row reads as
+ * executed at its release, not at the sweep that noticed it.
  */
-async function claimApprovedAction(actionLogId: string, at: Date): Promise<boolean> {
-  const db = getDb();
+async function claimApprovedAction(
+  db: Pick<ReturnType<typeof getDb>, "update">,
+  actionLogId: string,
+  at: Date,
+): Promise<boolean> {
   const claimed = await db
     .update(schema.actionLog)
     .set({ executedAt: at, executionResult: "intelligence: measurement window opened" })
@@ -325,12 +356,152 @@ export function attributionEntityFromStored(
   return null;
 }
 
+interface MeasurementPlan {
+  readonly targetMetric: TargetMetric;
+  readonly entityId: string;
+  readonly hypothesis: string;
+}
+
 /**
- * Give every newly-approved action what an auto-executed one already gets: an
- * `action_outcomes` row, an attribution window, and its follow-up job.
+ * What a proposal-only record can be judged by, read from its own metadata.
  *
- * Ordering matters and mirrors `onExecutedProposal`: claim, then outcome row,
- * then experiment (so it always references a real outcome), then the job. A
+ * The keyword comes first because a surpass plan exists to win one: its ranking
+ * is the claim under test. The page's exit rate is the fallback for a record
+ * that names only a URL. Null when it names neither. The hypothesis names the
+ * action and not its description: that text is model-written, and a hypothesis is
+ * quoted into governed memory.
+ */
+export function measurementFromProposal(action: string, metadata: unknown): MeasurementPlan | null {
+  const { keyword, clientUrl } = (metadata ?? {}) as { keyword?: unknown; clientUrl?: unknown };
+  if (typeof keyword === "string" && keyword.trim() !== "") {
+    return {
+      targetMetric: "serp_position",
+      entityId: keyword,
+      hypothesis: `Site change ${action} improves the position for this keyword.`,
+    };
+  }
+  const page = typeof clientUrl === "string" ? normalizePageKey(clientUrl) : null;
+  if (page) {
+    return {
+      targetMetric: "page_exit_rate",
+      entityId: page,
+      hypothesis: `Site change ${action} lowers the exit rate on this page.`,
+    };
+  }
+  return null;
+}
+
+/** The metric, entity and hypothesis for one approved row, or null when it has none. */
+function measurementFor(row: ApprovedRow): MeasurementPlan | null {
+  if (!row.opportunityType) {
+    return isProposalOnly(row.metadata) ? measurementFromProposal(row.action, row.metadata) : null;
+  }
+  const template = planTemplateFor(row.opportunityType as OpportunityType);
+  if (!template) return null;
+  const entityId = attributionEntityFromStored(template.targetMetric, row);
+  if (!entityId) return null;
+  return { targetMetric: template.targetMetric, entityId, hypothesis: template.hypothesis };
+}
+
+/**
+ * When an approved action took effect, or null when it has not yet.
+ *
+ * For a site change that is the release instant. For an action SEO-Bot carries
+ * out it is the approval, not the sweep: measuring from the sweep would shift
+ * every window by however long the approval sat unread.
+ */
+function effectiveAt(row: ApprovedRow, now: Date): Date | null {
+  if (!requiresSiteRelease(row.action, row.metadata)) return row.approvedAt ?? now;
+  const release = readReleaseStamp(row.metadata);
+  if (!release) return null;
+  const releasedAt = new Date(release.releasedAt);
+  return releasedAt <= now ? releasedAt : null;
+}
+
+async function loadFollowUpClient(clientId: string): Promise<FollowUpClient | undefined> {
+  const db = getDb();
+  const [client] = await db
+    .select({
+      id: schema.clients.id,
+      domain: schema.clients.domain,
+      config: schema.clients.config,
+    })
+    .from(schema.clients)
+    .where(eq(schema.clients.id, clientId))
+    .limit(1);
+  return client;
+}
+
+/** Whether triage already queued this row's follow-up when it logged the proposal. */
+function followUpAlreadyQueued(metadata: unknown): boolean {
+  return (metadata as { follow_up_queued?: unknown } | null)?.follow_up_queued === true;
+}
+
+/**
+ * Claim one row and open everything that measures it: the outcome row, then the
+ * experiment, so the experiment always references a real outcome. Null when
+ * another sweep already claimed it.
+ *
+ * One transaction, because the claim is what stops the row ever being read again.
+ * Committed on its own, a failed insert after it would lose the measurement of a
+ * real release for good; rolled back with it, the next sweep tries again. A
+ * concurrent sweep waits on the claimed row, then matches nothing.
+ */
+async function openMeasurement(
+  row: ApprovedRow,
+  executedAt: Date,
+  config: ReturnType<typeof getConfig>,
+): Promise<{ actionOutcomeId: string; experimentId: string | null } | null> {
+  const measurement = measurementFor(row);
+
+  return getDb().transaction(async (tx) => {
+    if (!(await claimApprovedAction(tx, row.actionLogId, executedAt))) return null;
+
+    const [outcome] = await tx
+      .insert(schema.actionOutcomes)
+      .values({
+        clientId: row.clientId,
+        module: row.module,
+        action: row.action,
+        executedAt,
+      })
+      .returning({ id: schema.actionOutcomes.id });
+
+    if (!measurement) {
+      // The outcome row still exists, so the action is recorded; it simply has no
+      // metric to be judged against. Saying so is better than opening a window
+      // that can only ever return `inconclusive`.
+      logger.warn(
+        { actionLogId: row.actionLogId, opportunityType: row.opportunityType },
+        "Approved action has no attribution entity — recorded without a measurement window",
+      );
+      return { actionOutcomeId: outcome.id, experimentId: null };
+    }
+
+    const experimentId = await openExperiment(
+      {
+        clientId: row.clientId,
+        decisionId: row.decisionId,
+        actionOutcomeId: outcome.id,
+        hypothesis: measurement.hypothesis,
+        targetMetric: measurement.targetMetric,
+        entityType: measurement.targetMetric === "serp_position" ? "keyword" : "page",
+        entityId: measurement.entityId,
+        executedAt,
+        baselineDays: config.INTELLIGENCE_BASELINE_DAYS,
+        measurementDays: config.INTELLIGENCE_MEASUREMENT_DAYS,
+      },
+      tx,
+    );
+    return { actionOutcomeId: outcome.id, experimentId };
+  });
+}
+
+/**
+ * Give every approved action that has taken effect an `action_outcomes` row, an
+ * attribution window, and its follow-up job.
+ *
+ * Ordering matters: the measurement commits first, then the job is queued. A
  * failure on one action is logged and skipped rather than aborting the sweep —
  * the remaining approvals are independent and should not wait on it.
  */
@@ -339,7 +510,6 @@ export async function sweepApprovedActions(
   now: Date = new Date(),
   limit = 50,
 ): Promise<ApprovedActionPickup[]> {
-  const db = getDb();
   const config = getConfig();
   const capabilities = resolveCapabilities({
     mode: config.INTELLIGENCE_MODE,
@@ -347,92 +517,43 @@ export async function sweepApprovedActions(
     allowOutreachRouting: config.INTELLIGENCE_ALLOW_OUTREACH_ROUTING,
     allowSiteMutation: config.INTELLIGENCE_ALLOW_SITE_MUTATION,
   });
-  const rows = await loadApprovedActions(limit);
+  const rows = await loadApprovedActions(limit, now);
   const pickups: ApprovedActionPickup[] = [];
 
   for (const row of rows) {
     try {
-      if (!(await claimApprovedAction(row.actionLogId, now))) continue;
-
-      // Approval time, not sweep time, is when the operator authorized the
-      // change. Measuring from the sweep would shift every window by however
-      // long the approval sat unread.
-      const executedAt = row.approvedAt ?? now;
-
-      const [outcome] = await db
-        .insert(schema.actionOutcomes)
-        .values({
-          clientId: row.clientId,
-          module: row.module,
-          action: row.action,
-          executedAt,
-        })
-        .returning({ id: schema.actionOutcomes.id });
-
-      const template = row.opportunityType
-        ? planTemplateFor(row.opportunityType as OpportunityType)
-        : null;
-
-      let experimentId: string | null = null;
-      const entityId = template
-        ? attributionEntityFromStored(template.targetMetric, {
-            targetKeyword: row.targetKeyword,
-            targetUrl: row.targetUrl,
-            evidence: row.evidence,
-          })
-        : null;
-
-      if (template && entityId) {
-        experimentId = await openExperiment({
-          clientId: row.clientId,
-          decisionId: row.decisionId,
-          actionOutcomeId: outcome.id,
-          hypothesis: template.hypothesis,
-          targetMetric: template.targetMetric,
-          entityType: template.targetMetric === "serp_position" ? "keyword" : "page",
-          entityId,
-          executedAt,
-          baselineDays: config.INTELLIGENCE_BASELINE_DAYS,
-          measurementDays: config.INTELLIGENCE_MEASUREMENT_DAYS,
-        });
-      } else {
-        // The outcome row still exists, so the approval is recorded; it simply
-        // has no metric to be judged against. Saying so is better than opening a
-        // window that can only ever return `inconclusive`.
+      // The query already excludes these; the typed reader has the last word on
+      // what counts as a stamp.
+      const executedAt = effectiveAt(row, now);
+      if (!executedAt) {
         logger.warn(
-          { actionLogId: row.actionLogId, opportunityType: row.opportunityType },
-          "Approved action has no attribution entity — recorded without a measurement window",
+          { actionLogId: row.actionLogId },
+          "Site change has no valid release stamp — left approved and unmeasured",
         );
+        continue;
       }
 
-      // The measurement above is unconditional: an operator approved this action,
-      // and C3 exists so an approved action is measured like an auto-executed
-      // one. The rollout gate applies only to the QUEUE — whether this
-      // environment may yet reach the outside world on the bot's behalf.
+      const opened = await openMeasurement(row, executedAt, config);
+      if (!opened) continue;
+
+      // The rollout gate applies only to the QUEUE — whether this environment may
+      // yet reach the outside world on the bot's behalf. The measurement above is
+      // unconditional.
+      const followUpJob = row.opportunityType
+        ? (planTemplateFor(row.opportunityType as OpportunityType)?.followUpJob ?? null)
+        : null;
       let followUpJobQueued = false;
-      if (template?.followUpJob && scheduler) {
-        const blocked = followUpJobBlockedReason(template.followUpJob, capabilities);
-        if (blocked) {
-          logger.info(
-            { job: template.followUpJob, reason: blocked, mode: capabilities.mode },
-            "Approved action's follow-up job withheld by rollout gate",
-          );
-        } else {
-          // Keyed on the outcome row, which the conditional `executed_at` claim
-          // above created exactly once for this approval. A retried sweep
-          // re-queues nothing.
-          await scheduler.addJob(
-            template.followUpJob,
-            { clientId: row.clientId },
-            // Composed rather than interpolated: a BullMQ custom id may not
-            // contain `:`, so the interpolated form threw at `queue.add()` and
-            // this whole branch never queued anything.
-            {
-              jobId: deterministicJobId("intel", row.clientId, outcome.id, template.followUpJob),
-            },
-          );
-          followUpJobQueued = true;
-        }
+      if (followUpJob && scheduler && !followUpAlreadyQueued(row.metadata)) {
+        followUpJobQueued = await queueFollowUpJob({
+          scheduler,
+          job: followUpJob,
+          clientId: row.clientId,
+          client: await loadFollowUpClient(row.clientId),
+          capabilities,
+          // The outcome row, which the conditional claim above created exactly
+          // once for this approval. A retried sweep re-queues nothing.
+          dedupeKey: opened.actionOutcomeId,
+        });
       }
 
       if (row.opportunityId) await markOpportunityActioned(row.opportunityId);
@@ -442,13 +563,13 @@ export async function sweepApprovedActions(
         clientId: row.clientId,
         opportunityId: row.opportunityId,
         decisionId: row.decisionId,
-        actionOutcomeId: outcome.id,
-        experimentId,
+        actionOutcomeId: opened.actionOutcomeId,
+        experimentId: opened.experimentId,
         followUpJobQueued,
       });
 
       logger.info(
-        { actionLogId: row.actionLogId, clientId: row.clientId, experimentId },
+        { actionLogId: row.actionLogId, clientId: row.clientId, experimentId: opened.experimentId },
         "Approved action picked up for measurement",
       );
     } catch (error) {

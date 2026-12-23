@@ -22,6 +22,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const CLIENT = "3f1b0c4e-8a2d-4f6b-9c1e-2a7d5b3e9f04";
+const CLIENT_CONFIG = { targetKeywords: [{ keyword: "roofing austin" }] };
 
 /** Identifiable table handles so the mock can tell inserts apart. */
 const tables = vi.hoisted(() => ({
@@ -158,6 +159,28 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 
+/** When active, triage's one opportunity is a keyword-targeted outreach batch. */
+const outreach = vi.hoisted(() => ({ active: false }));
+
+vi.mock("../../src/intelligence/opportunity-scorer.js", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../src/intelligence/opportunity-scorer.js")>();
+  return {
+    ...original,
+    buildOpportunities: (signals: never) => {
+      const built = original.buildOpportunities(signals);
+      if (!outreach.active) return built;
+      return {
+        ...built,
+        opportunities: built.opportunities.map((opportunity) => ({
+          ...opportunity,
+          opportunityType: "link_outreach_batch",
+        })),
+      };
+    },
+  };
+});
+
 import { isBullMqSafeJobId } from "../../src/core/job-id.js";
 import { attributionEntity, runClientTriage } from "../../src/intelligence/runner.js";
 import type { ScoredOpportunity } from "../../src/intelligence/types.js";
@@ -182,6 +205,7 @@ beforeEach(() => {
   // Reset the rung between tests so one that raises or lowers it cannot leak.
   rollout.mode = "route_safe";
   rollout.allowOutreachRouting = false;
+  outreach.active = false;
 });
 
 /**
@@ -213,12 +237,92 @@ function seedCompoundCase(): void {
   ]);
 
   db.selectQueue = [
-    [{ id: CLIENT, industry: "roofing", state: "TX", active: true }], // client lookup
+    [
+      {
+        id: CLIENT,
+        domain: "client.example",
+        config: CLIENT_CONFIG,
+        industry: "roofing",
+        state: "TX",
+        active: true,
+      },
+    ], // client lookup
     [], // recent fingerprints (nothing suppressed)
     [{ id: "opportunity-row-1", fingerprint: undefined }], // loadOpportunityIds — patched below
     [], // open opportunity fingerprints
   ];
 }
+
+/**
+ * A keyword-targeted outreach batch with outreach routing on: the one template
+ * action SEO-Bot carries out itself, so the one triage may measure immediately.
+ * The compound case is relabelled because a real prospect batch targets no
+ * keyword and so has nothing to measure.
+ */
+function seedOutreachCase(): void {
+  rollout.mode = "full";
+  rollout.allowOutreachRouting = true;
+  seedCompoundCase();
+  outreach.active = true;
+}
+
+describe("runClientTriage — a site change is not done when it is proposed", () => {
+  it("opens no outcome and no window for a site change the policy allowed", async () => {
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(summary.proposals).toBe(1);
+    expect(rowsFor("action_outcomes")).toHaveLength(0);
+    expect(rowsFor("experiments")).toHaveLength(0);
+  });
+
+  it("logs it as a proposal the operator can acknowledge, never as executed", async () => {
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    const [logged] = rowsFor("action_log");
+    expect(logged.status).toBe("pending_approval");
+    expect(logged.metadata).toMatchObject({
+      proposalOnly: true,
+      keyword: "roofing austin",
+      clientUrl: "/roofing",
+      follow_up_queued: true,
+    });
+    expect(summary.autoExecuted).toBe(0);
+    expect(summary.queuedForApproval).toBe(1);
+  });
+
+  it("still queues the analysis job that prepares the change", async () => {
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+    expect(summary.jobsQueued).toBe(1);
+  });
+
+  it("measures an action SEO-Bot carries out itself, as before", async () => {
+    seedOutreachCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(summary.autoExecuted).toBe(1);
+    expect(rowsFor("action_log")[0].status).toBe("auto_executed");
+    expect(rowsFor("action_outcomes")).toHaveLength(1);
+    expect(rowsFor("experiments")).toHaveLength(1);
+    expect(addJob.mock.calls[0][0]).toBe("links:process-outreach");
+  });
+});
+
+describe("runClientTriage — a follow-up it cannot fill is not queued", () => {
+  it("skips the job when the client has no domain, and says it queued none", async () => {
+    seedCompoundCase();
+    db.selectQueue[0] = [
+      { id: CLIENT, domain: "", config: {}, industry: "roofing", state: "TX", active: true },
+    ];
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(addJob).not.toHaveBeenCalled();
+    expect(summary.jobsQueued).toBe(0);
+    expect(rowsFor("action_log")[0].metadata).toMatchObject({ follow_up_queued: false });
+  });
+});
 
 describe("runClientTriage — the durable record", () => {
   it("links each decision to the opportunity it acted on", async () => {
@@ -257,7 +361,7 @@ describe("runClientTriage — the durable record", () => {
   });
 
   it("links the experiment to the decision that opened it", async () => {
-    seedCompoundCase();
+    seedOutreachCase();
     await runClientTriage(CLIENT, "cron", scheduler);
 
     const experiments = rowsFor("experiments");
@@ -268,7 +372,7 @@ describe("runClientTriage — the durable record", () => {
   });
 
   it("links the experiment to the action outcome the memory promoter reads", async () => {
-    seedCompoundCase();
+    seedOutreachCase();
     await runClientTriage(CLIENT, "cron", scheduler);
 
     const experiments = rowsFor("experiments");
@@ -350,7 +454,13 @@ describe("runClientTriage — the boundary it must not cross", () => {
     const [jobName, payload, opts] = addJob.mock.calls[0];
     expect(jobName).toBe("serp:generate-surpass-plan");
     expect(jobName).not.toBe("serp:execute-surpass-plans");
-    expect(payload).toEqual({ clientId: CLIENT });
+    // The scheduler fan-out's shape. A handler reads its domain and config off
+    // the payload and never looks the client up.
+    expect(payload).toEqual({
+      clientId: CLIENT,
+      clientDomain: "client.example",
+      clientConfig: CLIENT_CONFIG,
+    });
     // Enqueue carries a deterministic dedupe key, so a retried run re-queues
     // nothing. Derived from the opportunity fingerprint and the client, never
     // from a clock or a row written during the run.

@@ -33,6 +33,7 @@ import {
   evaluateExecution,
 } from "../core/execution-policy.js";
 import { isTriggerableJob } from "../core/scheduler.js";
+import { requiresSiteRelease } from "./action-effects.js";
 import { allowedActionsFor, FORBIDDEN_ACTIONS } from "./evidence-pack.js";
 import {
   evaluatePolicy,
@@ -203,6 +204,16 @@ export function planOpportunity(
       signal_types: [...new Set(opportunity.signals.map((signal) => signal.signalType))].sort(
         (a, b) => a.localeCompare(b),
       ),
+      // A site change is a proposal: Website-Bot makes it. These are the keys
+      // surpass-plan proposals already carry, so the approvals page renders both
+      // kinds the same way ("record only", its page) and the sweep reads them alike.
+      ...(requiresSiteRelease(template.action)
+        ? {
+            proposalOnly: true,
+            keyword: opportunity.targetKeyword,
+            clientUrl: opportunity.targetUrl,
+          }
+        : {}),
     },
   });
 

@@ -29,6 +29,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const CLIENT = "3f1b0c4e-8a2d-4f6b-9c1e-2a7d5b3e9f04";
+const CLIENT_CONFIG = { targetKeywords: [{ keyword: "roofing austin" }] };
 
 const tables = vi.hoisted(() => ({
   clients: { __table: "clients", id: "clients.id", active: "clients.active" },
@@ -196,7 +197,16 @@ function seed(): void {
   ]);
 
   db.selectQueue = [
-    [{ id: CLIENT, industry: "roofing", state: "TX", active: true }],
+    [
+      {
+        id: CLIENT,
+        domain: "client.example",
+        config: CLIENT_CONFIG,
+        industry: "roofing",
+        state: "TX",
+        active: true,
+      },
+    ],
     [], // nothing suppressed
     [], // opportunity ids (the links are asserted in runner.test.ts, not here)
     [], // no open fingerprints
@@ -319,12 +329,14 @@ describe("Stage B — recommend", () => {
 });
 
 describe("Stage C — route_safe", () => {
-  it("queues the safe analysis job and opens its measurement window", async () => {
+  it("queues the safe analysis job and measures nothing yet", async () => {
     const ledger = await runStage({ mode: "route_safe" });
 
     expect(ledger.jobs).toContain(SAFE_JOB);
-    expect(ledger.outcomes).toBeGreaterThan(0);
-    expect(ledger.experiments).toBeGreaterThan(0);
+    // The remedy is a site change. It takes effect when Website-Bot releases it,
+    // so an outcome or a window here would measure a change nobody made.
+    expect(ledger.outcomes).toBe(0);
+    expect(ledger.experiments).toBe(0);
   });
 
   it("sends no mail — the rung's one explicit promise", async () => {
@@ -335,10 +347,9 @@ describe("Stage C — route_safe", () => {
   it("records the withheld outreach as awaiting approval rather than dropping it", async () => {
     const ledger = await runStage({ mode: "route_safe" });
     // Withheld is not the same as wrong: the bot still believes the action is
-    // right, and an operator can approve it by hand. Both statuses present is
-    // exactly the mixed state this rung is supposed to produce.
-    expect(ledger.actionLogStatuses).toContain("auto_executed");
-    expect(ledger.actionLogStatuses).toContain("pending_approval");
+    // right, and an operator can approve it by hand. The site change beside it
+    // waits too: SEO-Bot changes no site, so this rung executes neither.
+    expect(ledger.actionLogStatuses).toEqual(["pending_approval", "pending_approval"]);
   });
 
   it("writes to a client's live site through no path", async () => {
@@ -386,6 +397,9 @@ describe("Stage E — full, dry-run", () => {
     });
     expect(ledger.jobs).toContain(OUTREACH_JOB);
     expect(ledger.jobs).toContain(SAFE_JOB);
+    // Mail is SEO-Bot's own act, so it is the one that reads as executed.
+    expect([...ledger.actionLogStatuses].sort()).toEqual(["auto_executed", "pending_approval"]);
+    expect(ledger.outcomes).toBe(1);
   });
 
   it("reaches the live-site write job through no combination of flags", async () => {

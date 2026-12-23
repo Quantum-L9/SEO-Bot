@@ -26,6 +26,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const CLIENT = "3f1b0c4e-8a2d-4f6b-9c1e-2a7d5b3e9f04";
 
 const tables = vi.hoisted(() => ({
+  clients: {
+    __table: "clients",
+    id: "clients.id",
+    domain: "clients.domain",
+    config: "clients.config",
+  },
   intelligenceOpportunities: {
     __table: "opportunities",
     id: "opportunities.id",
@@ -56,6 +62,7 @@ const tables = vi.hoisted(() => ({
     status: "action_log.status",
     approvedAt: "action_log.approved_at",
     executedAt: "action_log.executed_at",
+    metadata: "action_log.metadata",
   },
 }));
 
@@ -100,6 +107,7 @@ vi.mock("../../src/core/database/index.js", () => {
       }),
     }),
     select: () => thenable(db.selectQueue.shift() ?? []),
+    transaction: <T>(work: (tx: unknown) => Promise<T>): Promise<T> => work(instance),
   };
   return { getDb: () => instance, schema: tables };
 });
@@ -130,6 +138,7 @@ import {
   attributionEntityFromStored,
   expireStaleOpportunities,
   markOpportunityActioned,
+  measurementFromProposal,
   OPPORTUNITY_STATUSES,
   statusForVerdict,
   sweepApprovedActions,
@@ -313,16 +322,52 @@ describe("attributionEntityFromStored", () => {
   });
 });
 
+describe("measurementFromProposal", () => {
+  it("judges a surpass proposal by the keyword it set out to win", () => {
+    expect(
+      measurementFromProposal("meta_title_update", {
+        keyword: "roof repair",
+        clientUrl: "https://client.example/roofing/",
+      }),
+    ).toMatchObject({ targetMetric: "serp_position", entityId: "roof repair" });
+  });
+
+  it("falls back to the page when no keyword was recorded", () => {
+    expect(
+      measurementFromProposal("faq_content_update", {
+        keyword: null,
+        clientUrl: "https://client.example/roofing/?utm=x",
+      }),
+    ).toMatchObject({ targetMetric: "page_exit_rate", entityId: "/roofing" });
+  });
+
+  it("returns null when the record names neither", () => {
+    expect(measurementFromProposal("faq_content_update", { keyword: " " })).toBeNull();
+    expect(measurementFromProposal("faq_content_update", null)).toBeNull();
+  });
+});
+
 // ─── The approved-action sweep ───────────────────────────────────────────────
 
 const APPROVED_AT = new Date("2026-08-20T09:00:00Z");
+const RELEASED_AT = new Date("2026-08-20T15:00:00Z");
+const RELEASE = { contractId: "release-1", releasedAt: "2026-08-20T15:00:00Z" };
 
+/** The client row the sweep reads to fill a follow-up job's payload. */
+const CLIENT_ROW = {
+  id: CLIENT,
+  domain: "client.example",
+  config: { canonicalClientId: "client-a" },
+};
+
+/** An approved site change whose release Website-Bot has confirmed. */
 function approvedRow(overrides: Record<string, unknown> = {}) {
   return {
     actionLogId: "action-1",
     clientId: CLIENT,
     action: "site_redesign",
     module: "serp-intelligence",
+    metadata: { release: RELEASE },
     approvedAt: APPROVED_AT,
     decisionId: "decision-1",
     opportunityId: "opp-1",
@@ -335,8 +380,8 @@ function approvedRow(overrides: Record<string, unknown> = {}) {
 }
 
 describe("sweepApprovedActions", () => {
-  it("gives an approved action the outcome row, window and follow-up job an auto-executed one gets", async () => {
-    db.selectQueue = [[approvedRow()]];
+  it("gives a released site change its outcome row, window and follow-up job", async () => {
+    db.selectQueue = [[approvedRow()], [CLIENT_ROW]];
     const pickups = await sweepApprovedActions(scheduler, new Date("2026-08-21T00:00:00Z"));
 
     expect(pickups).toHaveLength(1);
@@ -348,7 +393,8 @@ describe("sweepApprovedActions", () => {
     // (a timestamp, a random value) would silently stop deduplicating.
     expect(addJob).toHaveBeenCalledWith(
       "serp:generate-surpass-plan",
-      { clientId: CLIENT },
+      // The scheduler fan-out's shape: a handler reads both off the payload.
+      { clientId: CLIENT, clientDomain: CLIENT_ROW.domain, clientConfig: CLIENT_ROW.config },
       // The job name appears with its colon sanitized: a BullMQ custom id may
       // not contain `:`, and the key used to be built by interpolating one in.
       { jobId: expect.stringContaining("serp-generate-surpass-plan") },
@@ -362,14 +408,113 @@ describe("sweepApprovedActions", () => {
     expect(isBullMqSafeJobId(jobId)).toBe(true);
   });
 
-  it("anchors the baseline to the approval, not to the sweep", async () => {
+  it("anchors an action SEO-Bot carries out itself to the approval, not to the sweep", async () => {
     // Measuring from sweep time would shift every window by however long the
     // approval sat unread, and silently attribute the gap to the change.
-    db.selectQueue = [[approvedRow()]];
+    db.selectQueue = [
+      [
+        approvedRow({
+          action: "outreach_email_send",
+          opportunityType: "link_outreach_batch",
+          metadata: {},
+        }),
+      ],
+    ];
     await sweepApprovedActions(scheduler, new Date("2026-08-25T00:00:00Z"));
 
     expect(rowsFor("action_outcomes")[0].executedAt).toEqual(APPROVED_AT);
     expect(rowsFor("experiments")[0].baselineEnd).toEqual(APPROVED_AT);
+  });
+
+  it("anchors every window date of a site change to its release", async () => {
+    db.selectQueue = [[approvedRow()]];
+    await sweepApprovedActions(undefined, new Date("2026-08-25T00:00:00Z"));
+
+    expect(rowsFor("action_outcomes")[0].executedAt).toEqual(RELEASED_AT);
+    expect(updatesFor("action_log")[0].executedAt).toEqual(RELEASED_AT);
+    const [experiment] = rowsFor("experiments");
+    expect(experiment.baselineStart).toEqual(new Date("2026-08-06T15:00:00Z"));
+    expect(experiment.baselineEnd).toEqual(RELEASED_AT);
+    expect(experiment.measurementStart).toEqual(RELEASED_AT);
+    expect(experiment.measurementEnd).toEqual(new Date("2026-09-17T15:00:00Z"));
+  });
+
+  it("leaves an approved site change alone until a valid release stamp exists", async () => {
+    // Rows the query would already have excluded, handed over anyway: the typed
+    // reader is the authority on what counts as a stamp.
+    const waiting = [
+      {},
+      null,
+      { release: "release-1" },
+      { release: { contractId: "", releasedAt: RELEASE.releasedAt } },
+      { release: { contractId: "release-1" } },
+      { release: { contractId: "release-1", releasedAt: "last tuesday" } },
+      { release: { contractId: "release-1", releasedAt: "2026-02-30T00:00:00Z" } },
+      { release: { contractId: "release-1", releasedAt: "2026-08-26T00:00:00Z" } },
+    ];
+    db.selectQueue = [waiting.map((metadata) => approvedRow({ metadata }))];
+    const pickups = await sweepApprovedActions(scheduler, new Date("2026-08-25T00:00:00Z"));
+
+    expect(pickups).toHaveLength(0);
+    // Not claimed, so the row is still there to measure once the stamp arrives.
+    expect(db.updates).toHaveLength(0);
+    expect(db.inserts).toHaveLength(0);
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  it("measures a released surpass proposal, which has no decision row", async () => {
+    db.selectQueue = [
+      [
+        approvedRow({
+          action: "meta_title_update",
+          decisionId: null,
+          opportunityId: null,
+          opportunityType: null,
+          targetUrl: null,
+          targetKeyword: null,
+          evidence: null,
+          metadata: {
+            proposalOnly: true,
+            keyword: "roof repair austin",
+            clientUrl: "https://client.example/roofing/",
+            release: RELEASE,
+          },
+        }),
+      ],
+    ];
+    const pickups = await sweepApprovedActions(scheduler, new Date("2026-08-25T00:00:00Z"));
+
+    expect(pickups).toHaveLength(1);
+    expect(pickups[0].decisionId).toBeNull();
+    expect(rowsFor("experiments")[0]).toMatchObject({
+      decisionId: null,
+      targetMetric: "serp_position",
+      entityType: "keyword",
+      entityId: "roof repair austin",
+      baselineEnd: RELEASED_AT,
+    });
+    expect(rowsFor("experiments")[0].actionOutcomeId).toBeTruthy();
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  it("does not queue again a follow-up triage already queued with the proposal", async () => {
+    db.selectQueue = [
+      [approvedRow({ metadata: { release: RELEASE, follow_up_queued: true } })],
+      [CLIENT_ROW],
+    ];
+    const pickups = await sweepApprovedActions(scheduler);
+    expect(addJob).not.toHaveBeenCalled();
+    expect(pickups[0].followUpJobQueued).toBe(false);
+  });
+
+  it("measures the action but queues no broken job when the client row is gone or has no domain", async () => {
+    for (const clientRows of [[], [{ ...CLIENT_ROW, domain: "" }]]) {
+      db.selectQueue = [[approvedRow()], clientRows];
+      const pickups = await sweepApprovedActions(scheduler);
+      expect(pickups[0].experimentId).toBeTruthy();
+      expect(pickups[0].followUpJobQueued).toBe(false);
+    }
+    expect(addJob).not.toHaveBeenCalled();
   });
 
   it("links the experiment back to the decision that proposed it", async () => {
@@ -428,8 +573,9 @@ describe("sweepApprovedActions", () => {
   it("never queues the gated live-site write job", async () => {
     // AGENTS §9: serp:execute-surpass-plans stays off TRIGGERABLE_JOBS, and an
     // operator approval is not a licence for this plane to reach it.
-    db.selectQueue = [[approvedRow()]];
+    db.selectQueue = [[approvedRow()], [CLIENT_ROW]];
     await sweepApprovedActions(scheduler);
+    expect(addJob).toHaveBeenCalled();
     for (const [jobName] of addJob.mock.calls) {
       expect(jobName).not.toBe("serp:execute-surpass-plans");
     }
