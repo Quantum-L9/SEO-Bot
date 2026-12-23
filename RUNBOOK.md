@@ -417,6 +417,10 @@ anonymity floor.
 DATABASE_URL=postgres://... npx tsx scripts/intelligence/verify-invariants.ts
 # or, from a checkout with the env already loaded:
 npm run verify:intelligence
+An outreach proposal still waits on `/dashboard/approvals`. The flag lets the
+lifecycle sweep queue `links:process-outreach` once an operator approves it. The
+job drafts pitches and sends no email.
+
 ```
 
 Every invariant is phrased so that **rows mean a violation** — there is no

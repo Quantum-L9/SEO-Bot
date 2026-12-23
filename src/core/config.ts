@@ -260,10 +260,12 @@ const envSchema = z.object({
 
   // Execution Policy
   AUTO_EXECUTE_THRESHOLD: z.enum(["low", "medium", "high"]).default("high"),
-  REQUIRE_APPROVAL_ONLY_FOR: z.string().default("critical"),
 
   // Site target (C-01 / GAP-08). The site-source write transport is retired in
   // code (AGENTS §9): SEO-Bot records improvement proposals only, and site source
+  // The highest risk level that may run without approval. It only tightens:
+  // critical actions, and the outreach and publishing classes in
+  // src/core/execution-policy.ts, need approval at every value.
   // is owned and mutated only by Website-Bot. WEBSITE_BOT_REPO and
   // SITE_SOURCE_BRANCH still name the target on those proposal records; no key
   // here enables a write, and SITE_DEPLOY_DRY_RUN no longer switches anything

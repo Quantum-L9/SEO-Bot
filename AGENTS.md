@@ -132,6 +132,10 @@ don't propagate the stale prose.
   edits are owned by Website-Bot.
 - **Execution policy:** `src/core/execution-policy.ts` auto-executes LOW/MED/HIGH and queues only CRITICAL
   for human approval. Don't widen auto-execute or reclassify CRITICAL without sign-off.
+  **Amended 2026-12-23 (operator-approved tightening):** it also queues every action in
+  `APPROVAL_REQUIRED_ACTIONS` (outreach and submissions to third parties; publishing or rewriting public
+  content) and anything above `AUTO_EXECUTE_THRESHOLD`. Removing an action from that set widens
+  auto-execute and needs sign-off.
 - **Secrets/credentials:** never read/commit real `.env`/`.env.local`, never print secret values, never
   commit `NODE_AUTH_TOKEN`. `.env.example` (names only) is fine.
 - **DB migrations, publish/registry writes, prod config:** treat as stateful/irreversible — confirm first.

@@ -77,7 +77,7 @@ outreach-remedy opportunity.
 | `recommend` | yes | yes (all `pending_approval`) | no | no |
 | `route_safe` | yes | yes (mixed) | non-outreach only | no |
 | `route_llm` | yes | yes | non-outreach only | ranking only |
-| `full` | yes | yes | + outreach **only with its flag** | ranking only |
+| `full` | yes | yes | + outreach **only with its flag and an operator approval** | ranking only |
 
 No rung reaches the live-site write job, with both out-of-ladder flags set. It
 is excluded from `TRIGGERABLE_JOBS` and named by no plan template — two locks,
