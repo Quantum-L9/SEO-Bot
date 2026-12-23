@@ -9,15 +9,20 @@
  * L9 SEO Bot - Behavior Intelligence Recommendations Engine
  *
  * Transforms raw PostHog engagement data into actionable multiple-choice
- * recommendations with AI-generated rationale. Low-risk options are
- * auto-executed; high-risk options are queued for operator approval.
+ * recommendations with AI-generated rationale. Every one is a change to the
+ * client's site, so each is recorded as a proposal and nothing is executed:
+ * site source and releases are owned by Website-Bot (AGENTS §9, ADR-0021).
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import { desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
-import type { ActionOption, ActionProposal } from "../../core/execution-policy.js";
-import { evaluateExecution, logAction } from "../../core/execution-policy.js";
+import type {
+  ActionOption,
+  ActionProposal,
+  ExecutionDecision,
+} from "../../core/execution-policy.js";
+import { logAction } from "../../core/execution-policy.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { extractJson } from "../../llm/module-calls.js";
 import { scrollFraction } from "./scroll-depth.js";
@@ -254,14 +259,24 @@ Respond in JSON format:
   return recommendations;
 }
 
-// ─── Execute Recommendations ──────────────────────────────────────────────────
+// ─── Record Recommendations ───────────────────────────────────────────────────
+
+/**
+ * Fixed rather than the result of `evaluateExecution`, which answers "may this
+ * run without approval": nothing here can run at all. `execute: false` stores
+ * the row as `pending_approval`, so no report counts it as done.
+ */
+const PROPOSAL_ONLY_DECISION: ExecutionDecision = {
+  execute: false,
+  reason: "Proposal only: a page fix is a site change, and Website-Bot makes those.",
+  requiresApproval: true,
+};
 
 export async function processRecommendations(
   clientId: string,
   recommendations: RecommendationWithOptions[],
-): Promise<{ autoExecuted: number; queuedForApproval: number }> {
-  let autoExecuted = 0;
-  let queuedForApproval = 0;
+): Promise<{ proposed: number }> {
+  let proposed = 0;
 
   for (const rec of recommendations) {
     const recommendedOption = rec.options.find((o) => o.recommended);
@@ -276,39 +291,29 @@ export async function processRecommendations(
       triggeredBy: `PostHog data: ${rec.issue.metric} = ${rec.issue.currentValue} (benchmark: ${rec.issue.benchmarkValue})`,
       riskLevel: recommendedOption.riskLevel as "low" | "medium" | "high",
       reversible: recommendedOption.reversible,
-      options: rec.options,
       aiRecommendation: rec.aiRecommendation,
       aiConfidence: recommendedOption.confidence,
+      // The keys every proposal-only record carries. The alternatives stay in the
+      // metadata: the approvals page offers `options` as "Approve A", which would
+      // promise a choice nothing carries out.
+      metadata: {
+        proposalOnly: true,
+        keyword: null,
+        clientUrl: rec.issue.pagePath,
+        proposedValue: `${recommendedOption.label}: ${recommendedOption.description}`,
+        alternatives: rec.options,
+      },
     };
 
-    const decision = evaluateExecution(proposal);
-    await logAction(proposal, decision);
-
-    if (decision.execute) {
-      autoExecuted++;
-      logger.info(
-        {
-          page: rec.issue.pagePath,
-          metric: rec.issue.metric,
-          action: rec.aiRecommendation,
-        },
-        "Auto-executing behavior recommendation",
-      );
-    } else {
-      queuedForApproval++;
-      logger.info(
-        {
-          page: rec.issue.pagePath,
-          metric: rec.issue.metric,
-          action: rec.aiRecommendation,
-          reason: decision.reason,
-        },
-        "Queued behavior recommendation for approval",
-      );
-    }
+    await logAction(proposal, PROPOSAL_ONLY_DECISION);
+    proposed++;
+    logger.info(
+      { page: rec.issue.pagePath, metric: rec.issue.metric, action: rec.aiRecommendation },
+      "Behavior recommendation recorded as a proposal",
+    );
   }
 
-  return { autoExecuted, queuedForApproval };
+  return { proposed };
 }
 
 // ─── Static Fallback Options ──────────────────────────────────────────────────
@@ -455,8 +460,7 @@ export async function runBehaviorRecommendationCycle(clientId: string): Promise<
     {
       clientId,
       issues: issues.length,
-      autoExecuted: results.autoExecuted,
-      queuedForApproval: results.queuedForApproval,
+      proposed: results.proposed,
     },
     "Behavior recommendation cycle complete",
   );
