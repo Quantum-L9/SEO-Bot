@@ -15,7 +15,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, or, sql } from "drizzle-orm";
 import nodemailer from "nodemailer";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
@@ -69,7 +69,8 @@ interface WeeklyReportData {
   };
   linkBuilding: {
     prospectsDiscovered: number;
-    outreachSent: number;
+    /** Pitches written and stored. Nothing in this repo sends them. */
+    outreachDrafted: number;
     linksAcquired: number;
     pendingResponses: number;
   };
@@ -144,15 +145,25 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
 
   const latestVital = vitals[0];
 
-  // Actions executed this week
+  // Actions executed this week, and approved changes a release shipped this week.
+  // The release stamp is required: older rows had `executed_at` set on approval.
   const actions = await db
     .select()
     .from(schema.actionLog)
     .where(
       and(
         eq(schema.actionLog.clientId, clientId),
-        eq(schema.actionLog.status, "auto_executed"),
-        gte(schema.actionLog.createdAt, oneWeekAgo),
+        or(
+          and(
+            eq(schema.actionLog.status, "auto_executed"),
+            gte(schema.actionLog.createdAt, oneWeekAgo),
+          ),
+          and(
+            eq(schema.actionLog.status, "approved"),
+            gte(schema.actionLog.executedAt, oneWeekAgo),
+            sql`jsonb_typeof(${schema.actionLog.metadata} -> 'release') = 'object'`,
+          ),
+        ),
       ),
     )
     .orderBy(desc(schema.actionLog.createdAt));
@@ -224,13 +235,15 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
       rationale: a.rationale,
       triggeredBy: a.triggeredBy,
       riskLevel: a.riskLevel,
-      result: "completed",
+      result: a.status === "approved" ? "Released by Website-Bot" : "Completed",
     })),
     pendingApprovals: pending.map((p) => ({
       id: p.id,
       action: p.action,
       description: p.description,
-      options: p.options ? JSON.parse(p.options as string) : [],
+      // jsonb: already an array. Rows written before logAction stopped
+      // stringifying hold a JSON string instead.
+      options: typeof p.options === "string" ? JSON.parse(p.options) : (p.options ?? []),
       aiRecommendation: p.aiRecommendation || "",
     })),
     competitorIntel: {
@@ -240,7 +253,7 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
     },
     linkBuilding: {
       prospectsDiscovered: prospects.length,
-      outreachSent: prospects.filter((p) => p.status === "outreach_queued").length,
+      outreachDrafted: prospects.filter((p) => p.status === "outreach_queued").length,
       linksAcquired: prospects.filter((p) => p.status === "link_acquired").length,
       pendingResponses: prospects.filter((p) => p.status === "awaiting_response").length,
     },
@@ -296,11 +309,12 @@ function generateHtmlReport(data: WeeklyReportData): string {
         <td style="padding: 8px; border-bottom: 1px solid #eee;">${a.rationale}</td>
         <td style="padding: 8px; border-bottom: 1px solid #eee; font-style: italic; color: #666;">${a.triggeredBy}</td>
         <td style="padding: 8px; border-bottom: 1px solid #eee;"><span style="background: ${riskColor(a.riskLevel)}; padding: 2px 8px; border-radius: 4px;">${a.riskLevel}</span></td>
+        <td style="padding: 8px; border-bottom: 1px solid #eee;">${a.result}</td>
       </tr>
     `,
           )
           .join("")
-      : '<tr><td colspan="5" style="padding: 8px; text-align: center; color: #999;">No actions executed this week</td></tr>';
+      : '<tr><td colspan="6" style="padding: 8px; text-align: center; color: #999;">No actions executed this week</td></tr>';
 
   const pendingHtml =
     pendingApprovals.length > 0
@@ -409,6 +423,7 @@ function generateHtmlReport(data: WeeklyReportData): string {
           <th style="padding: 8px; text-align: left;">Why</th>
           <th style="padding: 8px; text-align: left;">Triggered By</th>
           <th style="padding: 8px; text-align: left;">Risk</th>
+          <th style="padding: 8px; text-align: left;">Result</th>
         </tr>
       </thead>
       <tbody>
@@ -426,7 +441,7 @@ function generateHtmlReport(data: WeeklyReportData): string {
   <!-- Link Building -->
   <div style="background: #f8f9fa; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
     <h2 style="margin: 0 0 12px 0; font-size: 18px;">Link Building</h2>
-    <p>Prospects discovered: <strong>${linkBuilding.prospectsDiscovered}</strong> | Outreach sent: <strong>${linkBuilding.outreachSent}</strong> | Links acquired: <strong>${linkBuilding.linksAcquired}</strong> | Awaiting response: <strong>${linkBuilding.pendingResponses}</strong></p>
+    <p>Prospects discovered: <strong>${linkBuilding.prospectsDiscovered}</strong> | Outreach drafted (not sent): <strong>${linkBuilding.outreachDrafted}</strong> | Links acquired: <strong>${linkBuilding.linksAcquired}</strong> | Awaiting response: <strong>${linkBuilding.pendingResponses}</strong></p>
   </div>
 
   <!-- AEO / AI Search -->

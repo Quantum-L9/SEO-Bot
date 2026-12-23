@@ -17,6 +17,10 @@ import { existsSync } from "node:fs";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The first test imports the whole of src/index.ts cold, which can pass Vitest's
+// default 5 s on a busy machine. Every assertion is unchanged.
+vi.setConfig({ testTimeout: 30_000 });
+
 const vault = vi.hoisted(() => ({
   values: {} as Record<string, string>,
   reachable: true,

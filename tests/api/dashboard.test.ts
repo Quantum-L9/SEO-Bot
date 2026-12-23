@@ -288,7 +288,68 @@ describe("approvals page — proposal-only records", () => {
   it("offers no acknowledge control on a row that is not proposal-only", async () => {
     const html = await render(proposalRow({ metadata: { keyword: "roofing" } }));
     expect(html).not.toContain("Acknowledge");
-    expect(html).not.toContain("/dashboard/approve/");
+  });
+
+  it("offers one plain approve control on a held action that carries no options", async () => {
+    const html = await render(proposalRow({ metadata: { keyword: "roofing" }, options: null }));
+    expect(html.match(/action="\/dashboard\/approve\/p1"/g)).toHaveLength(1);
+    expect(html).toContain(">Approve</button>");
+  });
+
+  it("says an approved outreach is not sent by SEO-Bot", async () => {
+    const html = await render(
+      proposalRow({ action: "outreach_email_send", metadata: {}, triggeredBy: "cron:links" }),
+    );
+    expect(html).toContain("SEO-Bot sends no message and submits nothing to a third party itself.");
+    expect(html).not.toContain("follow-up job");
+  });
+
+  it("says a held action is not carried out, and claims no job for a row without one", async () => {
+    const html = await render(
+      proposalRow({ action: "page_deletion", metadata: {}, triggeredBy: "PostHog data: x = 1" }),
+    );
+    expect(html).toContain("SEO-Bot does not carry out this action itself.");
+    expect(html).not.toContain("follow-up job");
+  });
+
+  it.each([
+    ["keyword_recovery", "serp:competitor-analysis", true],
+    ["page_experience_repair", "vitals:check-all-sources", false],
+  ])(
+    "an intelligence proposal (%s) names the job acknowledging lets it queue",
+    async (type, job, paid) => {
+      const html = await render(
+        proposalRow({ triggeredBy: `intelligence:${type}:fp1`, metadata: { proposalOnly: true } }),
+      );
+      expect(html).toContain(`<code>${job}</code>`);
+      expect(html).toContain("when the intelligence rollout settings allow it");
+      expect(html.includes("it can use paid providers")).toBe(paid);
+      expect(html).toContain(">Acknowledge</button>");
+      expect(html).not.toContain("record only");
+    },
+  );
+
+  it("says the outreach follow-up job drafts pitches and sends none", async () => {
+    const html = await render(
+      proposalRow({
+        action: "outreach_email_send",
+        triggeredBy: "intelligence:link_outreach_batch:fp1",
+        metadata: {},
+      }),
+    );
+    expect(html).toContain("<code>links:process-outreach</code>");
+    expect(html).toContain("It drafts pitches and sends none; it can use paid providers.");
+  });
+
+  it("is a record only again once the follow-up job was already queued", async () => {
+    const html = await render(
+      proposalRow({
+        triggeredBy: "intelligence:keyword_recovery:fp1",
+        metadata: { proposalOnly: true, follow_up: { status: "queued" } },
+      }),
+    );
+    expect(html).toContain("was already queued when this was proposed");
+    expect(html).toContain("Acknowledge (record only)");
   });
 
   it("records the acknowledgement when the form is posted", async () => {

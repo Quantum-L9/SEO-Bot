@@ -224,6 +224,26 @@ describe("GAP-010 — manual-trigger routing, allowlist, and tenant payload", ()
   });
 });
 
+describe("GET /api/clients/:id/report — outreach drafts are not reported as sent", () => {
+  it("counts outreach_queued prospects as drafted and reports none sent", async () => {
+    // Query order: rankings, vitals, prospects, citations.
+    dbState.queue = [
+      [],
+      [],
+      [{ status: "outreach_queued" }, { status: "outreach_queued" }, { status: "ready" }],
+      [],
+    ];
+    const res = await app.inject({ method: "GET", url: "/api/clients/c1/report", headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().linkBuilding).toEqual({
+      newProspects: 3,
+      readyForOutreach: 1,
+      outreachDrafted: 2,
+      outreachSent: 0,
+    });
+  });
+});
+
 describe("API error handler — fastify 5 passes `error` as unknown", () => {
   // Routes are added to a fresh, not-yet-ready instance so the shipping error
   // handler (not a test double) is what answers them.

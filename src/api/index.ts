@@ -318,7 +318,10 @@ export async function buildApiServer(): Promise<FastifyInstance> {
       linkBuilding: {
         newProspects: newProspects.length,
         readyForOutreach: newProspects.filter((p) => p.status === "ready").length,
-        outreachSent: newProspects.filter((p) => p.status === "outreach_queued").length,
+        // `outreach_queued` is a stored draft: nothing in this repo sends it.
+        outreachDrafted: newProspects.filter((p) => p.status === "outreach_queued").length,
+        /** @deprecated Always 0. Kept so an existing reader of this field still parses. */
+        outreachSent: 0,
       },
       aeo: { queriesChecked: citations.length, citationRate: `${citationRate}%` },
     };

@@ -21,11 +21,14 @@
  *   - getRankings(...)        client-vs-competitor view used by scheduled jobs.
  *   - getPageContent(...)     deterministic on-page content metrics.
  *   - getBacklinkProfile(...) backlink summary metrics.
+ *   - getDofollowBacklinks(...) a domain's highest-ranked dofollow backlinks.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import axios from "axios";
+import { BudgetExhaustedError } from "../build-intelligence/deepseek-llm.js";
 import { getConfig } from "../core/config.js";
+import { paidCallsOff } from "../core/paid-calls.js";
 
 /** A single organic SERP result, normalized for ranking-truth consumers. */
 export interface OrganicSerpItem {
@@ -280,7 +283,14 @@ export const DATAFORSEO_PRICE_TABLE = {
     },
     "/backlinks/summary/live": {
       base_usd: 0.024,
-      unit: "per task + $0.000036 per row; the row count is not known before the call, so it is unpriced",
+      row_usd: 0.000036,
+      unit: "per task + $0.000036 per row; a summary task names one target and returns one result row, so it is reserved at one row",
+      source: "https://dataforseo.com/pricing/backlinks/backlinks",
+    },
+    "/backlinks/backlinks/live": {
+      base_usd: 0.024,
+      row_usd: 0.000036,
+      unit: "per task + $0.000036 per row, the same Backlinks API rate; the request's `limit` bounds the rows, and without a limit it is unpriced",
       source: "https://dataforseo.com/pricing/backlinks/backlinks",
     },
   },
@@ -350,6 +360,19 @@ function instantPageUsd(task: Record<string, unknown>): number {
   return usd + extraParsingUsd(task);
 }
 
+/** One target, one summary object: the task rate plus one row. */
+function backlinksSummaryUsd(): number {
+  const price = DATAFORSEO_PRICE_TABLE.endpoints["/backlinks/summary/live"];
+  return price.base_usd + price.row_usd;
+}
+
+/** Priced at its row limit: the most rows the call can return and bill. */
+function backlinksTaskUsd(task: Record<string, unknown>): number | null {
+  if (typeof task.limit !== "number" || !(task.limit > 0)) return null;
+  const price = DATAFORSEO_PRICE_TABLE.endpoints["/backlinks/backlinks/live"];
+  return price.base_usd + price.row_usd * task.limit;
+}
+
 function extraParsingUsd(task: Record<string, unknown>): number {
   return (
     (task.enable_content_parsing === true ? 0.00015 : 0) +
@@ -369,6 +392,8 @@ export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): n
     let usd: number | null;
     if (endpoint === "/serp/google/organic/live/advanced") usd = organicTaskUsd(task);
     else if (endpoint === "/on_page/instant_pages") usd = instantPageUsd(task);
+    else if (endpoint === "/backlinks/summary/live") usd = backlinksSummaryUsd();
+    else if (endpoint === "/backlinks/backlinks/live") usd = backlinksTaskUsd(task);
     else usd = null;
     if (usd === null) return null;
     total += usd;
@@ -417,7 +442,7 @@ interface DataForSeoTaskResult {
   items?: DataForSeoSerpItem[];
   item_types?: string[];
   datetime?: string;
-  total_backlinks?: number;
+  backlinks?: number;
   referring_domains?: number;
   rank?: number;
 }
@@ -525,9 +550,15 @@ export class DataForSeoClient {
 
   /**
    * Every HTTP call, retries included, is reserved at its price-table estimate
-   * before it is sent; a refusal propagates as is and nothing is dispatched.
+   * before it is sent; a refusal propagates as is and nothing is dispatched. A
+   * client built without a ledger (a manual script) still obeys the off switch.
    */
   private reserveCall(endpoint: string, data: unknown[]): string | undefined {
+    if (paidCallsOff()) {
+      throw new BudgetExhaustedError(
+        "Paid provider calls are off (DAILY_SPEND_CAP=0): builds and paid jobs are refused until it is changed; not dispatched",
+      );
+    }
     return this.spend?.reserve(endpoint, estimateDataForSeoCostUsd(endpoint, data));
   }
 
@@ -736,6 +767,12 @@ export class DataForSeoClient {
     };
   }
 
+  /**
+   * The client's position and its competitors for one query. `position: null`
+   * means the SERP was read and the domain is not on it. A failed task throws,
+   * and so does a partial one (40106) that does not show the domain: the pages it
+   * is missing could.
+   */
   async getRankings(
     keyword: string,
     domain: string,
@@ -762,8 +799,19 @@ export class DataForSeoClient {
       },
     ]);
 
-    const items = result.tasks?.[0]?.result?.[0]?.items || [];
-    const serpFeatures = result.tasks?.[0]?.result?.[0]?.item_types || [];
+    const task = result.tasks?.[0];
+    const status = task?.status_code;
+    const partial = status === PARTIAL_RESULT_TASK_STATUS;
+    const taskError = () =>
+      new DataForSeoTaskError(
+        `DataForSEO task error for the ranking of "${keyword}": ${task?.status_message ?? "no result returned"} (status ${status ?? "unknown"})`,
+        status,
+      );
+    const readable = status === undefined || status === 20000 || partial;
+    const serp = readable ? task?.result?.[0] : undefined;
+    if (!serp) throw taskError();
+    const items = serp.items || [];
+    const serpFeatures = serp.item_types || [];
 
     let position: number | null = null;
     let url: string | null = null;
@@ -798,10 +846,18 @@ export class DataForSeoClient {
       }
     }
 
+    if (partial && position === null) throw taskError();
     return { position, url, serpFeatures, competitors };
   }
 
+  /**
+   * A domain's backlink totals. A failed task throws; it is never "no backlinks".
+   * `observed` is false when the task succeeded but its row carries no
+   * `referring_domains` figure: the zeros are then unknown, not measured, and a
+   * caller must not read them as zero.
+   */
   async getBacklinkProfile(domain: string): Promise<{
+    observed: boolean;
     totalBacklinks: number;
     referringDomains: number;
     domainRating: number;
@@ -813,12 +869,53 @@ export class DataForSeoClient {
       },
     ]);
 
-    const data = result.tasks?.[0]?.result?.[0] || {};
+    const task = result.tasks?.[0];
+    if (task?.status_code !== undefined && task.status_code !== 20000) {
+      throw new DataForSeoTaskError(
+        `DataForSEO task error for the backlink summary of "${domain}": ${task.status_message ?? "unknown"} (status ${task.status_code})`,
+        task.status_code,
+      );
+    }
+    const data = task?.result?.[0] ?? {};
     return {
-      totalBacklinks: data.total_backlinks || 0,
+      observed: typeof data.referring_domains === "number",
+      totalBacklinks: data.backlinks || 0,
       referringDomains: data.referring_domains || 0,
       domainRating: data.rank || 0,
     };
+  }
+
+  /**
+   * A domain's dofollow backlinks at or above `minRank`, highest rank first, as
+   * the provider returned them. A failed task throws; it is never "no backlinks".
+   * One paid attempt, never retried.
+   */
+  async getDofollowBacklinks(params: {
+    domain: string;
+    minRank: number;
+    limit: number;
+  }): Promise<Array<Record<string, unknown>>> {
+    const result = await this.request(
+      "/backlinks/backlinks/live",
+      [
+        {
+          target: params.domain,
+          mode: "as_is",
+          limit: params.limit,
+          order_by: ["rank,desc"],
+          filters: [["dofollow", "=", true], "and", ["rank", ">=", params.minRank]],
+        },
+      ],
+      { remaining: 1 },
+    );
+    const task = result.tasks?.[0];
+    if (task?.status_code !== undefined && task.status_code !== 20000) {
+      throw new DataForSeoTaskError(
+        `DataForSEO task error for backlinks of "${params.domain}": ${task.status_message ?? "unknown"} (status ${task.status_code})`,
+        task.status_code,
+      );
+    }
+    return (task?.result?.[0]?.items ?? []) as unknown as Array<Record<string, unknown>>;
   }
 
   async getPageContent(url: string): Promise<{

@@ -700,7 +700,10 @@ export class LlmService {
 
   private async enforceDailyCap(task: TaskDescriptor): Promise<void> {
     const cap = getConfig().DAILY_SPEND_CAP;
-    if (!cap || cap <= 0) return;
+    if (cap === undefined) return;
+    if (cap <= 0) {
+      throw new DailyBudgetExhaustedError("Paid provider calls are off (DAILY_SPEND_CAP=0)");
+    }
     const spent = await this.getDailySpend();
     if (spent >= cap) {
       logger.warn(

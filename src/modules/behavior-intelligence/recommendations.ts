@@ -9,17 +9,23 @@
  * L9 SEO Bot - Behavior Intelligence Recommendations Engine
  *
  * Transforms raw PostHog engagement data into actionable multiple-choice
- * recommendations with AI-generated rationale. Low-risk options are
- * auto-executed; high-risk options are queued for operator approval.
+ * recommendations with AI-generated rationale. Every one is a change to the
+ * client's site, so each is recorded as a proposal and nothing is executed:
+ * site source and releases are owned by Website-Bot (AGENTS §9, ADR-0021).
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
-import type { ActionOption, ActionProposal } from "../../core/execution-policy.js";
-import { evaluateExecution, logAction } from "../../core/execution-policy.js";
+import type {
+  ActionOption,
+  ActionProposal,
+  ExecutionDecision,
+} from "../../core/execution-policy.js";
+import { logAction } from "../../core/execution-policy.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { extractJson } from "../../llm/module-calls.js";
+import { scrollFraction } from "./scroll-depth.js";
 
 const logger = createModuleLogger("behavior-recommendations");
 
@@ -28,7 +34,7 @@ const logger = createModuleLogger("behavior-recommendations");
 interface ThresholdConfig {
   bounceRate: { warning: number; critical: number };
   avgTimeOnPage: { warning: number; critical: number }; // seconds
-  scrollDepth: { warning: number; critical: number }; // percentage
+  scrollDepth: { warning: number; critical: number }; // fraction 0–1 (stored rows are percent)
   exitRate: { warning: number; critical: number };
 }
 
@@ -111,14 +117,15 @@ function evaluatePageIssues(pagePath: string, data: PageEngagementRow): Detected
   }
 
   // Scroll depth check (low = bad)
-  if (data.avgScrollDepth !== null && data.avgScrollDepth < THRESHOLDS.scrollDepth.critical) {
+  const scroll = scrollFraction(data.avgScrollDepth);
+  if (scroll !== null && scroll < THRESHOLDS.scrollDepth.critical) {
     issues.push({
       pagePath,
       metric: "scroll_depth",
-      currentValue: data.avgScrollDepth,
+      currentValue: scroll,
       benchmarkValue: BENCHMARKS.scrollDepth,
       severity: "critical",
-      description: `Avg scroll depth is ${(data.avgScrollDepth * 100).toFixed(0)}% (benchmark: ${(BENCHMARKS.scrollDepth * 100).toFixed(0)}%)`,
+      description: `Avg scroll depth is ${(scroll * 100).toFixed(0)}% (benchmark: ${(BENCHMARKS.scrollDepth * 100).toFixed(0)}%)`,
     });
   }
 
@@ -252,18 +259,53 @@ Respond in JSON format:
   return recommendations;
 }
 
-// ─── Execute Recommendations ──────────────────────────────────────────────────
+// ─── Record Recommendations ───────────────────────────────────────────────────
 
+/**
+ * Fixed rather than the result of `evaluateExecution`, which answers "may this
+ * run without approval": nothing here can run at all. `execute: false` stores
+ * the row as `pending_approval`, so no report counts it as done.
+ */
+const PROPOSAL_ONLY_DECISION: ExecutionDecision = {
+  execute: false,
+  reason: "Proposal only: a page fix is a site change, and Website-Bot makes those.",
+  requiresApproval: true,
+};
+
+/** `action|page` of every proposal of this module still waiting for the operator. */
+async function pendingProposalKeys(clientId: string): Promise<Set<string>> {
+  const rows = await getDb()
+    .select({ action: schema.actionLog.action, metadata: schema.actionLog.metadata })
+    .from(schema.actionLog)
+    .where(
+      and(
+        eq(schema.actionLog.clientId, clientId),
+        eq(schema.actionLog.module, "behavior-intelligence"),
+        eq(schema.actionLog.status, "pending_approval"),
+      ),
+    );
+  return new Set(
+    rows.map((r) => `${r.action}|${(r.metadata as { clientUrl?: unknown } | null)?.clientUrl}`),
+  );
+}
+
+/**
+ * A fix already waiting for the operator is not proposed again. That covers a
+ * repeated or retried cycle, not two running at once: nothing locks the queue.
+ */
 export async function processRecommendations(
   clientId: string,
   recommendations: RecommendationWithOptions[],
-): Promise<{ autoExecuted: number; queuedForApproval: number }> {
-  let autoExecuted = 0;
-  let queuedForApproval = 0;
+): Promise<{ proposed: number }> {
+  let proposed = 0;
+  const pending = await pendingProposalKeys(clientId);
 
   for (const rec of recommendations) {
     const recommendedOption = rec.options.find((o) => o.recommended);
     if (!recommendedOption) continue;
+    const key = `fix_${rec.issue.metric}|${rec.issue.pagePath}`;
+    if (pending.has(key)) continue;
+    pending.add(key);
 
     const proposal: ActionProposal = {
       clientId,
@@ -274,39 +316,29 @@ export async function processRecommendations(
       triggeredBy: `PostHog data: ${rec.issue.metric} = ${rec.issue.currentValue} (benchmark: ${rec.issue.benchmarkValue})`,
       riskLevel: recommendedOption.riskLevel as "low" | "medium" | "high",
       reversible: recommendedOption.reversible,
-      options: rec.options,
       aiRecommendation: rec.aiRecommendation,
       aiConfidence: recommendedOption.confidence,
+      // The keys every proposal-only record carries. The alternatives stay in the
+      // metadata: the approvals page offers `options` as "Approve A", which would
+      // promise a choice nothing carries out.
+      metadata: {
+        proposalOnly: true,
+        keyword: null,
+        clientUrl: rec.issue.pagePath,
+        proposedValue: `${recommendedOption.label}: ${recommendedOption.description}`,
+        alternatives: rec.options,
+      },
     };
 
-    const decision = evaluateExecution(proposal);
-    await logAction(proposal, decision);
-
-    if (decision.execute) {
-      autoExecuted++;
-      logger.info(
-        {
-          page: rec.issue.pagePath,
-          metric: rec.issue.metric,
-          action: rec.aiRecommendation,
-        },
-        "Auto-executing behavior recommendation",
-      );
-    } else {
-      queuedForApproval++;
-      logger.info(
-        {
-          page: rec.issue.pagePath,
-          metric: rec.issue.metric,
-          action: rec.aiRecommendation,
-          reason: decision.reason,
-        },
-        "Queued behavior recommendation for approval",
-      );
-    }
+    await logAction(proposal, PROPOSAL_ONLY_DECISION);
+    proposed++;
+    logger.info(
+      { page: rec.issue.pagePath, metric: rec.issue.metric, action: rec.aiRecommendation },
+      "Behavior recommendation recorded as a proposal",
+    );
   }
 
-  return { autoExecuted, queuedForApproval };
+  return { proposed };
 }
 
 // ─── Static Fallback Options ──────────────────────────────────────────────────
@@ -453,8 +485,7 @@ export async function runBehaviorRecommendationCycle(clientId: string): Promise<
     {
       clientId,
       issues: issues.length,
-      autoExecuted: results.autoExecuted,
-      queuedForApproval: results.queuedForApproval,
+      proposed: results.proposed,
     },
     "Behavior recommendation cycle complete",
   );

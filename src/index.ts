@@ -18,12 +18,14 @@ import { ConfigBeforeHydrationError, loadConfig } from "./core/config.js";
 import { MissingConfigKeyError } from "./core/config-keys.js";
 import { closeDb, getDb, schema } from "./core/database/index.js";
 import { createModuleLogger } from "./core/logger.js";
+import { paidCallsOff, withPaidCallsSwitch } from "./core/paid-calls.js";
 import { getScheduler } from "./core/scheduler.js";
 import { InfisicalBootError, type InfisicalBootFailure } from "./core/secrets.js";
 import { registerIntelligenceHandlers } from "./intelligence/index.js";
 import { registerAeoHandlers } from "./modules/aeo-geo/index.js";
 import { registerBehaviorHandlers } from "./modules/behavior-intelligence/index.js";
 import { registerLinkHandlers } from "./modules/link-building/index.js";
+import { registerSearchMeasurementHandlers } from "./modules/search-measurement/index.js";
 import { registerSerpHandlers } from "./modules/serp-intelligence/index.js";
 import { registerVitalsHandlers } from "./modules/web-vitals/index.js";
 import { registerOutcomeReportHandlers } from "./reporting/outcome-report-job.js";
@@ -62,15 +64,22 @@ export async function main(): Promise<void> {
   await initializeActiveClientBudgets();
 
   const scheduler = getScheduler();
-  registerSerpHandlers(scheduler);
-  registerVitalsHandlers(scheduler);
-  registerAeoHandlers(scheduler);
-  registerLinkHandlers(scheduler);
-  registerBehaviorHandlers(scheduler);
-  registerPlanExecutorHandlers(scheduler);
-  registerMemoryHandlers(scheduler);
-  registerIntelligenceHandlers(scheduler);
-  registerOutcomeReportHandlers(scheduler);
+  if (paidCallsOff()) {
+    logger.warn(
+      "DAILY_SPEND_CAP=0: paid provider calls are off. Paid scheduled jobs are skipped and builds are refused",
+    );
+  }
+  const handlers = withPaidCallsSwitch(scheduler);
+  registerSerpHandlers(handlers);
+  registerVitalsHandlers(handlers);
+  registerAeoHandlers(handlers);
+  registerLinkHandlers(handlers);
+  registerBehaviorHandlers(handlers);
+  registerSearchMeasurementHandlers(handlers);
+  registerPlanExecutorHandlers(handlers);
+  registerMemoryHandlers(handlers);
+  registerIntelligenceHandlers(handlers);
+  registerOutcomeReportHandlers(handlers);
   await scheduler.start();
   logger.info("All modules registered and scheduler started");
 

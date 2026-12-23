@@ -48,6 +48,10 @@ before any runtime test is worth doing:
 - **Migrations are additive.** A destructive statement needs
   `-- l9:non-additive: <reason>` above it. Declared, not banned: a rule with no
   escape hatch gets deleted rather than used.
+- **Every declared column has a migration.** `tests/migrations/schema-columns.test.ts`.
+  Drizzle names all declared columns in an INSERT, so one unmigrated column fails
+  every insert into its table. Three unused ADR-0008 tables are exempt by name, and
+  the exemption fails as soon as code uses one.
 - **Every env var is declared.** Anything read from `process.env` outside
   `config.ts` is either in the schema or in a named exemption list with its
   reason. Everything the schema declares is documented in `.env.example` — a
@@ -77,7 +81,7 @@ outreach-remedy opportunity.
 | `recommend` | yes | yes (all `pending_approval`) | no | no |
 | `route_safe` | yes | yes (all `pending_approval`) | non-outreach only | no |
 | `route_llm` | yes | yes | non-outreach only | ranking only |
-| `full` | yes | yes | + outreach **only with its flag** | ranking only |
+| `full` | yes | yes | + outreach **only with its flag and an operator approval** | ranking only |
 
 No rung reaches the live-site write job, with both out-of-ladder flags set. It
 is excluded from `TRIGGERABLE_JOBS` and named by no plan template — two locks,

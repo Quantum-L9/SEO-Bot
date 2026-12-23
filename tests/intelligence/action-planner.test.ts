@@ -24,6 +24,9 @@ vi.mock("../../src/core/database/index.js", () => ({
   getDb: () => ({}),
   schema: { actionLog: {} },
 }));
+vi.mock("../../src/core/config.js", () => ({
+  getConfig: () => ({ AUTO_EXECUTE_THRESHOLD: "high" }),
+}));
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));

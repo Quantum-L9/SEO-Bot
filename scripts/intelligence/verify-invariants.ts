@@ -263,6 +263,27 @@ export const INVARIANTS: readonly Invariant[] = [
     `,
   },
   {
+    id: "SCHEMA-01",
+    title: "The action_outcomes memory columns have the declared types",
+    meaning:
+      "Migration 0008 adds these columns with IF NOT EXISTS, so a column someone added by hand with " +
+      "another type is accepted silently and every outcome insert or memory promotion can fail later. " +
+      "A column that is absent is not reported: the migration creates it. Safe to run before migrating.",
+    sql: `
+      SELECT c.column_name, c.data_type AS actual_type, d.expected_type
+      FROM information_schema.columns c
+      JOIN (VALUES
+        ('memory_record_id', 'uuid'),
+        ('memory_promoted_at', 'timestamp without time zone'),
+        ('memory_promotion_error', 'text')
+      ) AS d (column_name, expected_type) ON d.column_name = c.column_name
+      WHERE c.table_schema = 'public'
+        AND c.table_name = 'action_outcomes'
+        AND c.data_type <> d.expected_type
+      ORDER BY c.column_name
+    `,
+  },
+  {
     id: "REPORT-01",
     title: "No published cohort is below the k-anonymity floor",
     meaning:

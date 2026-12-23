@@ -371,6 +371,31 @@ describe("Scheduler.addJob — deduplication key", () => {
   });
 });
 
+// ── Search measurement ───────────────────────────────────────────────────────
+describe("search measurement jobs ship disabled", () => {
+  const JOBS = ["serp:pull-search-console", "links:snapshot-referring-domains"];
+
+  it("registers both client-scoped, zero-token, disabled and off the trigger allow-list", () => {
+    for (const name of JOBS) {
+      expect(
+        jobDefinitions.find((j) => j.name === name),
+        name,
+      ).toMatchObject({
+        enabled: false,
+        clientScoped: true,
+        tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0 },
+      });
+      expect(isTriggerableJob(name), name).toBe(false);
+    }
+  });
+
+  it("schedules neither at boot", async () => {
+    bull.schedulers.length = 0;
+    await new Scheduler().start();
+    expect(bull.schedulers.filter((s) => JOBS.includes(s.id))).toEqual([]);
+  });
+});
+
 // ── Campaign 10: discoverability jobs (ADR-0020) ─────────────────────────────
 // The read-only verifier is enabled globally and gated per client
 // (capabilities.verify); the jobs that reach a paid or external engine stay off.

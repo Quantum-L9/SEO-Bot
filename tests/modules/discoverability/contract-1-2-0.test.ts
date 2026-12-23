@@ -147,7 +147,7 @@ describe("vendored 1.2.0 contract fixture", () => {
   });
 });
 
-describe("loader: 1.1.0 and 1.2.0, nothing else", () => {
+describe("loader: 1.1.0 and 1.2.0 load, an unsupported version does not", () => {
   it("1.1.0 still loads, and runs no transport checks", async () => {
     const contract = await loadDiscoverabilityContract(contract110Path);
     expect(contract.version).toBe("1.1.0");
@@ -164,7 +164,7 @@ describe("loader: 1.1.0 and 1.2.0, nothing else", () => {
     expect((await loadDiscoverabilityContract(contract120Path)).version).toBe("1.2.0");
   });
 
-  for (const version of ["1.0.0", "1.3.0", "2.0.0", "1.2.1"]) {
+  for (const version of ["1.0.0", "1.4.0", "2.0.0", "1.2.1", "9.9.9"]) {
     it(`refuses version ${version}`, () => {
       expect(() =>
         parseDiscoverabilityContract(

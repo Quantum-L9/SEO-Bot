@@ -36,7 +36,7 @@ vi.mock("../../src/core/config.js", () => ({
     DEFAULT_CLIENT_MONTHLY_BUDGET: 200,
     DEFAULT_CLIENT_WEEKLY_CEILING: 100,
     GLOBAL_MONTHLY_HARD_CEILING: 2000,
-    DAILY_SPEND_CAP: 0,
+    DAILY_SPEND_CAP: undefined,
   }),
 }));
 vi.mock("../../src/core/logger.js", () => ({
@@ -143,11 +143,19 @@ describe("DataForSEO price table (official pricing, retrieved 2026-12-04)", () =
         { url: "https://a.example/", load_resources: true },
       ]),
     ).toBe(0.00045);
+    // Backlinks: $0.024 per task + $0.000036 per row. A summary is one row; a
+    // backlink list is reserved at the request's row limit.
+    expect(estimateDataForSeoCostUsd("/backlinks/summary/live", [{ target: "a.example" }])).toBe(
+      0.024036,
+    );
+    expect(
+      estimateDataForSeoCostUsd("/backlinks/backlinks/live", [{ target: "a.example", limit: 50 }]),
+    ).toBe(0.0258);
   });
 
   it("returns null where the price cannot be bounded in advance", () => {
     expect(
-      estimateDataForSeoCostUsd("/backlinks/summary/live", [{ target: "a.example" }]),
+      estimateDataForSeoCostUsd("/backlinks/backlinks/live", [{ target: "a.example" }]),
     ).toBeNull();
     expect(estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", max_crawl_pages: 3 }])).toBeNull();
     expect(estimateDataForSeoCostUsd("/keywords_data/google/search_volume/live", [{}])).toBeNull();
@@ -465,7 +473,7 @@ describe("unknown prices fail closed under a ceiling", () => {
   it("refuses an unpriced DataForSEO call before it is sent", async () => {
     setBuildCeiling({ dir, clientId: "client-1", buildId: "build-unpriced", usd: 5, now: NOW });
     await expect(
-      gatedClient("build-unpriced").getBacklinkProfile("a.example"),
+      gatedClient("build-unpriced").getOrganicSerp({ keyword: "crm %E0%A4%A" }),
     ).rejects.toBeInstanceOf(BudgetExhaustedError);
     expect(post).not.toHaveBeenCalled();
   });

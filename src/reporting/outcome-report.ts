@@ -20,6 +20,13 @@
  *     `null`, never 0.
  */
 
+import type { LeadAttemptsReading } from "../modules/behavior-intelligence/lead-attempts.js";
+import {
+  measurementEnabled,
+  REFERRING_DOMAINS_CAPABILITY,
+  SEARCH_PERFORMANCE_CAPABILITY,
+} from "../modules/search-measurement/client-config.js";
+
 export const OUTCOME_REPORT_SCHEMA = "l9.seo-bot.outcome-report.v1" as const;
 
 // ─── Input rows (shape of the stored observations) ───────────────────────────
@@ -64,6 +71,53 @@ export interface LlmUsageObservation {
   cost: number;
 }
 
+/** One stored Search Console day: the property's own total. */
+export interface SearchConsoleTotal {
+  /** Pacific Time day, YYYY-MM-DD. */
+  date: string;
+  clicks: number;
+  impressions: number;
+  position: number;
+}
+
+/** A page or query summed over the period's stored days. */
+export interface SearchConsoleKeyTotal {
+  key: string;
+  clicks: number;
+  impressions: number;
+  /** Impression-weighted. Null without an impression. */
+  position: number | null;
+}
+
+/** A section whose observations could not be read. */
+export interface SectionUnavailable {
+  unavailable: string;
+  /** True when a later run may succeed, so a stored report should be repaired. */
+  retry: boolean;
+}
+
+export interface SearchConsoleObservations {
+  property: string;
+  /** Every stored day of the comparison windows (see searchWindows). */
+  totals: SearchConsoleTotal[];
+  /** Summed over the current window. */
+  topPages: SearchConsoleKeyTotal[];
+  topQueries: SearchConsoleKeyTotal[];
+}
+
+export interface ReferringDomainObservation {
+  /** UTC day, YYYY-MM-DD. */
+  snapshotDate: string;
+  referringDomains: number;
+  backlinks: number | null;
+}
+
+export interface ReferringDomainObservations {
+  target: string | null;
+  /** Up to the end of the period, earlier snapshots included. */
+  snapshots: ReferringDomainObservation[];
+}
+
 export interface OutcomeReportInput {
   client: ReportClient;
   period: { from: Date; to: Date };
@@ -76,6 +130,9 @@ export interface OutcomeReportInput {
   vitalsBefore: VitalsObservation[];
   citations: CitationObservation[];
   llmUsage: LlmUsageObservation[];
+  leadAttempts: LeadAttemptsReading;
+  searchConsole: SearchConsoleObservations | SectionUnavailable;
+  referringDomains: ReferringDomainObservations | SectionUnavailable;
 }
 
 // ─── Output ──────────────────────────────────────────────────────────────────
@@ -144,6 +201,53 @@ export interface SpendOutcome {
   byModule: Array<{ module: string; usd: number; calls: number }>;
 }
 
+export interface SearchTraffic {
+  /** First and last Pacific Time day of the window, inclusive. */
+  from: string;
+  to: string;
+  /** Days of the window that are stored. */
+  days: number;
+  clicks: number;
+  impressions: number;
+  /** clicks ÷ impressions. Null without an impression. */
+  ctrPct: number | null;
+  /** Impression-weighted. Null without an impression. */
+  averagePosition: number | null;
+}
+
+export interface SearchKeyTraffic extends Omit<SearchTraffic, "from" | "to" | "days"> {
+  key: string;
+}
+
+export interface SearchConsoleOutcome {
+  property: string;
+  /** Length of both windows, in days. */
+  windowDays: number;
+  current: SearchTraffic;
+  /** The window before; null unless every day of both windows is stored. */
+  previous: SearchTraffic | null;
+  topPages: SearchKeyTraffic[];
+  topQueries: SearchKeyTraffic[];
+}
+
+export interface ReferringDomainsOutcome {
+  target: string;
+  referringDomains: number;
+  backlinks: number | null;
+  snapshotDate: string;
+  /** Last snapshot before the period, else the first in it; null when there is only one. */
+  start: ReferringDomainObservation | null;
+  /** referringDomains − start.referringDomains. */
+  change: number | null;
+  history: ReferringDomainObservation[];
+}
+
+export interface LeadAttemptsOutcome {
+  formSubmitAttempts: number;
+  pageviews: number;
+  host: string;
+}
+
 export interface OutcomeReport {
   schema: typeof OUTCOME_REPORT_SCHEMA;
   client: { id: string; canonicalClientId: string | null; name: string; domain: string };
@@ -163,7 +267,9 @@ export interface OutcomeReport {
   }>;
   coreWebVitals: ReportSection<{ measurements: VitalsOutcome[] }>;
   aiCitations: ReportSection<CitationOutcome>;
-  leads: ReportSection<{ leads: number }>;
+  searchConsole: ReportSection<SearchConsoleOutcome>;
+  referringDomains: ReportSection<ReferringDomainsOutcome>;
+  leads: ReportSection<LeadAttemptsOutcome>;
   spend: ReportSection<SpendOutcome>;
 }
 
@@ -373,14 +479,220 @@ function citationsSection(input: OutcomeReportInput): OutcomeReport["aiCitations
   };
 }
 
-function leadsSection(): OutcomeReport["leads"] {
+const LEAD_NO_DATA: Record<Extract<LeadAttemptsReading, { status: "no_data" }>["reason"], string> =
+  {
+    project_not_mapped: "no PostHog project is mapped to this client.",
+    query_key_missing: "no PostHog query key is configured, so the events cannot be read.",
+    host_unknown: "the client has no usable domain to filter its own events by.",
+    query_failed: "the PostHog query failed when this report was built.",
+    no_events:
+      "PostHog holds no pageview and no form event for this client's host in this period, so tracking is not confirmed.",
+  };
+
+function leadsSection(input: OutcomeReportInput): OutcomeReport["leads"] {
+  const source = "PostHog event lead_form_submitted, sent by the site when a form is submitted";
+  const reading = input.leadAttempts;
+  if (reading.status === "no_data") {
+    return {
+      source,
+      status: "no_data",
+      note: `No data yet: ${LEAD_NO_DATA[reading.reason]}`,
+      data: null,
+    };
+  }
   return {
-    source: "PostHog / site form submissions",
-    status: "no_data",
+    source,
+    status: "ok",
     note:
-      "No data yet: SEO-Bot does not ingest form-submission or lead events. PostHog data stored " +
-      "here (page_engagement) is traffic and engagement aggregates only, so no lead count is reported.",
+      "Counts submit attempts seen in the browser on the client's own host. It does not confirm that a " +
+      "form was accepted, delivered or a genuine enquiry, and visitors who block analytics are not counted. " +
+      "A site whose pages do not send the form event also reads as 0.",
+    data: {
+      formSubmitAttempts: reading.attempts,
+      pageviews: reading.pageviews,
+      host: reading.host,
+    },
+  };
+}
+
+const isoDay = (date: Date) => date.toISOString().slice(0, 10);
+
+/** The calendar days [from, to) touches, both ends inclusive. */
+export function reportDays(period: { from: Date; to: Date }): {
+  first: string;
+  last: string;
+  count: number;
+} {
+  const first = isoDay(period.from);
+  const last = isoDay(new Date(period.to.getTime() - 1));
+  return { first, last, count: (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1 };
+}
+
+function rates(clicks: number, impressions: number, position: number | null) {
+  return {
+    clicks,
+    impressions,
+    ctrPct: impressions > 0 ? round((clicks / impressions) * 100, 2) : null,
+    averagePosition: position === null ? null : round(position, 1),
+  };
+}
+
+const shiftDay = (day: string, by: number) => isoDay(new Date(Date.parse(day) + by * 86_400_000));
+
+export interface DayWindow {
+  from: string;
+  to: string;
+}
+
+/** Length of the Search Console windows: the period in whole days. */
+export function searchWindowDays(period: { from: Date; to: Date }): number {
+  return Math.max(1, Math.round((period.to.getTime() - period.from.getTime()) / 86_400_000));
+}
+
+/**
+ * Two equally long windows ending at the last finalized day. Google finalizes
+ * 2-3 days late, so the calendar period itself would set a part of a week
+ * against a whole one and show a drop that did not happen.
+ */
+export function searchWindows(
+  lastDay: string,
+  days: number,
+): { current: DayWindow; previous: DayWindow } {
+  const from = shiftDay(lastDay, 1 - days);
+  return {
+    current: { from, to: lastDay },
+    previous: { from: shiftDay(from, -days), to: shiftDay(from, -1) },
+  };
+}
+
+/** The last stored day inside the period, or null. */
+export function lastSearchDay(
+  totals: readonly { date: string }[],
+  period: { from: Date; to: Date },
+): string | null {
+  const days = reportDays(period);
+  return totals
+    .map((t) => t.date)
+    .filter((date) => date >= days.first && date <= days.last)
+    .reduce<string | null>((last, date) => (last === null || date > last ? date : last), null);
+}
+
+function searchTraffic(window: DayWindow, totals: SearchConsoleTotal[]): SearchTraffic {
+  const rows = totals.filter((t) => t.date >= window.from && t.date <= window.to);
+  const clicks = rows.reduce((sum, r) => sum + r.clicks, 0);
+  const impressions = rows.reduce((sum, r) => sum + r.impressions, 0);
+  const weighted = rows.reduce((sum, r) => sum + r.position * r.impressions, 0);
+  return {
+    ...window,
+    days: rows.length,
+    ...rates(clicks, impressions, impressions > 0 ? weighted / impressions : null),
+  };
+}
+
+const keyTraffic = (row: SearchConsoleKeyTotal): SearchKeyTraffic => ({
+  key: row.key,
+  ...rates(row.clicks, row.impressions, row.position),
+});
+
+function unavailableSection(source: string, reading: SectionUnavailable) {
+  return {
+    source,
+    status: "no_data" as const,
+    note: `No data yet: ${reading.unavailable}`,
     data: null,
+  };
+}
+
+function searchConsoleSection(input: OutcomeReportInput): OutcomeReport["searchConsole"] {
+  const source =
+    "search_console_daily (Google Search Console, web search, finalized data; job serp:pull-search-console)";
+  const reading = input.searchConsole;
+  const enabled = measurementEnabled(input.client.config, SEARCH_PERFORMANCE_CAPABILITY);
+  const off = {
+    unavailable: "Search Console collection is not switched on for this client.",
+    retry: false,
+  };
+  if ("unavailable" in reading) {
+    return unavailableSection(source, enabled || reading.retry ? reading : off);
+  }
+  const { property, totals, topPages, topQueries } = reading;
+  const lastDay = lastSearchDay(totals, input.period);
+  if (lastDay === null) {
+    return unavailableSection(
+      source,
+      enabled
+        ? {
+            unavailable: `no finalized Search Console day is stored for ${property} in this period. Google finalizes data 2-3 days late.`,
+            retry: false,
+          }
+        : off,
+    );
+  }
+  const windowDays = searchWindowDays(input.period);
+  const windows = searchWindows(lastDay, windowDays);
+  const current = searchTraffic(windows.current, totals);
+  const previous = searchTraffic(windows.previous, totals);
+  const comparable = current.days === windowDays && previous.days === windowDays;
+  const comparison = comparable
+    ? `compared with ${previous.from} to ${previous.to}`
+    : `not compared with ${previous.from} to ${previous.to}, because ${current.days} and ${previous.days} of ${windowDays} days are stored`;
+  return {
+    source,
+    status: "ok",
+    note:
+      `Covers the latest ${windowDays} finalized days, ${current.from} to ${current.to}, ${comparison}. ` +
+      "Google finalizes data 2-3 days late and omits days without data. Days are Pacific Time. " +
+      "Page and query rows need not add up to the totals.",
+    data: {
+      property,
+      windowDays,
+      current,
+      previous: comparable ? previous : null,
+      topPages: topPages.map(keyTraffic),
+      topQueries: topQueries.map(keyTraffic),
+    },
+  };
+}
+
+function referringDomainsSection(input: OutcomeReportInput): OutcomeReport["referringDomains"] {
+  const source =
+    "referring_domain_snapshots (DataForSEO backlinks summary; job links:snapshot-referring-domains)";
+  if ("unavailable" in input.referringDomains) {
+    return unavailableSection(source, input.referringDomains);
+  }
+  const { target } = input.referringDomains;
+  const days = reportDays(input.period);
+  const history = [...input.referringDomains.snapshots]
+    .filter((s) => s.snapshotDate <= days.last)
+    .sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate));
+  const current = history.filter((s) => s.snapshotDate >= days.first);
+  const latest = current[current.length - 1];
+  if (!target || !latest) {
+    const enabled = measurementEnabled(input.client.config, REFERRING_DOMAINS_CAPABILITY);
+    const last = history[history.length - 1];
+    return {
+      source,
+      status: "no_data",
+      note: enabled
+        ? `No data yet: no referring-domain snapshot was stored in this period${last ? ` (last one ${last.snapshotDate})` : ""}.`
+        : "No data yet: referring-domain snapshots are not switched on for this client.",
+      data: null,
+    };
+  }
+  const before = history.filter((s) => s.snapshotDate < days.first);
+  const start = before[before.length - 1] ?? (current.length > 1 ? current[0] : null) ?? null;
+  return {
+    source,
+    status: "ok",
+    data: {
+      target,
+      referringDomains: latest.referringDomains,
+      backlinks: latest.backlinks,
+      snapshotDate: latest.snapshotDate,
+      start,
+      change: start ? latest.referringDomains - start.referringDomains : null,
+      history,
+    },
   };
 }
 
@@ -421,6 +733,21 @@ function spendSection(input: OutcomeReportInput): OutcomeReport["spend"] {
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
+export type RepairableSection = "leads" | "searchConsole" | "referringDomains";
+
+/** Sections that failed to load, as opposed to having no data, and may load later. */
+export function failedSections(input: OutcomeReportInput): RepairableSection[] {
+  const failed: RepairableSection[] = [];
+  if (input.leadAttempts.status === "no_data" && input.leadAttempts.reason === "query_failed") {
+    failed.push("leads");
+  }
+  for (const name of ["searchConsole", "referringDomains"] as const) {
+    const observations = input[name];
+    if ("unavailable" in observations && observations.retry) failed.push(name);
+  }
+  return failed;
+}
+
 export function buildOutcomeReport(input: OutcomeReportInput): OutcomeReport {
   const canonical = record(input.client.config).canonicalClientId;
   return {
@@ -436,9 +763,64 @@ export function buildOutcomeReport(input: OutcomeReportInput): OutcomeReport {
     rankings: rankingsSection(input),
     coreWebVitals: vitalsSection(input),
     aiCitations: citationsSection(input),
-    leads: leadsSection(),
+    searchConsole: searchConsoleSection(input),
+    referringDomains: referringDomainsSection(input),
+    leads: leadsSection(input),
     spend: spendSection(input),
   };
+}
+
+/**
+ * Free text (a query is typed by a stranger) kept inside its own table cell.
+ * Backslashes go first: in a query that already holds one before a pipe, escaping
+ * the pipe alone would leave an escaped backslash and a live cell border.
+ */
+function cellText(value: string): string {
+  return value.replace(/\s+/g, " ").replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
+}
+
+function searchKeyTable(title: string, rows: SearchKeyTraffic[]): string[] {
+  if (rows.length === 0) return [];
+  return [
+    `| ${title} | Clicks | Impressions | CTR (%) | Position |`,
+    "|---|---|---|---|---|",
+    ...rows.map(
+      (r) =>
+        `| ${cellText(r.key)} | ${r.clicks} | ${r.impressions} | ${cell(r.ctrPct)} | ${cell(r.averagePosition)} |`,
+    ),
+    "",
+  ];
+}
+
+function searchConsoleLines(data: SearchConsoleOutcome): string[] {
+  const line = (label: string, t: SearchTraffic) =>
+    `| ${label} | ${t.from} to ${t.to} | ${t.days} | ${t.clicks} | ${t.impressions} | ${cell(t.ctrPct)} | ${cell(t.averagePosition)} |`;
+  return [
+    "| Window | Dates | Days with data | Clicks | Impressions | CTR (%) | Position |",
+    "|---|---|---|---|---|---|---|",
+    line(`Latest ${data.windowDays} days`, data.current),
+    ...(data.previous ? [line(`${data.windowDays} days before`, data.previous)] : []),
+    "",
+    ...searchKeyTable("Page", data.topPages),
+    ...searchKeyTable("Query", data.topQueries),
+  ];
+}
+
+function referringDomainLines(data: ReferringDomainsOutcome): string[] {
+  const change =
+    data.start === null || data.change === null
+      ? "no earlier snapshot"
+      : `${data.change >= 0 ? "+" : ""}${data.change} since ${data.start.snapshotDate}`;
+  return [
+    `${data.referringDomains} referring domains on ${data.snapshotDate} (${change}).`,
+    "",
+    "| Snapshot | Referring domains | Backlinks |",
+    "|---|---|---|",
+    ...data.history.map(
+      (s) => `| ${s.snapshotDate} | ${s.referringDomains} | ${cell(s.backlinks)} |`,
+    ),
+    "",
+  ];
 }
 
 function cell(value: number | string | null | undefined): string {
@@ -516,8 +898,16 @@ export function renderOutcomeReportMarkdown(report: OutcomeReport): string {
     lines.push("");
   }
 
-  lines.push(...sectionHeader("Leads", report.leads));
-  if (report.leads.data) lines.push(`${report.leads.data.leads} leads.`, "");
+  lines.push(...sectionHeader("Google Search performance", report.searchConsole));
+  if (report.searchConsole.data) lines.push(...searchConsoleLines(report.searchConsole.data));
+
+  lines.push(...sectionHeader("Referring domains", report.referringDomains));
+  if (report.referringDomains.data)
+    lines.push(...referringDomainLines(report.referringDomains.data));
+
+  lines.push(...sectionHeader("Lead form submit attempts", report.leads));
+  if (report.leads.data)
+    lines.push(`Lead form submit attempts: ${report.leads.data.formSubmitAttempts}.`, "");
 
   lines.push(...sectionHeader("SEO-Bot spend", report.spend));
   const sp = report.spend.data;

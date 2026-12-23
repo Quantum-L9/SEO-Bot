@@ -28,7 +28,7 @@ vi.mock("../../src/core/config.js", () => ({
     DEFAULT_CLIENT_MONTHLY_BUDGET: 200,
     DEFAULT_CLIENT_WEEKLY_CEILING: 100,
     GLOBAL_MONTHLY_HARD_CEILING: 2000,
-    DAILY_SPEND_CAP: 0,
+    DAILY_SPEND_CAP: undefined,
   }),
 }));
 

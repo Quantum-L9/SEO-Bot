@@ -22,6 +22,7 @@
 
 import axios from "axios";
 import { getConfig } from "../../core/config.js";
+import { paidCallsOff } from "../../core/paid-calls.js";
 import { publishDirectProviderBypass } from "../../services/llm-run-recorder.js";
 
 /** Stable identifier for this bypass site in run evidence. */
@@ -83,6 +84,10 @@ export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
   async observe(query: string, signal?: AbortSignal): Promise<AnswerEngineObservation> {
     const apiKey = perplexityKey();
     if (apiKey === undefined) throw new AnswerEngineNotConfiguredError(this.engine, PERPLEXITY_KEY);
+    // This call is not on the spend ledger, so the off switch is checked here.
+    if (paidCallsOff()) {
+      throw new Error("Paid provider calls are off (DAILY_SPEND_CAP=0); Perplexity not queried");
+    }
     // Run evidence counts BYPASSES THAT HAPPENED. This is the single sanctioned
     // site where a provider is reached outside @quantum-l9/llm-router, so every
     // invocation is published before the request leaves — an open run recorder

@@ -167,7 +167,7 @@ export async function runTransportVerification(
 const ALERT_SEVERITY = { critical: "critical", warning: "warning", info: "info" } as const;
 
 /**
- * Routes a contract 1.2.0 run's advisories (transport warnings and records,
+ * Routes a run's advisories (transport warnings and records,
  * which fail nothing) to the existing notification path. Silent when there are
  * none; their failures already went out with the verification outcome.
  */
@@ -231,7 +231,7 @@ async function verifyClientDiscoverability(job: Job): Promise<void> {
   logger.info({ clientId, status: outcome.status, findings }, "Discoverability verified");
   await notifyVerificationOutcome(clientDomain, outcome);
 
-  // Contract 1.2.0: the transport checks ran inside the verifier, under their
+  // Contract 1.2.0 and later: the transport checks ran inside the verifier, under their
   // contract ids and the contract's thresholds; they are not run twice.
   if (outcome.status === "verified" && outcome.report.transport) {
     await notifyDiscoverabilityAdvisories(clientDomain, outcome.report);
