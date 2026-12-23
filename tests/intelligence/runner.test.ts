@@ -326,12 +326,9 @@ describe("runClientTriage — DAILY_SPEND_CAP", () => {
     expect(addJob).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["parsed as 0", 0],
-    ["parsed as unset", undefined],
-  ])("means no daily cap when the variable is blank, %s", async (_label, cap) => {
-    vi.stubEnv("DAILY_SPEND_CAP", "");
-    rollout.config = { DAILY_SPEND_CAP: cap };
+  // Config reads a blank variable as unset (tests/core/config-discoverability.test.ts).
+  it("means no daily cap when it is not set", async () => {
+    rollout.config = { DAILY_SPEND_CAP: undefined };
     seedCompoundCase();
     const summary = await runClientTriage(CLIENT, "cron", scheduler);
     expect(summary.jobsQueued).toBe(1);

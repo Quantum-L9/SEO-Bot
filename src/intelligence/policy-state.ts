@@ -85,18 +85,6 @@ export function computeDailyLlmHeadroom(input: {
   return Math.max(0, monthRemaining / Math.max(1, input.daysRemaining));
 }
 
-/**
- * The operator's daily cap, or undefined when the variable is blank.
- *
- * `.env.example` ships `DAILY_SPEND_CAP=`, and a plain number coercion reads that
- * blank as 0, which here means "off". Config that already parses a blank as unset
- * never reaches the second check.
- */
-function configuredDailyCap(cap: number | undefined): number | undefined {
-  const blank = process.env.DAILY_SPEND_CAP?.trim() === "";
-  return cap === 0 && blank ? undefined : cap;
-}
-
 /** True when enough of a client's tracked keywords declined to distrust attribution. */
 export function isCircuitOpen(declined: number, tracked: number): boolean {
   if (tracked < CIRCUIT_BREAKER_MIN_KEYWORDS) return false;
@@ -135,7 +123,7 @@ export async function refreshPolicyState(clientId: string): Promise<PolicyState>
   const row = ((result as unknown as { rows: Record<string, unknown>[] }).rows ?? [])[0] ?? {};
 
   const dailyLlmBudgetRemaining = computeDailyLlmHeadroom({
-    dailyCapUsd: configuredDailyCap(config.DAILY_SPEND_CAP),
+    dailyCapUsd: config.DAILY_SPEND_CAP,
     todaySpendUsd: asNumber(row.today_spend) ?? 0,
     monthlyBudgetUsd: config.DEFAULT_CLIENT_MONTHLY_BUDGET,
     monthToDateSpendUsd: asNumber(row.month_spend) ?? 0,

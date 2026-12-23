@@ -883,7 +883,9 @@ function followUpOf(row: DashboardApprovalRow): { template: PlanTemplate; queued
   const template = planTemplateFor(opportunityType as OpportunityType);
   if (!template?.followUpJob) return null;
   const metadata = row.metadata as { follow_up?: { status?: unknown } } | null | undefined;
-  return { template, queued: metadata?.follow_up?.status === "queued" };
+  // "covered": a run already queued for this client serves this proposal too.
+  const status = metadata?.follow_up?.status;
+  return { template, queued: status === "queued" || status === "covered" };
 }
 
 /** What pressing the approve or acknowledge button does, and what it does not. */

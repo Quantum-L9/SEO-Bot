@@ -60,6 +60,9 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
         table === "action_log"
           ? store.actions.filter((row) => row.executedAt === null).map((row) => ({ ...row }))
           : [],
+      // An aggregate read without a LIMIT: no follow-up was queued before.
+      // biome-ignore lint/suspicious/noThenProperty: Drizzle's query builders are thenable.
+      then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve([]).then(resolve),
     };
     return query;
   };
@@ -119,7 +122,11 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
   return { getDb: () => db, schema };
 });
 
-const rollout = vi.hoisted(() => ({ mode: "route_safe", outreach: false }));
+const rollout = vi.hoisted(() => ({
+  mode: "route_safe",
+  outreach: false,
+  cap: undefined as number | undefined,
+}));
 
 vi.mock("../../src/core/config.js", () => ({
   getConfig: () => ({
@@ -129,6 +136,7 @@ vi.mock("../../src/core/config.js", () => ({
     INTELLIGENCE_LLM_PLANNING_ENABLED: false,
     INTELLIGENCE_ALLOW_OUTREACH_ROUTING: rollout.outreach,
     INTELLIGENCE_ALLOW_SITE_MUTATION: false,
+    DAILY_SPEND_CAP: rollout.cap,
   }),
 }));
 
@@ -138,7 +146,9 @@ vi.mock("../../src/core/logger.js", () => ({
 
 import { OFF_SITE_ACTIONS, requiresSiteRelease } from "../../src/intelligence/action-effects.js";
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
+import { requestFollowUp } from "../../src/intelligence/follow-up.js";
 import { queueApprovedFollowUps, sweepApprovedActions } from "../../src/intelligence/lifecycle.js";
+import { resolveCapabilities } from "../../src/intelligence/mode.js";
 import { confirmedRelease, readReleaseStamp } from "../../src/intelligence/release-stamp.js";
 
 const NOW = new Date("2026-08-25T00:00:00Z");
@@ -178,6 +188,7 @@ beforeEach(() => {
   store.failInsertsInto = null;
   rollout.mode = "route_safe";
   rollout.outreach = false;
+  rollout.cap = undefined;
 });
 
 describe("two sweeps at once", () => {
@@ -278,6 +289,36 @@ describe("which approvals get their follow-up job", () => {
     rollout.mode = "recommend";
     await expect(queueApprovedFollowUps({ addJob: vi.fn() } as never)).resolves.toBe(0);
     expect(store.wheres).toEqual([]);
+  });
+});
+
+describe("a follow-up asked for while paid calls are off", () => {
+  const ask = async (job: string) => {
+    const addJob = vi.fn();
+    const status = await requestFollowUp({
+      scheduler: { addJob } as never,
+      job,
+      actionLogId: "action-1",
+      clientId: "client-1",
+      client: { id: "client-1", domain: "client.example", config: {} },
+      capabilities: resolveCapabilities({
+        mode: "route_safe",
+        llmPlanningEnabled: false,
+        allowOutreachRouting: false,
+        allowSiteMutation: false,
+      }),
+      now: NOW,
+    });
+    return { status, queued: addJob.mock.calls.length };
+  };
+
+  it("waits when the job is paid, so the sweep asks again once they are on", async () => {
+    rollout.cap = 0;
+    expect(await ask("serp:competitor-analysis")).toEqual({ status: null, queued: 0 });
+    expect(store.wheres.filter((where) => where.kind === "update")).toEqual([]);
+    expect(await ask("vitals:check-all-sources")).toMatchObject({ queued: 1 });
+    rollout.cap = undefined;
+    expect(await ask("serp:competitor-analysis")).toMatchObject({ queued: 1 });
   });
 });
 

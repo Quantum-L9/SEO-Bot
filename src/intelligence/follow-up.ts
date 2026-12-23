@@ -29,6 +29,7 @@ import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { deterministicJobId } from "../core/job-id.js";
 import { createModuleLogger } from "../core/logger.js";
+import { PAID_JOBS, paidCallsOff } from "../core/paid-calls.js";
 import type { Scheduler } from "../core/scheduler.js";
 import { followUpJobBlockedReason, type IntelligenceCapabilities } from "./mode.js";
 import { mergeMetadataSql } from "./release-stamp.js";
@@ -146,6 +147,13 @@ export async function requestFollowUp(input: {
       { job, clientId, reason: blocked, mode: capabilities.mode },
       "Follow-up job withheld by rollout gate",
     );
+    return null;
+  }
+
+  // A paid job queued while paid calls are off is skipped and never asked for
+  // again, so the request waits until they are back on.
+  if (PAID_JOBS.has(job) && paidCallsOff()) {
+    logger.info({ job, clientId }, "Follow-up job waits: paid calls are off (DAILY_SPEND_CAP=0)");
     return null;
   }
 
