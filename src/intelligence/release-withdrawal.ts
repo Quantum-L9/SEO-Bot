@@ -25,7 +25,7 @@
 import { and, asc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
-import { clientRowIds, releaseCandidateSql, unreleasedSql } from "./release-candidates.js";
+import { releaseCandidateSql, unreleasedSql } from "./release-candidates.js";
 import type { ReleaseWithdrawal } from "./release-stamp.js";
 
 const logger = createModuleLogger("intelligence:release-withdrawal");
@@ -48,7 +48,11 @@ export async function withdrawAcceptance(
   const { actionLog } = schema;
   const returned = await getDb().transaction(async (tx) => {
     const [row] = await tx
-      .select({ approvedBy: actionLog.approvedBy, approvedAt: actionLog.approvedAt })
+      .select({
+        approvedBy: actionLog.approvedBy,
+        approvedAt: actionLog.approvedAt,
+        selectedOption: actionLog.selectedOption,
+      })
       .from(actionLog)
       .where(
         and(
@@ -73,6 +77,7 @@ export async function withdrawAcceptance(
             at: now.toISOString(),
             approvedBy: row.approvedBy,
             approvedAt: row.approvedAt?.toISOString() ?? null,
+            selectedOption: row.selectedOption,
           },
         )}`,
       })
@@ -96,6 +101,19 @@ const contractOf = (metadata: unknown): string | null => {
   return typeof id === "string" ? id : null;
 };
 
+/** Whether the last recorded release is the withdrawn one, or went live at or after it. */
+function wentLiveNoEarlier(
+  last: { readyAt?: unknown; contractId?: unknown },
+  metadata: unknown,
+  contractId: string | null,
+): boolean {
+  if (last.contractId === contractId) return true;
+  const releasedAt = (metadata as { release?: { releasedAt?: unknown } } | null)?.release
+    ?.releasedAt;
+  // An unreadable time compares false: nothing says the last release was undone.
+  return Date.parse(String(last.readyAt)) >= Date.parse(String(releasedAt));
+}
+
 /**
  * Record that the release behind this proposal was withdrawn.
  *
@@ -104,8 +122,10 @@ const contractOf = (metadata: unknown): string | null => {
  * closed the opportunity, and taking the stamp back would leave both standing on
  * nothing.
  *
- * Locks are taken in one order, clients then proposals by id then experiments, the
- * order registration uses, so two operators or a registration can only wait.
+ * Locks are taken in one order, the client then proposals by id then experiments,
+ * the order registration uses, so two operators or a registration can only wait.
+ * The client comes first for another reason too: a repeat of this release's handoff
+ * may be stamping a proposal right now, and only waiting for it shows that stamp.
  */
 export async function withdrawRelease(
   actionLogId: string,
@@ -117,26 +137,23 @@ export async function withdrawRelease(
 
   const result = await getDb().transaction(async (tx): Promise<ReleaseWithdrawalResult> => {
     const [named] = await tx
-      .select({
-        clientId: actionLog.clientId,
-        metadata: actionLog.metadata,
-        canonicalId: sql<string | null>`${clients.config} ->> 'canonicalClientId'`,
-      })
+      .select({ clientId: actionLog.clientId, metadata: actionLog.metadata })
       .from(actionLog)
-      .innerJoin(clients, eq(clients.id, actionLog.clientId))
       .where(eq(actionLog.id, actionLogId))
       .limit(1);
     if (!named) return { status: "not_released" };
+    // A release ships one site, so everything it stamped belongs to this client row.
+    const { clientId } = named;
     const contractId = contractOf(named.metadata);
-
-    // A client can have a row per site, and one release may name proposals of each.
-    const siblings = named.canonicalId ? await clientRowIds(named.canonicalId, tx) : [];
-    const clientIds = [...new Set([named.clientId, ...siblings])];
-    await tx
-      .select({ id: clients.id })
+    const [client] = await tx
+      .select({
+        last: sql<{
+          readyAt?: unknown;
+          contractId?: unknown;
+        } | null>`${clients.config} -> 'last_production_release'`,
+      })
       .from(clients)
-      .where(inArray(clients.id, clientIds))
-      .orderBy(asc(clients.id))
+      .where(eq(clients.id, clientId))
       .for("no key update");
 
     const rows = await tx
@@ -144,7 +161,7 @@ export async function withdrawRelease(
       .from(actionLog)
       .where(
         and(
-          inArray(actionLog.clientId, clientIds),
+          eq(actionLog.clientId, clientId),
           eq(actionLog.status, "approved"),
           sql`${actionLog.metadata} -> 'release' IS NOT NULL`,
           or(
@@ -216,7 +233,7 @@ export async function withdrawRelease(
         })
         .where(
           and(
-            inArray(actionLog.clientId, clientIds),
+            eq(actionLog.clientId, clientId),
             inArray(sql`${actionLog.metadata} ->> 'experiment_id'`, windowIds),
             notInArray(
               actionLog.id,
@@ -241,24 +258,23 @@ export async function withdrawRelease(
         .set({
           executedAt: null,
           executionResult: null,
-          metadata: sql`(${actionLog.metadata} - 'release' - 'release_label' - 'experiment_id'
-            - 'measurement_deferred_at') || ${appended("release_withdrawals", { ...entry })}`,
+          metadata: sql`(${actionLog.metadata} - 'release' - 'release_label'
+            - 'release_page_absent' - 'experiment_id' - 'measurement_deferred_at') || ${appended("release_withdrawals", { ...entry })}`,
         })
         .where(eq(actionLog.id, row.id));
     }
 
-    // The site no longer shows this release, so the next one is not compared with it.
-    await tx
-      .update(clients)
-      .set({
-        config: sql`jsonb_set(${clients.config}, '{last_production_release,withdrawn}', 'true'::jsonb)`,
-      })
-      .where(
-        and(
-          inArray(clients.id, clientIds),
-          sql`${clients.config} #>> '{last_production_release,contractId}' = ${contractId}`,
-        ),
-      );
+    // A rollback past this release also undid every later one, whether or not it
+    // named a proposal. The site no longer shows the last recorded release, so the
+    // next one is not compared with it.
+    if (client?.last && wentLiveNoEarlier(client.last, target.metadata, contractId)) {
+      await tx
+        .update(clients)
+        .set({
+          config: sql`jsonb_set(${clients.config}, '{last_production_release,withdrawn}', 'true'::jsonb)`,
+        })
+        .where(eq(clients.id, clientId));
+    }
     return { status: "withdrawn", contractId, proposals: rows.length };
   });
 

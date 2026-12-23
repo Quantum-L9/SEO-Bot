@@ -45,10 +45,28 @@ export interface ReleaseStamp {
  * than "the page changed":
  *
  *  - `no_baseline`: no earlier production release is known to compare with.
+ *  - `last_release_not_earlier`: the last recorded production release did not go
+ *    live before this one, so it is no baseline for it.
  *  - `operator_declared`: page content cannot show the change, so only the
  *    operator's word says it shipped.
+ *  - `page_not_in_release`: neither this release nor the one before is known to
+ *    have the page the proposal names.
  */
-export type ReleaseLabel = "no_baseline" | "operator_declared";
+export type ReleaseLabel =
+  | "no_baseline"
+  | "last_release_not_earlier"
+  | "operator_declared"
+  | "page_not_in_release";
+
+/**
+ * Whether the release lacks the page the proposal names (`release_page_absent`,
+ * written with the stamp). Such a page has no visitors to measure after it.
+ */
+export function pageAbsentFromRelease(metadata: unknown): boolean {
+  return (
+    (metadata as { release_page_absent?: unknown } | null | undefined)?.release_page_absent === true
+  );
+}
 
 /** One entry of `action_log.metadata.release_withdrawals`, oldest first. */
 export interface ReleaseWithdrawal {

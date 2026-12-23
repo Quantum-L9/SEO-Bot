@@ -95,14 +95,14 @@ The first check that fails is the answer:
 
 | Outcome | When |
 |---|---|
-| `unknown` | no such proposal on any site of this client, or not a site change. Another client's id answers the same |
+| `unknown` | no such proposal for the site being registered, or not a site change. A proposal of another client, or of another site of this client, answers the same |
 | `not_approved` | pending, rejected, or this release was withdrawn by the operator (`detail` says so) |
 | `changed_since_import` | the digest rebuilt from the row is not the one sent |
 | `not_production` | `release.target` is `preview` |
 | `accepted_after_release` | recorded or accepted after `ready_at` |
 | `already_stamped` / `released_elsewhere` | this contract, or another one, recorded it before |
 | `page_unchanged` | its page has the same `content_digest` as in the last production release |
-| `stamped` | recorded now. `detail` is absent when the page changed, else `no_baseline` or `operator_declared` |
+| `stamped` | recorded now. `detail` is absent when the page changed, else one of the labels below |
 
 - A refused proposal never fails the registration. A malformed reference is a `400` and stores nothing.
 - The client row and the stamps are one transaction. A `202` stamps too: the site is live either way.
@@ -110,13 +110,19 @@ The first check that fails is the answer:
   judged by the comparison made the first time.
 - A `409` stamps nothing. Neither does a different handoff with the stored one's `emitted_at`: it
   is answered without `improvements`, and a repeat of it then answers them.
-- `operator_declared`: the proposal names no page, the page is new or gone in this release, or the
-  action does not show in page content (robots rules, redirects, canonical, sitemap, image alt text, speed).
+- Labels in the `detail` of `stamped`:
+  - `no_baseline`: no earlier production release is known, or the last one was withdrawn;
+  - `last_release_not_earlier`: the last recorded production release did not go live before this one;
+  - `operator_declared`: the proposal names no page, the page is new or was removed by this release, or
+    the action does not show in page content (robots rules, redirects, canonical, sitemap, image alt text, speed);
+  - `page_not_in_release`: this release has no such page and the one before is not known to have had it.
+- A page the release does not have is not measured by its exit rate. A keyword still is.
 - Paths are compared without a trailing slash, query or fragment, and percent-decoded.
 
 `clients.config.last_production_release` holds the release later ones are compared with:
 `{contractId, readyAt, routes, comparison, withdrawn?}`. Only a production release that went live
-after the stored one replaces it.
+after the stored one replaces it. Withdrawing a release marks it `withdrawn` when it went live at or after
+that release.
 
 `analytics.project_id` is stored as the client's PostHog project when it has none. A different
 stored project is kept, and `clients.config.analytics_mapping.status` says `conflict`; the client's
@@ -134,7 +140,8 @@ It changes no row.
 | `cursor` | none | `next_cursor` of the page before |
 
 `200`: `{contract_digest, client_id, listed_at, proposals, next_cursor?}`, oldest acceptance first.
-`proposals` are sealed `l9.improvement-proposal/v1` documents and can be empty. `400`
+`proposals` are sealed `l9.improvement-proposal/v1` documents and can be empty. All sites of the client are
+listed; `site` is the bare host each one is for, and only a release of that site can ship it. `400`
 `{error, code:"invalid_request", detail}`; `404` `{error, code:"unknown_client"}`; `401` without the key.
 
 A page can hold fewer proposals than `limit` while `next_cursor` is present: a proposal the

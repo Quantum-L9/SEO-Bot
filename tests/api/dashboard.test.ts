@@ -384,7 +384,7 @@ describe("approvals page — proposal-only records", () => {
       approvedAt: new Date("2026-12-20T10:00:00Z"),
       createdAt: new Date("2026-12-19T10:00:00Z"),
       metadata: { proposalOnly: true, clientUrl: `/a b${XSS}`, keyword: XSS },
-      clientDomain: XSS,
+      domain: "acme.example",
       canonicalId: "acme",
     };
     const released = {
@@ -404,7 +404,7 @@ describe("approvals page — proposal-only records", () => {
     const sameRelease = {
       ...released,
       id: "p3",
-      metadata: { ...released.metadata, release_label: "no_baseline" },
+      metadata: { ...released.metadata, release_label: "page_not_in_release" },
     };
     dbResults.queue = [[], [accepted], [released, sameRelease]];
     const res = await app.inject({ method: "GET", url: "/dashboard/approvals" });
@@ -417,7 +417,7 @@ describe("approvals page — proposal-only records", () => {
     expect(res.body).toContain("Website-Bot cannot import this: its page is not a page path.");
     expect(res.body).toContain("Released, being measured (2)");
     expect(res.body).toContain("until 2027-01-17 10:00");
-    expect(res.body).toContain("No earlier release to compare the page with");
+    expect(res.body).toContain("This release has no such page");
     // One release, one button.
     expect(res.body.match(/\/dashboard\/withdraw-release\//g)).toHaveLength(1);
   });

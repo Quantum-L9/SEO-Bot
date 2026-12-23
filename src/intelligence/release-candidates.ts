@@ -35,6 +35,7 @@ import {
 } from "@quantum-l9/bot-interop";
 import { type AnyColumn, and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
+import { bareHost } from "../services/client-host.js";
 import { proposalOnlySql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { normalizePageKey } from "./types.js";
 
@@ -68,8 +69,10 @@ export function unreleasedSql(metadata: AnyColumn): SQL {
 
 // ─── From a row to a sealed proposal ─────────────────────────────────────────
 
-/** The columns a proposal is sealed from. */
+/** What a proposal is sealed from. */
 export interface ProposalRow {
+  /** `clients.domain` of the row's client: the site the proposal is for. */
+  readonly domain: string;
   readonly id: string;
   readonly action: string;
   readonly module: string;
@@ -83,6 +86,7 @@ export interface ProposalRow {
   readonly createdAt: Date;
 }
 
+/** The `action_log` part of a `ProposalRow`. */
 export const proposalColumns = () => {
   const { actionLog } = schema;
   return {
@@ -154,6 +158,8 @@ export function buildImprovementProposal(
   canonicalClientId: string,
 ): ImprovementProposalV1 {
   if (!row.approvedAt || !row.approvedBy) throw new Error("its approval is not recorded in full");
+  const site = bareHost(row.domain);
+  if (!site) throw new Error("its client's domain is not a host name");
   const metadata = (row.metadata ?? {}) as Record<string, unknown>;
 
   const untrusted: ImprovementProposalV1["untrusted_text"] = {
@@ -184,6 +190,7 @@ export function buildImprovementProposal(
     schema: IMPROVEMENT_PROPOSAL_SCHEMA,
     proposal_id: row.id,
     client_id: canonicalClientId,
+    site,
     action: row.action,
     module: row.module,
     proposed_at: row.createdAt.toISOString(),
@@ -214,7 +221,7 @@ export function unsealableReason(row: ProposalRow, canonicalClientId: string): s
 
 /**
  * Every client row of one canonical client. Rows are keyed by domain, so a
- * client with two sites has two.
+ * client with two sites has two, and each proposal names the one it is for.
  */
 export async function clientRowIds(
   canonicalClientId: string,
@@ -249,11 +256,12 @@ export async function listReleaseCandidates(
   after?: ListPosition,
 ): Promise<ProposalRow[]> {
   if (clientIds.length === 0) return [];
-  const { actionLog } = schema;
+  const { actionLog, clients } = schema;
   const approvedAt = sql`date_trunc('milliseconds', coalesce(${actionLog.approvedAt}, ${actionLog.createdAt}))`;
   return getDb()
-    .select(proposalColumns())
+    .select({ ...proposalColumns(), domain: clients.domain })
     .from(actionLog)
+    .innerJoin(clients, eq(clients.id, actionLog.clientId))
     .where(
       and(
         inArray(actionLog.clientId, [...clientIds]),

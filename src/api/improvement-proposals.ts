@@ -21,7 +21,11 @@
  * page shows the operator the reason beside the proposal.
  */
 
-import { BOT_INTEROP_CONTRACT_DIGEST, type ImprovementProposalV1 } from "@quantum-l9/bot-interop";
+import {
+  BOT_INTEROP_CONTRACT_DIGEST,
+  type ImprovementProposalV1,
+  isUtcInstant,
+} from "@quantum-l9/bot-interop";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { createModuleLogger } from "../core/logger.js";
@@ -38,7 +42,8 @@ const logger = createModuleLogger("api:improvement-proposals");
 export const IMPROVEMENT_LIST_LIMIT = { default: 50, max: 100 } as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+/** Postgres refuses some years JavaScript accepts, such as 0000; no cursor holds one. */
+const THIS_CENTURY = /^20\d\d-/;
 
 export interface ImprovementProposalList {
   contract_digest: string;
@@ -54,13 +59,18 @@ const encodeCursor = (position: ListPosition): string =>
 
 function decodeCursor(cursor: string): ListPosition | null {
   const [approvedAt, id, ...rest] = Buffer.from(cursor, "base64url").toString("utf8").split("|");
-  if (rest.length > 0 || !INSTANT.test(approvedAt ?? "") || !UUID.test(id ?? "")) return null;
-  return Number.isNaN(Date.parse(approvedAt)) ? null : { approvedAt, id };
+  if (rest.length > 0 || !isUtcInstant(approvedAt) || !UUID.test(id ?? "")) return null;
+  return THIS_CENTURY.test(approvedAt) ? { approvedAt, id } : null;
 }
 
 const querySchema = z
   .object({
-    client_id: z.string().trim().min(1).max(200),
+    client_id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .regex(/^\P{Cc}*$/u, "client_id holds a control character"),
     limit: z.coerce
       .number()
       .int()

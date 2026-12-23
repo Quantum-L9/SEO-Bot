@@ -71,9 +71,9 @@ Valid modules (the `TRIGGERABLE_JOBS` allow-list in `src/core/scheduler.ts`, sha
 
 1. **Pending Approvals.** *Accept for the next release* puts a proposal on the list Website-Bot can import. Nothing changes on the site.
 2. **Accepted, waiting for release.** Website-Bot imports these with `import-improvements.ts`; the change itself is an edit of the site specification. *Withdraw acceptance* returns one to the pending list, and an import made before that no longer counts. A red line says why a proposal cannot be imported; reject it or have it proposed again.
-3. **Released, being measured.** A production release that named the proposal was registered. `no_baseline` means there was no earlier production release to compare the page with. `operator_declared` means the page content cannot show the change (a new or removed page, a redirect, robots rules, loading speed), so your word is the only evidence.
+3. **Released, being measured.** A production release that named the proposal was registered. `no_baseline` means there was no earlier production release to compare the page with. `operator_declared` means the page content cannot show the change (a new or removed page, a redirect, robots rules, loading speed), so your word is the only evidence. `page_not_in_release` means the release has no page at the address the proposal names, and the release before had none either: check the address. `last_release_not_earlier` means a release that went live no earlier is already recorded, so the page was not compared.
 
-**After a rollback, press *Release withdrawn*.** SEO-Bot cannot see a rollback. The button stops the measurement of every proposal in that release and returns them to the waiting list. It is refused once the release has a verdict. The same release cannot claim those proposals again; the next one can.
+**After a rollback, press *Release withdrawn*.** SEO-Bot cannot see a rollback. The button stops the measurement of every proposal in that release and returns them to the waiting list. It is refused once the release has a verdict. The same release cannot claim those proposals again; the next one can. If the rollback also undid later releases that named proposals, press the button for each of them.
 
 What registration answered for each proposal is in the log line `Named proposals checked`; the answers are listed in `docs/api/handoff-and-outcome-report.md`.
 
@@ -603,6 +603,7 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `HUNTER_API_KEY` | No | Email extraction for link building |
 | `POSTHOG_API_URL` | Yes | Self-hosted PostHog base URL (Query API) |
 | `POSTHOG_PERSONAL_API_KEY` | Yes | Shared PostHog **personal** key (`phx_*`) for HogQL / Query API |
+| `BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED` | No | Default off (`true`/`1` to enable). **Paid when on:** one LLM call per client and week for the behavior report of clients without a PostHog key of their own. Their free data pull runs either way, and a client with its own key gets the report either way. A skipped report logs one line naming this setting. `DAILY_SPEND_CAP=0` stops all of them |
 | `NODE_AUTH_TOKEN` | Dev/agent | GitHub Packages token for `@quantum-l9/*` (see below) |
 | `SMTP_HOST` | No | Notification delivery |
 | `SMTP_USER` | No | Notification delivery |

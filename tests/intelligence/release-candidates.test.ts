@@ -23,6 +23,7 @@ const row = (
   metadata: Record<string, unknown> = {},
 ): ProposalRow => ({
   id: "00000000-0000-4000-8000-000000000001",
+  domain: "acme.example",
   action: "meta_title_update",
   module: "serp-intelligence",
   description: "Update the title",
@@ -81,6 +82,16 @@ describe("buildImprovementProposal", () => {
     ["its approval", row({ approvedAt: new Date("2026-12-11T09:00:00.001Z") })],
   ])("changes its digest with %s", (_what, changed) => {
     expect(digestOf(changed)).not.toBe(digestOf(row()));
+  });
+
+  it("names the site as a bare host, and binds it", () => {
+    const proposal = buildImprovementProposal(row({ domain: "https://WWW.Acme.example/" }), "acme");
+    expect(proposal.site).toBe("acme.example");
+    expect(proposal.integrity.payload_digest).toBe(digestOf(row()));
+    expect(digestOf(row({ domain: "acme-roofs.example" }))).not.toBe(digestOf(row()));
+    expect(unsealableReason(row({ domain: "localhost" }), "acme")).toBe(
+      "its client's domain is not a host name",
+    );
   });
 
   it("binds the client", () => {

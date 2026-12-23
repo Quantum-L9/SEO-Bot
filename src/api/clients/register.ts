@@ -89,16 +89,25 @@ const defaultEnqueue: EnqueueMonitoringJob = (jobName, data, opts) =>
  */
 const mergedConfig = () => sql`${schema.clients.config} || excluded.config`;
 
+/** The stored values a registration is decided against. */
+function decidedAgainst(config: Record<string, unknown> | undefined): [unknown, unknown] {
+  return [config?.website_factory_handoff, config?.last_production_release];
+}
+
 /**
- * True while the row still records the handoff this registration was decided
- * against. The upsert carries it, so a registration that lost a race replaces
- * nothing and is decided again. The stored value is compared as it is and never
- * parsed as a timestamp in SQL, where a malformed `emittedAt` would fail the
- * statement.
+ * True while the row still records what this registration was decided against: the
+ * stored handoff, which orders releases, and the last production release, which its
+ * pages are compared with and an operator can withdraw at any time. The upsert
+ * carries it, so a registration that lost a race replaces nothing and is decided
+ * again. The stored values are compared as they are and never parsed as timestamps
+ * in SQL, where a malformed `emittedAt` would fail the statement.
  */
-function storedHandoffIs(expected: unknown): SQL {
-  const value = expected === undefined ? null : JSON.stringify(expected);
-  return sql`${schema.clients.config} -> 'website_factory_handoff' is not distinct from ${value}::jsonb`;
+function storedDecisionIs(config: Record<string, unknown> | undefined): SQL {
+  const [handoff, release] = decidedAgainst(config).map((value) =>
+    value === undefined ? null : JSON.stringify(value),
+  );
+  const stored = schema.clients.config;
+  return sql`${stored} -> 'website_factory_handoff' is not distinct from ${handoff}::jsonb and ${stored} -> 'last_production_release' is not distinct from ${release}::jsonb`;
 }
 
 function bearerToken(header: string | undefined): string {
@@ -568,7 +577,7 @@ interface StoredRegistration {
 
 /**
  * Upserts one registration, decided against `existing`. Returns undefined, with
- * nothing written, when the row no longer records the handoff `existing` does.
+ * nothing written, when the row no longer records what `existing` does.
  *
  * A handoff that names proposals stores the client row and their release stamps in
  * one transaction: a site registered without its stamps, or a stamp without its
@@ -661,7 +670,7 @@ async function storeRegistration(
           active: true,
           updatedAt: new Date(),
         },
-        setWhere: storedHandoffIs(existing?.config.website_factory_handoff),
+        setWhere: storedDecisionIs(existing?.config),
       })
       .returning();
 
@@ -674,7 +683,12 @@ async function storeRegistration(
         if (!row?.id) return { client: undefined, improvements: undefined };
         return {
           client: row,
-          improvements: await stampImprovements(tx, contract, release.comparison),
+          improvements: await stampImprovements(
+            tx,
+            contract,
+            { id: row.id, domain },
+            release.comparison,
+          ),
         };
       })
     : { client: (await upsert(getDb()))[0], improvements: undefined };
@@ -702,10 +716,11 @@ async function storeRegistration(
 /**
  * Checks and stamps the proposals of a handoff the row already records, for a
  * repeat of it. Returns undefined, with nothing written, when the row records
- * another handoff by now.
+ * another handoff or another last production release by now.
  */
 async function repairStamps(
   contract: WebsiteFactoryHandoffV3,
+  domain: string,
   existing: ExistingClient,
 ): Promise<ImprovementResult[] | undefined> {
   const { comparison } = productionRelease(contract, existing.config);
@@ -713,14 +728,11 @@ async function repairStamps(
     const [current] = await tx
       .select({ id: schema.clients.id })
       .from(schema.clients)
-      .where(
-        and(
-          eq(schema.clients.id, existing.id),
-          storedHandoffIs(existing.config.website_factory_handoff),
-        ),
-      )
+      .where(and(eq(schema.clients.id, existing.id), storedDecisionIs(existing.config)))
       .for("no key update");
-    return current ? stampImprovements(tx, contract, comparison) : undefined;
+    return current
+      ? stampImprovements(tx, contract, { id: existing.id, domain }, comparison)
+      : undefined;
   });
 }
 
@@ -855,7 +867,7 @@ export async function registerClientRoutes(
           }
           let ack = answer.body;
           if (contract.improvement_refs) {
-            const improvements = await repairStamps(contract, existing);
+            const improvements = await repairStamps(contract, domain, existing);
             if (!improvements) {
               // Another handoff was stored since the row was read: decide again.
               if (attempt >= MAX_WRITE_ATTEMPTS) {
@@ -890,16 +902,13 @@ export async function registerClientRoutes(
         stored = await storeRegistration(contract, domain, existing, outcome, now());
         if (stored) break;
 
-        // Nothing was written. If another handoff changed the row since it was
-        // read, decide again against what it stored; otherwise the database did
+        // Nothing was written. If another handoff or a withdrawal changed the row
+        // since it was read, decide again against what it stored; otherwise the database did
         // not return the row, and nothing may claim an active client.
         const current = await existingClient(domain);
         const lostRace =
           current !== undefined &&
-          !isDeepStrictEqual(
-            current.config.website_factory_handoff,
-            existing?.config.website_factory_handoff,
-          );
+          !isDeepStrictEqual(decidedAgainst(current.config), decidedAgainst(existing?.config));
         if (!lostRace) throw new Error("client registration upsert returned no row");
         if (attempt >= MAX_WRITE_ATTEMPTS) {
           throw new Error("client registration lost every write to concurrent handoffs");

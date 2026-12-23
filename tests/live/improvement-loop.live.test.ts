@@ -266,6 +266,28 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     });
   const experiments = () => getDb().select().from(intelligenceExperiments);
 
+  /** Runs `work` while this row is locked, and `change` once `work` waits for it. */
+  async function whileWaiting<T>(
+    lock: SQL,
+    work: () => Promise<T>,
+    change: (tx: Pick<ReturnType<typeof getDb>, "execute">) => Promise<unknown>,
+  ): Promise<T> {
+    const { promise } = await getDb().transaction(async (tx) => {
+      await tx.execute(lock);
+      const running = work();
+      await vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`);
+        expect((waiting as unknown as { rows: unknown[] }).rows).toHaveLength(1);
+      });
+      await change(tx);
+      // Wrapped, or the transaction would wait for the work that waits for it.
+      return { promise: () => running };
+    });
+    return promise();
+  }
+
   // ─── A2: listing ───────────────────────────────────────────────────────────
 
   describe("listing", () => {
@@ -313,6 +335,10 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       const foreign = await propose({ clientId: other });
       const listed = (await list("client_id=acme")).json().proposals as ImprovementProposalV1[];
       expect(listed.map((proposal) => proposal.proposal_id).sort()).toEqual(ids);
+      expect(listed.map((proposal) => proposal.site).sort()).toEqual([
+        "acme-roofs.example",
+        "acme.example",
+      ]);
       expect(JSON.stringify(listed)).not.toContain(foreign);
     });
 
@@ -329,7 +355,12 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         "client_id=acme&limit=0",
         "client_id=acme&limit=101",
         "client_id=acme&cursor=nonsense",
-        `client_id=acme&cursor=${Buffer.from("2026-99-99T00:00:00.000Z|x").toString("base64url")}`,
+        "client_id=acme%00",
+        "client_id=ac%07me",
+        ...["2026-99-99", "2026-02-30", "0000-01-01"].map((day) => {
+          const cursor = `${day}T00:00:00.000Z|00000000-0000-4000-8000-000000000001`;
+          return `client_id=acme&cursor=${Buffer.from(cursor).toString("base64url")}`;
+        }),
       ]) {
         const res = await list(query);
         expect(res.statusCode).toBe(400);
@@ -439,10 +470,10 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       const changed = await propose();
       const same = await propose({}, { clientUrl: "/" });
       const fresh = await propose({}, { clientUrl: "/new-page" });
-      const gone = await propose({}, { clientUrl: "/removed" });
+      const never = await propose({}, { clientUrl: "/never-there" });
       const speed = await propose({ action: "page_speed_optimization" }, { clientUrl: "/" });
       const noPage = await propose({}, { clientUrl: null });
-      const ids = [changed, same, fresh, gone, speed, noPage];
+      const ids = [changed, same, fresh, never, speed, noPage];
       const res = await register(
         handoff({
           build: "b2",
@@ -455,7 +486,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         "stamped",
         "page_unchanged (/ is identical to the last production release)",
         "stamped (operator_declared)",
-        "stamped (operator_declared)",
+        "stamped (page_not_in_release)",
         "stamped (operator_declared)",
         "stamped (operator_declared)",
       ]);
@@ -480,6 +511,35 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       expect(outcomes(production)).toEqual(["stamped"]);
     });
 
+    it("opens no page measurement for a page the release does not have", async () => {
+      const page = { keyword: null, clientUrl: "/never-there" };
+      const absent = await propose({}, page);
+      const byKeyword = await propose({}, { ...page, keyword: "roof repair" });
+      const refs = await importRefs([absent, byKeyword]);
+      const payload = handoff({ build: "b1", readyAt: T1, refs });
+      expect(outcomes(await register(payload))).toEqual(
+        Array(2).fill("stamped (page_not_in_release)"),
+      );
+      await sweepApprovedActions(NOW);
+      expect((await rowOf(absent)).executedAt?.toISOString()).toBe(T1);
+      expect((await experiments()).map((window) => window.targetMetric)).toEqual(["serp_position"]);
+
+      await press(`withdraw-release/${absent}`);
+      expect((await rowOf(absent)).metadata).not.toHaveProperty("release_page_absent");
+    });
+
+    it("stamps no proposal of another site of the same client", async () => {
+      const second = await addClient("acme-roofs.example", "acme");
+      const elsewhere = await propose();
+      const own = await propose({ clientId: second });
+      const refs = await importRefs([elsewhere, own]);
+      const before = await rowOf(elsewhere);
+      const payload = handoff({ build: "b1", readyAt: T1, refs, domain: "acme-roofs.example" });
+      expect(outcomes(await register(payload))).toEqual(["unknown", "stamped (no_baseline)"]);
+      expect(outcomes(await register(payload))).toEqual(["unknown", "already_stamped"]);
+      expect(await rowOf(elsewhere)).toEqual(before);
+    });
+
     it("keeps the later production release when an earlier one registers after it", async () => {
       await register(handoff({ build: "b2", readyAt: T2 }));
       const before = (await configOf()).config.last_production_release;
@@ -487,7 +547,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       const res = await register(
         handoff({ build: "b1", readyAt: T1, emittedAt: T3, refs: await importRefs([id]) }),
       );
-      expect(outcomes(res)).toEqual(["stamped (no_baseline)"]);
+      expect(outcomes(res)).toEqual(["stamped (last_release_not_earlier)"]);
       expect((await configOf()).config.last_production_release).toEqual(before);
     });
 
@@ -656,32 +716,88 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     });
 
     it("lets exactly one of two releases that race claim a proposal", async () => {
-      // Two sites of one client register at once, so nothing but the proposal's own
-      // row can order them.
-      await addClient("acme-roofs.example", "acme");
       for (let round = 0; round < 5; round += 1) {
         const id = await propose();
         const refs = await importRefs([id]);
-        const at = `2026-12-1${3 + round}T10:00:00.000Z`;
         const pages = { ...PAGES, "/roofing": digest(String(round)) };
-        const answers = await Promise.all([
-          register(handoff({ build: `a${round}`, readyAt: at, refs, pages })),
-          register(
-            handoff({
-              build: `b${round}`,
-              readyAt: at,
-              refs,
-              pages,
-              domain: "acme-roofs.example",
-            }),
+        const day = `2026-12-1${3 + round}`;
+        const answers = await Promise.all(
+          ["10", "11"].map((hour) =>
+            register(
+              handoff({
+                build: `r${round}-${hour}`,
+                readyAt: `${day}T${hour}:00:00.000Z`,
+                refs,
+                pages,
+              }),
+            ),
           ),
-        ]);
-        expect(answers.map((res) => res.statusCode)).toEqual([201, 201]);
-        const [first, second] = answers.flatMap((res) => res.json().improvements);
-        expect([first.outcome, second.outcome].sort()).toEqual(["released_elsewhere", "stamped"]);
-        const winner = answers[first.outcome === "stamped" ? 0 : 1].json().contract_id;
-        expect((await rowOf(id)).metadata.release).toMatchObject({ contractId: winner });
+        );
+        // The earlier one is stamped first, or arrives too late to be registered.
+        const [earlier, later] = answers;
+        expect(later.statusCode).toBe(201);
+        const winner = earlier.statusCode === 201 ? earlier : later;
+        expect(winner.json().improvements[0].outcome).toBe("stamped");
+        if (winner === earlier) {
+          expect(later.json().improvements[0].outcome).toBe("released_elsewhere");
+        } else {
+          expect(earlier.statusCode).toBe(409);
+        }
+        expect((await rowOf(id)).metadata.release).toMatchObject({
+          contractId: winner.json().contract_id,
+        });
       }
+    });
+
+    it("judges a proposal as an operator's click left it, not as it was read", async () => {
+      const id = await propose();
+      const payload = handoff({ build: "b1", readyAt: T1, refs: await importRefs([id]) });
+      const res = await whileWaiting(
+        sql`SELECT 1 FROM action_log WHERE id = ${id}::uuid FOR UPDATE`,
+        () => register(payload),
+        (tx) =>
+          tx.execute(sql`UPDATE action_log SET status = 'pending_approval' WHERE id = ${id}::uuid`),
+      );
+      expect(res.statusCode).toBe(201);
+      expect(outcomes(res)).toEqual(["not_approved"]);
+    });
+
+    it("repairs nothing for a repeat that a newer release overtook", async () => {
+      const id = await propose();
+      const payload = handoff({ build: "b1", readyAt: T1, refs: await importRefs([id]) });
+      await register(payload);
+      await getDb()
+        .update(actionLog)
+        .set({ metadata: sql`${actionLog.metadata} - 'release'` })
+        .where(eq(actionLog.id, id));
+      const res = await whileWaiting(
+        sql`SELECT 1 FROM clients WHERE id = ${acme}::uuid FOR UPDATE`,
+        () => register(payload),
+        (tx) =>
+          tx.execute(sql`UPDATE clients SET config = jsonb_set(jsonb_set(config,
+            '{website_factory_handoff,contractDigest}', '"newer"'),
+            '{website_factory_handoff,emittedAt}', ${JSON.stringify(T2)}::jsonb)
+            WHERE id = ${acme}::uuid`),
+      );
+      expect(res.statusCode).toBe(409);
+      expect((await rowOf(id)).metadata).not.toHaveProperty("release");
+    });
+
+    it("sees a withdrawal made while GitHub was being probed", async () => {
+      await register(handoff({ build: "b0", readyAt: "2026-12-09T10:00:00.000Z" }));
+      const id = await propose();
+      const refs = await importRefs([id]);
+      const pages = { ...PAGES, "/roofing": digest("c") };
+      await register(handoff({ build: "b1", readyAt: T1, refs, pages }));
+      const real = github;
+      let withdrawn = 0;
+      github = async (input, init) => {
+        if (withdrawn === 0) withdrawn = (await press(`withdraw-release/${id}`)).statusCode;
+        return real(input, init);
+      };
+      const res = await register(handoff({ build: "b2", readyAt: T2, refs, pages }));
+      expect(withdrawn).toBe(302);
+      expect(outcomes(res)).toEqual(["stamped (no_baseline)"]);
     });
 
     it("stamps once when the same handoff arrives twice at the same moment", async () => {
@@ -812,7 +928,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     });
 
     it("returns an acceptance to the queue, with who and when, and refuses its old import", async () => {
-      const id = await propose({ selectedOption: "a" });
+      const id = await propose({ selectedOption: "b" });
       const refs = await importRefs([id]);
       expect((await press(`withdraw-acceptance/${id}`)).statusCode).toBe(302);
       const row = await rowOf(id);
@@ -823,6 +939,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
           at: expect.any(String),
           approvedBy: "operator-dashboard",
           approvedAt: ACCEPTED.toISOString(),
+          selectedOption: "b",
         },
       ]);
       expect((await press(`withdraw-acceptance/${id}`)).statusCode).toBe(409);
@@ -921,8 +1038,43 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       }
     });
 
+    it("compares nothing with a later release that the rollback undid too", async () => {
+      await register(handoff({ build: "b0", readyAt: "2026-12-09T10:00:00.000Z" }));
+      const id = await propose();
+      const refs = await importRefs([id]);
+      const pages = { ...PAGES, "/roofing": digest("c") };
+      await register(handoff({ build: "b1", readyAt: T1, refs, pages }));
+      // Names no proposal, so nothing on the approvals page stands for it.
+      await register(handoff({ build: "b2", readyAt: T2, pages }));
+      expect((await press(`withdraw-release/${id}`)).statusCode).toBe(302);
+      const again = await register(handoff({ build: "b3", readyAt: T3, refs, pages }));
+      expect(outcomes(again)).toEqual(["stamped (no_baseline)"]);
+    });
+
+    it("also takes back a stamp that a repeat of the release is writing right now", async () => {
+      const id = await propose();
+      const repaired = await propose({}, { keyword: "gutters" });
+      const refs = await importRefs([id, repaired]);
+      const payload = handoff({ build: "b1", readyAt: T1, refs });
+      await register(payload);
+      await getDb()
+        .update(actionLog)
+        .set({ metadata: sql`${actionLog.metadata} - 'release'` })
+        .where(eq(actionLog.id, repaired));
+      const stamp = JSON.stringify({
+        release: { contractId: payload.contract_id, releasedAt: T1 },
+      });
+      await whileWaiting(
+        sql`SELECT 1 FROM clients WHERE id = ${acme}::uuid FOR NO KEY UPDATE`,
+        () => withdrawRelease(id, "operator-dashboard"),
+        (tx) =>
+          tx.execute(sql`UPDATE action_log SET metadata = metadata || ${stamp}::jsonb
+            WHERE id = ${repaired}::uuid`),
+      );
+      expect((await rowOf(repaired)).metadata).not.toHaveProperty("release");
+    });
+
     it("gives another release of the same instant a window of its own", async () => {
-      await addClient("acme-roofs.example", "acme");
       const withdrawn = await propose();
       const stays = await propose();
       await register(handoff({ build: "a", readyAt: T1, refs: await importRefs([withdrawn]) }));
@@ -930,8 +1082,8 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         handoff({
           build: "b",
           readyAt: T1,
+          emittedAt: T2,
           refs: await importRefs([stays]),
-          domain: "acme-roofs.example",
         }),
       );
       await sweepApprovedActions(NOW);
@@ -995,28 +1147,6 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         expect(mixed).toEqual([]);
       }
     });
-
-    /** Runs `work` while this row is locked, and `change` once `work` waits for it. */
-    async function whileWaiting<T>(
-      lock: SQL,
-      work: () => Promise<T>,
-      change: (tx: Pick<ReturnType<typeof getDb>, "execute">) => Promise<unknown>,
-    ): Promise<T> {
-      const { promise } = await getDb().transaction(async (tx) => {
-        await tx.execute(lock);
-        const running = work();
-        await vi.waitFor(async () => {
-          const waiting = await tx.execute(sql`
-            SELECT 1 FROM pg_stat_activity
-            WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-          expect((waiting as unknown as { rows: unknown[] }).rows).toHaveLength(1);
-        });
-        await change(tx);
-        // Wrapped, or the transaction would wait for the work that waits for it.
-        return { promise: () => running };
-      });
-      return promise();
-    }
 
     it("does not claim a row whose release was withdrawn after the sweep read it", async () => {
       const id = await propose();

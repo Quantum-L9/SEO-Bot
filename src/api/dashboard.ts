@@ -474,7 +474,6 @@ function refuse(reply: FastifyReply, message: string): FastifyReply {
 const PROPOSAL_LIST_LIMIT = 200;
 
 interface WaitingRow extends ProposalRow {
-  clientDomain: string;
   canonicalId: string | null;
 }
 
@@ -483,7 +482,7 @@ async function loadWaiting(): Promise<WaitingRow[]> {
   return getDb()
     .select({
       ...proposalColumns(),
-      clientDomain: schema.clients.domain,
+      domain: schema.clients.domain,
       canonicalId: sql<string | null>`${schema.clients.config} ->> 'canonicalClientId'`,
     })
     .from(schema.actionLog)
@@ -1094,7 +1093,7 @@ function renderWaiting(rows: WaitingRow[]): string {
     .map(
       (row) => `
     <tr>
-      <td>${esc(row.clientDomain)}</td>
+      <td>${esc(row.domain)}</td>
       <td>${esc(row.action)}</td>
       <td>${esc(row.description)}${renderImportProblem(row)}</td>
       <td>${renderTargetCell(row.metadata)}</td>
@@ -1119,6 +1118,9 @@ function renderWaiting(rows: WaitingRow[]): string {
 const RELEASE_LABELS: Readonly<Record<string, string>> = {
   no_baseline: "No earlier release to compare the page with",
   operator_declared: "The page content cannot show this change",
+  page_not_in_release: "This release has no such page",
+  last_release_not_earlier:
+    "The last recorded release went live no earlier, so the page was not compared",
 };
 
 function renderReleaseLabel(label: unknown): string {
@@ -1130,7 +1132,7 @@ function renderReleaseLabel(label: unknown): string {
 function measurementState(row: ReleasedRow): string {
   if (row.experimentStatus === "measuring") return `until ${instant(row.measurementEnd)}`;
   if (row.experimentStatus) return `stopped: ${esc(row.experimentStatus)}`;
-  return row.executedAt ? "recorded; names nothing to measure" : "starts at the next sweep";
+  return row.executedAt ? "recorded; nothing to measure" : "starts at the next sweep";
 }
 
 /**
@@ -1179,7 +1181,7 @@ function renderReleased(rows: ReleasedRow[]): string {
       <form method="POST" action="/dashboard/withdraw-release/${encodeURIComponent(group.rows[0].id)}">
         <button type="submit" class="btn btn-reject">Release withdrawn</button>
       </form>
-      <p style="color: #94a3b8; font-size: 13px; margin-top: 8px;">Use this after rolling the site back. It stops the measurement of every proposal in this release and returns them to the waiting list.</p>
+      <p style="color: #94a3b8; font-size: 13px; margin-top: 8px;">Use this after rolling the site back. It stops the measurement of every proposal in this release and returns them to the waiting list. If the rollback also undid later releases, press it for each of them.</p>
     </div>`,
     )
     .join("");

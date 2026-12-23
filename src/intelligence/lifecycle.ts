@@ -72,6 +72,7 @@ import { releaseCandidateSql } from "./release-candidates.js";
 import {
   confirmedRelease,
   mergeMetadataSql,
+  pageAbsentFromRelease,
   type ReleaseStamp,
   releaseConfirmedSql,
 } from "./release-stamp.js";
@@ -534,8 +535,18 @@ export function measurementFromProposal(action: string, metadata: unknown): Meas
   return null;
 }
 
-/** The metric, entity and hypothesis for one approved row, or null when it has none. */
+/**
+ * The metric, entity and hypothesis for one approved row, or null when it has none.
+ * A page the release does not have has no visitors, so no page metric can judge it.
+ */
 function measurementFor(row: ApprovedRow): MeasurementPlan | null {
+  const plan = declaredMeasurement(row);
+  return plan?.targetMetric === "page_exit_rate" && pageAbsentFromRelease(row.metadata)
+    ? null
+    : plan;
+}
+
+function declaredMeasurement(row: ApprovedRow): MeasurementPlan | null {
   if (!row.opportunityType) {
     return isProposalOnly(row.metadata) ? measurementFromProposal(row.action, row.metadata) : null;
   }
@@ -635,7 +646,7 @@ async function openMeasurement(
       // that can only ever return `inconclusive`.
       logger.warn(
         { actionLogId: row.actionLogId, opportunityType: row.opportunityType },
-        "Released action has no attribution entity — recorded without a measurement window",
+        "Released action has nothing to measure — recorded without a measurement window",
       );
       return { actionOutcomeId: outcome.id, experimentId: null, verdict: null };
     }

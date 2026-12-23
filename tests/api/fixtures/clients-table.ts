@@ -34,7 +34,9 @@ function render(value: unknown): { sql: string; params: unknown[] } {
   return new PgDialect().sqlToQuery(value);
 }
 
-const SAME_HANDOFF = `"clients"."config" -> 'website_factory_handoff' is not distinct from $1::jsonb`;
+const SAME_DECISION =
+  `"clients"."config" -> 'website_factory_handoff' is not distinct from $1::jsonb` +
+  ` and "clients"."config" -> 'last_production_release' is not distinct from $2::jsonb`;
 
 /** Every plain string bound into a SQL expression, nested expressions included. */
 function boundStrings(chunk: unknown): string[] {
@@ -88,9 +90,12 @@ export class ClientsTable {
       return [stored(this.row)];
     }
     const where = render(conflict.setWhere);
-    if (where.sql !== SAME_HANDOFF) throw new Error(`unknown upsert condition: ${where.sql}`);
-    const expected = where.params[0] === null ? undefined : JSON.parse(String(where.params[0]));
-    if (!isDeepStrictEqual(this.row.config.website_factory_handoff, expected)) return [];
+    if (where.sql !== SAME_DECISION) throw new Error(`unknown upsert condition: ${where.sql}`);
+    const { website_factory_handoff, last_production_release } = this.row.config;
+    const expected = where.params.map((value) =>
+      value === null ? undefined : JSON.parse(String(value)),
+    );
+    if (!isDeepStrictEqual([website_factory_handoff, last_production_release], expected)) return [];
 
     const { config: configSet, ...columns } = conflict.set;
     const merge = render(configSet);

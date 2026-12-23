@@ -35,6 +35,7 @@ if (!release) throw new Error("the golden handoff has no release");
 
 const row = (overrides: Partial<NamedProposalRow> = {}): NamedProposalRow => ({
   id: "00000000-0000-4000-8000-000000000001",
+  domain: "example.com",
   action: "meta_title_update",
   module: "serp-intelligence",
   description: "d",
@@ -145,6 +146,52 @@ describe("judgeImprovement", () => {
   });
 });
 
+describe("the label of a stamp", () => {
+  const COMPARED: PageComparison = { comparedWith: "r0", unchanged: [], known: ["/", "/gone"] };
+  const LATE: PageComparison = { ...NONE, lastNotEarlier: true };
+  const at = (clientUrl: string | null, action = "meta_title_update") =>
+    row({ action, metadata: { proposalOnly: true, clientUrl } });
+
+  it.each([
+    ["a page that changed", at("/"), COMPARED, { outcome: "stamped" }],
+    ["no earlier release", at("/"), NONE, { outcome: "stamped", label: "no_baseline" }],
+    [
+      "a later release already recorded",
+      at("/"),
+      LATE,
+      { outcome: "stamped", label: "last_release_not_earlier" },
+    ],
+    ["a new page", at("/roofing"), COMPARED, { outcome: "stamped", label: "operator_declared" }],
+    ["no page", at(null), COMPARED, { outcome: "stamped", label: "operator_declared" }],
+    [
+      "a page this release removed",
+      at("/gone"),
+      COMPARED,
+      { outcome: "stamped", label: "operator_declared", pageAbsent: true },
+    ],
+    [
+      "a redirect away from a page",
+      at("/old", "page_redirect_301"),
+      NONE,
+      { outcome: "stamped", label: "operator_declared", pageAbsent: true },
+    ],
+    [
+      "a page in neither release",
+      at("/never"),
+      COMPARED,
+      { outcome: "stamped", label: "page_not_in_release", pageAbsent: true },
+    ],
+    [
+      "a page this first release does not have",
+      at("/never"),
+      NONE,
+      { outcome: "stamped", label: "page_not_in_release", pageAbsent: true },
+    ],
+  ] as const)("says what is known about %s", (_what, subject, comparison, expected) => {
+    expect(judge(subject, comparison)).toEqual(expected);
+  });
+});
+
 describe("productionRelease", () => {
   const at = (contract_id: string, ready_at: string, digest: string, target = "production") => ({
     contract_id,
@@ -183,6 +230,11 @@ describe("productionRelease", () => {
     ]) {
       expect(productionRelease(contract, config).record).toBeUndefined();
     }
+  });
+
+  it("says when the stored release is the later one, however late this one arrives", () => {
+    const { comparison } = productionRelease(at("r0", "2026-11-30T00:00:00Z", "b"), stored(first));
+    expect(comparison).toMatchObject({ comparedWith: null, lastNotEarlier: true });
   });
 
   it("judges a repeat by what the release was first compared with, not by itself", () => {

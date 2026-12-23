@@ -25,7 +25,6 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type getDb, schema } from "../../core/database/index.js";
 import {
   buildImprovementProposal,
-  clientRowIds,
   type ProposalRow,
   proposalColumns,
   siteProposalSql,
@@ -69,6 +68,8 @@ const INVISIBLE_IN_PAGE_CONTENT: ReadonlySet<string> = new Set([
 export interface PageComparison {
   /** Contract id of the release compared with; null when there was none. */
   readonly comparedWith: string | null;
+  /** Why there was none, when a later production release is the reason. */
+  readonly lastNotEarlier?: true;
   /** Pages whose content is identical to that release. */
   readonly unchanged: readonly string[];
   /** Pages that release had. */
@@ -154,7 +155,7 @@ export function productionRelease(
   const previous = readLastProductionRelease(storedConfig);
   if (previous?.contractId === contractId) return { comparison: previous.comparison };
   if (previous && Date.parse(previous.readyAt) >= Date.parse(release.ready_at)) {
-    return { comparison: NO_BASELINE };
+    return { comparison: { ...NO_BASELINE, lastNotEarlier: true } };
   }
 
   let comparison = NO_BASELINE;
@@ -186,7 +187,12 @@ export interface NamedProposalRow extends ProposalRow {
 }
 
 type Judgement =
-  | { readonly outcome: "stamped"; readonly label?: ReleaseLabel }
+  | {
+      readonly outcome: "stamped";
+      readonly label?: ReleaseLabel;
+      /** The page the proposal names is not in this release. */
+      readonly pageAbsent?: true;
+    }
   | { readonly outcome: Exclude<ImprovementOutcome, "stamped">; readonly detail?: string };
 
 /** Whether the page the proposal names changed in this release. */
@@ -197,12 +203,27 @@ function judgePage(
   comparison: PageComparison,
 ): Judgement {
   const declared: Judgement = { outcome: "stamped", label: "operator_declared" };
-  if (page === undefined || INVISIBLE_IN_PAGE_CONTENT.has(action)) return declared;
-  if (comparison.comparedWith === null) return { outcome: "stamped", label: "no_baseline" };
+  if (page === undefined) return declared;
 
   const has = (paths: readonly string[]) => paths.some((path) => samePage(path) === samePage(page));
-  // A page this release no longer has, or has for the first time.
-  if (!has(release.routes.map((route) => route.path)) || !has(comparison.known)) return declared;
+  if (!has(release.routes.map((route) => route.path))) {
+    // Removed or redirected by this release, or a page nobody has seen.
+    const explained = INVISIBLE_IN_PAGE_CONTENT.has(action) || has(comparison.known);
+    return {
+      outcome: "stamped",
+      label: explained ? "operator_declared" : "page_not_in_release",
+      pageAbsent: true,
+    };
+  }
+  if (INVISIBLE_IN_PAGE_CONTENT.has(action)) return declared;
+  if (comparison.comparedWith === null) {
+    return {
+      outcome: "stamped",
+      label: comparison.lastNotEarlier ? "last_release_not_earlier" : "no_baseline",
+    };
+  }
+  // A page this release has for the first time.
+  if (!has(comparison.known)) return declared;
   return has(comparison.unchanged)
     ? { outcome: "page_unchanged", detail: `${page} is identical to the last production release` }
     : { outcome: "stamped" };
@@ -260,44 +281,44 @@ export function judgeImprovement(
  * Check every proposal the handoff names and stamp the ones it shipped, in the
  * caller's transaction. One result per reference, in the handoff's order.
  *
+ * `site` is the client row the handoff registers. A release ships one site, so a
+ * proposal for another site of the same client is as unknown to it as another
+ * client's: such rows are never read, and answer like rows that do not exist.
+ *
  * The rows are locked before they are judged, in id order. Another release that
  * names the same proposal, the sweep and an operator's click all wait, and then
- * see what was decided here. Rows of another client are never read, so they give
- * the same answer as rows that do not exist.
+ * see what was decided here.
  */
 export async function stampImprovements(
   tx: Pick<ReturnType<typeof getDb>, "select" | "update">,
   contract: WebsiteFactoryHandoffV3,
+  site: { readonly id: string; readonly domain: string },
   comparison: PageComparison,
 ): Promise<ImprovementResult[]> {
   const { release, improvement_refs: refs = [] } = contract;
   if (!release || refs.length === 0) return [];
   const { actionLog } = schema;
 
-  const clientIds = await clientRowIds(contract.client.id, tx);
-  const rows =
-    clientIds.length === 0
-      ? []
-      : await tx
-          .select({
-            ...proposalColumns(),
-            status: actionLog.status,
-            executedAt: actionLog.executedAt,
-            siteProposal: sql<boolean>`${siteProposalSql()}`,
-          })
-          .from(actionLog)
-          .where(
-            and(
-              inArray(actionLog.clientId, clientIds),
-              inArray(
-                actionLog.id,
-                refs.map((ref) => ref.proposal_id),
-              ),
-            ),
-          )
-          .orderBy(asc(actionLog.id))
-          .for("update");
-  const byId = new Map(rows.map((row) => [row.id, row]));
+  const rows = await tx
+    .select({
+      ...proposalColumns(),
+      status: actionLog.status,
+      executedAt: actionLog.executedAt,
+      siteProposal: sql<boolean>`${siteProposalSql()}`,
+    })
+    .from(actionLog)
+    .where(
+      and(
+        eq(actionLog.clientId, site.id),
+        inArray(
+          actionLog.id,
+          refs.map((ref) => ref.proposal_id),
+        ),
+      ),
+    )
+    .orderBy(asc(actionLog.id))
+    .for("update");
+  const byId = new Map(rows.map((row) => [row.id, { ...row, domain: site.domain }]));
 
   const results: ImprovementResult[] = [];
   for (const ref of refs) {
@@ -316,12 +337,13 @@ export async function stampImprovements(
           metadata: mergeMetadataSql(actionLog.metadata, {
             release: { contractId: contract.contract_id, releasedAt: release.ready_at },
             ...(judged.label ? { release_label: judged.label } : {}),
+            ...(judged.pageAbsent ? { release_page_absent: true } : {}),
           }),
         })
         .where(
           and(
             eq(actionLog.id, ref.proposal_id),
-            inArray(actionLog.clientId, clientIds),
+            eq(actionLog.clientId, site.id),
             eq(actionLog.status, "approved"),
             isNull(actionLog.executedAt),
             unreleasedSql(actionLog.metadata),
