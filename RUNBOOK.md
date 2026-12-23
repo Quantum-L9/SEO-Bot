@@ -34,7 +34,7 @@ A site released by Website-Bot on a `*.vercel.app` address has one client row un
 The row does **not** move, and the real domain gets a row of its own with its own paid first checks, when any of these holds:
 
 - the release is a preview, or older than the last one registered;
-- the repository or the client is not the one stored;
+- the repository, the Vercel project or the client is not the one stored;
 - the `*.vercel.app` row is inactive, or the client has two of them for that repository;
 - the site moves from one real domain to another.
 

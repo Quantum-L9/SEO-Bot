@@ -332,7 +332,8 @@ const rowDecidedOn = ({ existing }: Site) =>
  * monitored, by paid jobs, beside the first, with the site's history left on the
  * old one. So the first production release that names the real domain moves the
  * row there, when exactly one active row can be that site: the same client, the
- * same repository, and still on a `*.vercel.app` address.
+ * same repository and Vercel project, and still on a `*.vercel.app` address. One
+ * repository can hold two sites; each has a Vercel project of its own.
  *
  * After the move a handoff may still name the old address: a late retry, or a
  * sender not told about the domain. It is a handoff for the moved row, which
@@ -356,8 +357,14 @@ async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promis
     .where(sql`${schema.clients.config} ->> 'canonicalClientId' = ${contract.client.id}`);
   const repository = contract.site.repository.full_name.toLowerCase();
   const ofRepository = rows.map(asExisting).filter(({ config }) => {
-    const stored = asRecord(config.site_deployment)?.websiteBotRepo;
-    return typeof stored === "string" && stored.toLowerCase() === repository;
+    const stored = asRecord(config.site_deployment);
+    return (
+      typeof stored?.websiteBotRepo === "string" &&
+      stored.websiteBotRepo.toLowerCase() === repository &&
+      // A row stored before the project was recorded is told by its repository.
+      (stored.vercelProjectId ?? contract.site.deployment.project_id) ===
+        contract.site.deployment.project_id
+    );
   });
 
   if (provisional) {

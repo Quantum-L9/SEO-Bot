@@ -1006,6 +1006,17 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         ["another client", { clientId: "newcomer" }],
         ["a release older than the stored one", { readyAt: "2026-12-11T10:00:00.000Z" }],
         [
+          "a second site of the same repository, in a Vercel project of its own",
+          {},
+          () =>
+            getDb()
+              .update(clients)
+              .set({
+                config: sql`jsonb_set(${clients.config}, '{site_deployment,vercelProjectId}', '"prj_other"')`,
+              })
+              .where(eq(clients.id, site)),
+        ],
+        [
           "a client whose vercel.app row is inactive",
           {},
           () => getDb().update(clients).set({ active: false }).where(eq(clients.id, site)),
