@@ -15,7 +15,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, or, sql } from "drizzle-orm";
 import nodemailer from "nodemailer";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
@@ -145,15 +145,25 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
 
   const latestVital = vitals[0];
 
-  // Actions executed this week
+  // Actions executed this week, and approved changes a release shipped this week.
+  // The release stamp is required: older rows had `executed_at` set on approval.
   const actions = await db
     .select()
     .from(schema.actionLog)
     .where(
       and(
         eq(schema.actionLog.clientId, clientId),
-        eq(schema.actionLog.status, "auto_executed"),
-        gte(schema.actionLog.createdAt, oneWeekAgo),
+        or(
+          and(
+            eq(schema.actionLog.status, "auto_executed"),
+            gte(schema.actionLog.createdAt, oneWeekAgo),
+          ),
+          and(
+            eq(schema.actionLog.status, "approved"),
+            gte(schema.actionLog.executedAt, oneWeekAgo),
+            sql`jsonb_typeof(${schema.actionLog.metadata} -> 'release') = 'object'`,
+          ),
+        ),
       ),
     )
     .orderBy(desc(schema.actionLog.createdAt));
@@ -225,7 +235,7 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
       rationale: a.rationale,
       triggeredBy: a.triggeredBy,
       riskLevel: a.riskLevel,
-      result: "completed",
+      result: a.status === "approved" ? "Released by Website-Bot" : "Completed",
     })),
     pendingApprovals: pending.map((p) => ({
       id: p.id,
@@ -299,11 +309,12 @@ function generateHtmlReport(data: WeeklyReportData): string {
         <td style="padding: 8px; border-bottom: 1px solid #eee;">${a.rationale}</td>
         <td style="padding: 8px; border-bottom: 1px solid #eee; font-style: italic; color: #666;">${a.triggeredBy}</td>
         <td style="padding: 8px; border-bottom: 1px solid #eee;"><span style="background: ${riskColor(a.riskLevel)}; padding: 2px 8px; border-radius: 4px;">${a.riskLevel}</span></td>
+        <td style="padding: 8px; border-bottom: 1px solid #eee;">${a.result}</td>
       </tr>
     `,
           )
           .join("")
-      : '<tr><td colspan="5" style="padding: 8px; text-align: center; color: #999;">No actions executed this week</td></tr>';
+      : '<tr><td colspan="6" style="padding: 8px; text-align: center; color: #999;">No actions executed this week</td></tr>';
 
   const pendingHtml =
     pendingApprovals.length > 0
@@ -412,6 +423,7 @@ function generateHtmlReport(data: WeeklyReportData): string {
           <th style="padding: 8px; text-align: left;">Why</th>
           <th style="padding: 8px; text-align: left;">Triggered By</th>
           <th style="padding: 8px; text-align: left;">Risk</th>
+          <th style="padding: 8px; text-align: left;">Result</th>
         </tr>
       </thead>
       <tbody>

@@ -759,6 +759,12 @@ export class DataForSeoClient {
     };
   }
 
+  /**
+   * The client's position and its competitors for one query. `position: null`
+   * means the SERP was read and the domain is not on it. A failed task throws,
+   * and so does a partial one (40106) that does not show the domain: the pages it
+   * is missing could.
+   */
   async getRankings(
     keyword: string,
     domain: string,
@@ -785,8 +791,19 @@ export class DataForSeoClient {
       },
     ]);
 
-    const items = result.tasks?.[0]?.result?.[0]?.items || [];
-    const serpFeatures = result.tasks?.[0]?.result?.[0]?.item_types || [];
+    const task = result.tasks?.[0];
+    const status = task?.status_code;
+    const partial = status === PARTIAL_RESULT_TASK_STATUS;
+    const taskError = () =>
+      new DataForSeoTaskError(
+        `DataForSEO task error for the ranking of "${keyword}": ${task?.status_message ?? "no result returned"} (status ${status ?? "unknown"})`,
+        status,
+      );
+    const readable = status === undefined || status === 20000 || partial;
+    const serp = readable ? task?.result?.[0] : undefined;
+    if (!serp) throw taskError();
+    const items = serp.items || [];
+    const serpFeatures = serp.item_types || [];
 
     let position: number | null = null;
     let url: string | null = null;
@@ -821,11 +838,18 @@ export class DataForSeoClient {
       }
     }
 
+    if (partial && position === null) throw taskError();
     return { position, url, serpFeatures, competitors };
   }
 
-  /** A domain's backlink totals. A failed task throws; it is never "no backlinks". */
+  /**
+   * A domain's backlink totals. A failed task throws; it is never "no backlinks".
+   * `observed` is false when the task succeeded but its row carries no
+   * `referring_domains` figure: the zeros are then unknown, not measured, and a
+   * caller must not read them as zero.
+   */
   async getBacklinkProfile(domain: string): Promise<{
+    observed: boolean;
     totalBacklinks: number;
     referringDomains: number;
     domainRating: number;
@@ -846,6 +870,7 @@ export class DataForSeoClient {
     }
     const data = task?.result?.[0] ?? {};
     return {
+      observed: typeof data.referring_domains === "number",
       totalBacklinks: data.backlinks || 0,
       referringDomains: data.referring_domains || 0,
       domainRating: data.rank || 0,
@@ -855,21 +880,26 @@ export class DataForSeoClient {
   /**
    * A domain's dofollow backlinks at or above `minRank`, highest rank first, as
    * the provider returned them. A failed task throws; it is never "no backlinks".
+   * One paid attempt, never retried.
    */
   async getDofollowBacklinks(params: {
     domain: string;
     minRank: number;
     limit: number;
   }): Promise<Array<Record<string, unknown>>> {
-    const result = await this.request("/backlinks/backlinks/live", [
-      {
-        target: params.domain,
-        mode: "as_is",
-        limit: params.limit,
-        order_by: ["rank,desc"],
-        filters: [["dofollow", "=", true], "and", ["rank", ">=", params.minRank]],
-      },
-    ]);
+    const result = await this.request(
+      "/backlinks/backlinks/live",
+      [
+        {
+          target: params.domain,
+          mode: "as_is",
+          limit: params.limit,
+          order_by: ["rank,desc"],
+          filters: [["dofollow", "=", true], "and", ["rank", ">=", params.minRank]],
+        },
+      ],
+      { remaining: 1 },
+    );
     const task = result.tasks?.[0];
     if (task?.status_code !== undefined && task.status_code !== 20000) {
       throw new DataForSeoTaskError(

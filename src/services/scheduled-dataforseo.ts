@@ -99,7 +99,7 @@ export const overKeywordCap = (keywords: readonly unknown[], max: number): boole
  * At most `max` keywords. At or under the cap the list is returned as it is.
  *
  * Over it, critical and high keywords come first, and inside each group the
- * least recently checked come first (never checked before all), so successive
+ * least recently attempted come first (never attempted before all), so successive
  * runs rotate through the list. When critical and high alone would fill the
  * run, a tenth of it (at least one keyword, if the cap is above one) still goes
  * to the others, so none waits forever. The order returned is the order to
@@ -110,10 +110,10 @@ export function capScheduledKeywords<T extends CappedKeyword>(
   keywords: T[],
   max: number,
   context: { clientId: string; jobName: string; setting: string },
-  lastChecked: ReadonlyMap<string, Date> = new Map(),
+  lastAttempt: ReadonlyMap<string, Date> = new Map(),
 ): T[] {
   if (!overKeywordCap(keywords, max)) return keywords;
-  const at = (k: T) => lastChecked.get(k.keyword)?.getTime() ?? 0;
+  const at = (k: T) => lastAttempt.get(k.keyword)?.getTime() ?? 0;
   const oldestFirst = [...keywords].sort((a, b) => at(a) - at(b));
   const ranked = oldestFirst.filter(isRanked);
   const others = oldestFirst.filter((k) => !isRanked(k));

@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
     DATAFORSEO_PASSWORD: "pass",
     DATAFORSEO_TIMEOUT_MS: 90_000,
     SERP_MAX_KEYWORDS_PER_RUN: 100,
+    SERP_UNRANKED_COMPETITOR_KEYWORDS: 0,
     DISCOVERABILITY_MAX_KEYWORDS: 2,
     DEFAULT_CLIENT_MONTHLY_BUDGET: 200,
     DEFAULT_CLIENT_WEEKLY_CEILING: 100,
@@ -32,13 +33,14 @@ const state = vi.hoisted(() => ({
   },
   post: vi.fn(),
   warn: vi.fn(),
+  info: vi.fn(),
   sendAlert: vi.fn(),
   previousRanking: [] as Array<{ position: number }>,
   extractJson: vi.fn(),
   inserts: [] as Array<{ table: string; values: Record<string, unknown> }>,
   competitors: [] as Array<{ domain: string }>,
-  /** Rows of the last-checked query, by table. */
-  lastChecked: {} as Record<string, Array<{ keyword: string; at: Date }>>,
+  /** The `job_executions` rows the jobs keep their attempts in. */
+  attempts: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("axios", () => ({
@@ -50,7 +52,12 @@ vi.mock("axios", () => ({
 }));
 vi.mock("../../src/core/config.js", () => ({ getConfig: () => state.config }));
 vi.mock("../../src/core/logger.js", () => ({
-  createModuleLogger: () => ({ info: vi.fn(), warn: state.warn, error: vi.fn(), debug: vi.fn() }),
+  createModuleLogger: () => ({
+    info: state.info,
+    warn: state.warn,
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
 }));
 vi.mock("../../src/build-intelligence/spend-ledger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/build-intelligence/spend-ledger.js")>()),
@@ -82,19 +89,21 @@ vi.mock("../../src/core/database/index.js", () => {
     new Proxy({}, { get: (_t, column) => (column === "__table" ? name : {}) });
   return {
     getDb: () => ({
-      // Only the last-checked query names its columns; other reads find nothing.
+      // Only the attempts query names its columns.
       select: (columns?: unknown) =>
-        columns
-          ? {
-              from: (t: { __table: string }) => ({
-                where: () => ({ groupBy: async () => state.lastChecked[t.__table] ?? [] }),
-              }),
-            }
-          : rows(state.previousRanking),
+        rows(columns ? state.attempts.slice(-1) : state.previousRanking),
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async () => {
+            Object.assign(state.attempts[0] ?? {}, values);
+          },
+        }),
+      }),
       selectDistinct: () => rows(state.competitors),
       insert: (t: { __table: string }) => ({
         values: async (values: Record<string, unknown>) => {
-          state.inserts.push({ table: t.__table, values });
+          if (t.__table === "jobExecutions") state.attempts.push({ id: "row-1", ...values });
+          else state.inserts.push({ table: t.__table, values });
         },
       }),
     }),
@@ -111,7 +120,6 @@ import { registerLinkHandlers } from "../../src/modules/link-building/index.js";
 import {
   competitorAnalysisKeywords,
   registerSerpHandlers,
-  UNRANKED_COMPETITOR_KEYWORDS,
 } from "../../src/modules/serp-intelligence/index.js";
 import { scheduledRunId } from "../../src/services/scheduled-dataforseo.js";
 import type { TargetKeyword } from "../../src/types/index.js";
@@ -167,7 +175,9 @@ beforeEach(() => {
   state.dir = mkdtempSync(join(tmpdir(), "scheduled-spend-"));
   state.inserts = [];
   state.competitors = [];
-  state.lastChecked = {};
+  state.attempts = [];
+  state.info.mockReset();
+  state.config.SERP_UNRANKED_COMPETITOR_KEYWORDS = 0;
   state.previousRanking = [];
   state.sendAlert.mockReset();
   state.config.SERP_MAX_KEYWORDS_PER_RUN = 100;
@@ -293,7 +303,7 @@ describe("client identity on the ledger", () => {
   ])("%s records under the canonical id, and the database id without one", async (jobName) => {
     state.competitors = [{ domain: "rival.example" }];
     state.extractJson.mockResolvedValue({ score: 0 });
-    const targetKeywords = keywords(["a"]);
+    const targetKeywords = keywords(["a"], "high");
     await run(jobName, { canonicalClientId: "acme-roofing", targetKeywords });
     expect(spend(jobName, "acme-roofing").calls).toBeGreaterThan(0);
     expect(spend(jobName).calls).toBe(0);
@@ -462,47 +472,75 @@ describe("keyword cap per scheduled run", () => {
     );
   });
 
-  /** Record what a run checked, as the job's own rows would. */
-  const recordRun = (table: string, day: number) => {
-    const seen = new Map((state.lastChecked[table] ?? []).map((r) => [r.keyword, r]));
-    for (const keyword of sentKeywords()) {
-      if (keyword) seen.set(keyword, { keyword, at: new Date(Date.UTC(2026, 11, day)) });
+  /** Run the job on successive days; returns the keywords each run asked for. */
+  async function runDaily(jobName: string, targetKeywords: unknown[], days: number) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const runs: unknown[] = [];
+    for (let day = 1; day <= days; day++) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, day)));
+      state.post.mockClear();
+      await run(jobName, { targetKeywords }).catch(() => undefined);
+      runs.push(sentKeywords());
     }
-    state.lastChecked[table] = [...seen.values()];
-  };
+    vi.useRealTimers();
+    return runs;
+  }
 
   it.each([
-    ["serp:check-rankings", "serpRankings", "medium"],
-    ["serp:competitor-analysis", "gapAnalyses", "high"],
-  ])("%s rotates: successive runs reach every keyword", async (jobName, table, priority) => {
+    ["serp:check-rankings", "medium"],
+    ["serp:competitor-analysis", "high"],
+  ])("%s rotates: successive runs reach every keyword", async (jobName, priority) => {
     state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
-    const targetKeywords = keywords(["k1", "k2", "k3", "k4", "k5"], priority);
-    const runs: unknown[] = [];
-    for (const day of [1, 2, 3]) {
-      state.post.mockClear();
-      await run(jobName, { targetKeywords });
-      runs.push(sentKeywords());
-      recordRun(table, day);
-    }
-    expect(runs).toEqual([
+    const list = keywords(["k1", "k2", "k3", "k4", "k5"], priority);
+    expect(await runDaily(jobName, list, 3)).toEqual([
       ["k1", "k2"],
       ["k3", "k4"],
       ["k5", "k1"],
     ]);
+    // One row, replaced on each run.
+    expect(state.attempts).toHaveLength(1);
+    expect(state.attempts[0]).toMatchObject({ jobName: `${jobName}:keyword-attempts` });
+  });
+
+  it.each([
+    ["have no competitors", { status_code: 20000, result: [{ items: [] }] }],
+    ["fail", { status_code: 40501, status_message: "Invalid Field.", result: null }],
+  ])("keywords that %s do not hold the front of the line", async (_label, badTask) => {
+    state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
+    const respond = state.post.getMockImplementation();
+    state.post.mockImplementation(async (url: string, body: Array<{ keyword?: string }>) =>
+      body[0]?.keyword?.startsWith("bad")
+        ? { data: { status_code: 20000, cost: 0.004, tasks: [badTask] } }
+        : respond?.(url, body),
+    );
+    const list = keywords(["bad1", "bad2", "k3", "k4"], "high");
+    expect(await runDaily("serp:competitor-analysis", list, 3)).toEqual([
+      ["bad1", "bad2"],
+      ["k3", "k4"],
+      ["bad1", "bad2"],
+    ]);
+  });
+
+  it("does not count the keyword a budget refusal hit as attempted", async () => {
+    state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
+    state.config.DEFAULT_CLIENT_WEEKLY_CEILING = 0.005;
+    await expect(
+      run("serp:check-rankings", { targetKeywords: keywords(["k1", "k2", "k3"]) }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    const stored = state.attempts[0]?.metadata as { lastAttempt: Record<string, string> };
+    expect(Object.keys(stored.lastAttempt)).toEqual(["k1"]);
   });
 
   it("still reaches the others when critical and high alone fill the run", async () => {
     state.config.SERP_MAX_KEYWORDS_PER_RUN = 3;
-    const targetKeywords = [
+    const list = [
       ...keywords(["m1", "m2"], "medium"),
       ...keywords(["c1", "c2", "c3", "c4"], "critical"),
     ];
-    await run("serp:check-rankings", { targetKeywords });
-    expect(sentKeywords()).toEqual(["c1", "c2", "m1"]);
-    recordRun("serpRankings", 1);
-    state.post.mockClear();
-    await run("serp:check-rankings", { targetKeywords });
-    expect(sentKeywords()).toEqual(["c3", "c4", "m2"]);
+    expect(await runDaily("serp:check-rankings", list, 2)).toEqual([
+      ["c1", "c2", "m1"],
+      ["c3", "c4", "m2"],
+    ]);
   });
 
   it("says nothing and drops nothing at or under the cap", async () => {
@@ -514,28 +552,139 @@ describe("keyword cap per scheduled run", () => {
 });
 
 describe("competitor analysis for a client with no critical or high keyword", () => {
-  it("analyses the first keywords in existing order and stores their gaps", async () => {
-    await run("serp:competitor-analysis", {
-      targetKeywords: keywords(["k1", "k2", "k3", "k4", "k5"]),
-    });
-    expect(UNRANKED_COMPETITOR_KEYWORDS).toBe(3);
-    expect(sentKeywords()).toEqual(["k1", "k2", "k3"]);
+  const list = keywords(["k1", "k2", "k3", "k4", "k5"]);
+
+  it("is off by default: no paid call, and one line that names the setting", async () => {
+    await run("serp:competitor-analysis", { targetKeywords: list });
+    expect(state.post).not.toHaveBeenCalled();
+    expect(state.extractJson).not.toHaveBeenCalled();
+    const lines = state.info.mock.calls.filter(([, m]) =>
+      String(m).includes("SERP_UNRANKED_COMPETITOR_KEYWORDS"),
+    );
+    expect(lines).toHaveLength(1);
+  });
+
+  it("opted in, analyses the first keywords in existing order", async () => {
+    state.config.SERP_UNRANKED_COMPETITOR_KEYWORDS = 2;
+    await run("serp:competitor-analysis", { targetKeywords: list });
+    expect(sentKeywords()).toEqual(["k1", "k2"]);
     const gaps = state.inserts.filter((i) => i.table === "gapAnalyses");
-    expect(gaps.map((g) => g.values.keyword)).toEqual(["k1", "k2", "k3"]);
+    expect(gaps.map((g) => g.values.keyword)).toEqual(["k1", "k2"]);
   });
 
   it("leaves a client with ranked keywords on exactly those", () => {
-    const list = [
+    const ranked = [
       ...keywords(["m1"], "medium"),
       ...keywords(["h1", "h2", "h3"], "high"),
       ...keywords(["c1"], "critical"),
     ] as TargetKeyword[];
-    expect(competitorAnalysisKeywords(list).map((k) => k.keyword)).toEqual([
-      "h1",
-      "h2",
-      "h3",
-      "c1",
+    for (const unranked of [0, 3]) {
+      expect(competitorAnalysisKeywords(ranked, unranked).map((k) => k.keyword)).toEqual([
+        "h1",
+        "h2",
+        "h3",
+        "c1",
+      ]);
+    }
+    expect(competitorAnalysisKeywords([], 3)).toEqual([]);
+  });
+});
+
+describe("backlink figures that could not be read", () => {
+  const SCORES = [
+    { dimension: "content_depth", clientScore: 40, competitorScore: 60 },
+    { dimension: "backlinks", clientScore: 0, competitorScore: 0 },
+  ];
+  /** Answer the backlink summary of each domain in `tasks`; everything else as usual. */
+  function withBacklinks(tasks: Record<string, unknown>) {
+    const respond = state.post.getMockImplementation();
+    state.post.mockImplementation(async (url: string, body: Array<{ target: string }>) =>
+      url.endsWith("/backlinks/summary/live")
+        ? { data: { status_code: 20000, cost: 0, tasks: [tasks[body[0]?.target ?? ""]] } }
+        : respond?.(url, body),
+    );
+    state.extractJson.mockResolvedValue(SCORES);
+  }
+  const denied = { status_code: 40204, status_message: "Access denied.", result: null };
+  const found = { status_code: 20000, result: [{ referring_domains: 9, backlinks: 30 }] };
+  const storedGaps = () =>
+    state.inserts.filter((i) => i.table === "gapAnalyses").map((i) => i.values.gaps);
+  const prompt = () => String(state.extractJson.mock.calls[0]?.[1]);
+  const backlinkWarnings = () =>
+    state.warn.mock.calls.filter(([, m]) => String(m).includes("Backlink lookups"));
+
+  it("keeps the paid evidence, scores no backlinks, and alerts when every lookup failed", async () => {
+    withBacklinks({ "client.example": denied, "rival.example": denied });
+    await run("serp:competitor-analysis", { targetKeywords: keywords(["a", "b", "c"], "high") });
+
+    expect(storedGaps()).toEqual([[SCORES[0]], [SCORES[0]], [SCORES[0]]]);
+    expect(prompt()).toContain('"backlinks": null');
+    expect(prompt()).toContain("never score it as zero");
+    expect(backlinkWarnings()).toEqual([
+      [
+        expect.objectContaining({ lookups: 6, withoutData: 6, reasons: ["status 40204"] }),
+        expect.any(String),
+      ],
     ]);
-    expect(competitorAnalysisKeywords([])).toEqual([]);
+    expect(state.sendAlert).toHaveBeenCalledTimes(1);
+    expect(state.sendAlert.mock.calls[0]?.[0].message).toContain("40204");
+  });
+
+  it("treats a successful but empty answer as unknown, and one failed side as no comparison", async () => {
+    withBacklinks({
+      "client.example": { status_code: 20000, result: [{}] },
+      "rival.example": found,
+    });
+    await run("serp:competitor-analysis", { targetKeywords: keywords(["a"], "high") });
+    expect(storedGaps()).toEqual([[SCORES[0]]]);
+    expect(prompt()).toContain('"referringDomains": 9');
+    expect(backlinkWarnings()).toHaveLength(1);
+    expect(state.sendAlert).not.toHaveBeenCalled();
+  });
+
+  it("scores backlinks when both sides were read, a real zero included", async () => {
+    const zero = { status_code: 20000, result: [{ referring_domains: 0 }] };
+    withBacklinks({ "client.example": zero, "rival.example": found });
+    await run("serp:competitor-analysis", { targetKeywords: keywords(["a"], "high") });
+    expect(storedGaps()).toEqual([SCORES]);
+    expect(prompt()).toContain('"referringDomains": 0');
+    expect(backlinkWarnings()).toEqual([]);
+  });
+});
+
+describe("a failed SERP task", () => {
+  const failOn = (keyword: string) => {
+    const respond = state.post.getMockImplementation();
+    const task = { status_code: 40501, status_message: "Invalid Field.", result: null };
+    state.post.mockImplementation(async (url: string, body: Array<{ keyword?: string }>) =>
+      body[0]?.keyword === keyword
+        ? { data: { status_code: 20000, cost: 0, tasks: [task] } }
+        : respond?.(url, body),
+    );
+  };
+
+  it("stores no ranking and raises no drop alert", async () => {
+    state.previousRanking = [{ position: 2 }];
+    failOn("a");
+    await run("serp:check-rankings", { targetKeywords: keywords(["a", "b"]) });
+    const stored = state.inserts.filter((i) => i.table === "serpRankings");
+    expect(stored.map((i) => i.values.keyword)).toEqual(["b"]);
+    expect(state.sendAlert).not.toHaveBeenCalled();
+  });
+
+  it("fails the job when no keyword could be read", async () => {
+    failOn("a");
+    await expect(run("serp:check-rankings", { targetKeywords: keywords(["a"]) })).rejects.toThrow(
+      /all 1 keywords.*40501/,
+    );
+  });
+
+  it("is skipped by the rank monitor, not reported as an observation", async () => {
+    failOn("a");
+    await run("serp:discoverability-rank-monitor", { targetKeywords: keywords(["a", "b"]) });
+    expect(state.info).toHaveBeenCalledWith(
+      expect.objectContaining({ observations: 1 }),
+      "Rank origin check",
+    );
   });
 });

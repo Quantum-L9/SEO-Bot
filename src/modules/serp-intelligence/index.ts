@@ -23,7 +23,7 @@
  */
 
 import type { Job } from "bullmq";
-import { and, desc, eq, max } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
@@ -40,6 +40,7 @@ import {
 } from "../../services/scheduled-dataforseo.js";
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
 import { registerDiscoverabilitySerpHandlers } from "./discoverability-monitor.js";
+import { loadKeywordAttempts, recordKeywordAttempts } from "./keyword-attempts.js";
 
 const logger = createModuleLogger("serp-intelligence");
 
@@ -54,57 +55,86 @@ const RANKINGS_JOB = "serp:check-rankings";
 const COMPETITOR_JOB = "serp:competitor-analysis";
 
 /**
- * Keywords analysed for a client that has no critical or high keyword (a site
- * handoff registers every keyword as medium). Three, because the weekly surpass
- * plan reads at most three pending gaps per client.
+ * The keywords competitor analysis covers: every critical and high one. A client
+ * that has none (a site handoff registers every keyword as medium) gets the first
+ * `unranked` keywords in existing order: SERP_UNRANKED_COMPETITOR_KEYWORDS, which
+ * is 0, off, unless the operator opts in to the extra paid calls.
  */
-export const UNRANKED_COMPETITOR_KEYWORDS = 3;
-
-/**
- * The keywords competitor analysis covers: every critical and high one, or,
- * when there is none, the first UNRANKED_COMPETITOR_KEYWORDS in existing order.
- */
-export function competitorAnalysisKeywords(keywords: TargetKeyword[]): TargetKeyword[] {
+export function competitorAnalysisKeywords(
+  keywords: TargetKeyword[],
+  unranked: number,
+): TargetKeyword[] {
   const ranked = keywords.filter((k) => k.priority === "critical" || k.priority === "high");
-  return ranked.length > 0 ? ranked : keywords.slice(0, UNRANKED_COMPETITOR_KEYWORDS);
+  return ranked.length > 0 ? ranked : keywords.slice(0, unranked);
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+interface KeywordRun {
+  readonly keywords: TargetKeyword[];
+  /** Remember which keywords this run got through. */
+  readonly recordAttempts: (attempted: readonly string[]) => Promise<void>;
 }
 
 /**
- * The keywords of one run, at most SERP_MAX_KEYWORDS_PER_RUN. Over the cap, the
- * rows the job itself wrote say when each keyword was last checked; under it,
- * nothing is read.
+ * The keywords of one run, at most SERP_MAX_KEYWORDS_PER_RUN. Over the cap, runs
+ * rotate by last attempt; at or under it, nothing is read or recorded.
  */
 async function keywordsForRun(
   clientId: string,
-  jobName: typeof RANKINGS_JOB | typeof COMPETITOR_JOB,
+  jobName: string,
   keywords: TargetKeyword[],
-): Promise<TargetKeyword[]> {
+): Promise<KeywordRun> {
   const cap = getConfig().SERP_MAX_KEYWORDS_PER_RUN;
-  if (!overKeywordCap(keywords, cap)) return keywords;
-  const db = getDb();
-  const rows =
-    jobName === RANKINGS_JOB
-      ? await db
-          .select({
-            keyword: schema.serpRankings.keyword,
-            at: max(schema.serpRankings.checkedAt),
-          })
-          .from(schema.serpRankings)
-          .where(eq(schema.serpRankings.clientId, clientId))
-          .groupBy(schema.serpRankings.keyword)
-      : await db
-          .select({ keyword: schema.gapAnalyses.keyword, at: max(schema.gapAnalyses.generatedAt) })
-          .from(schema.gapAnalyses)
-          .where(eq(schema.gapAnalyses.clientId, clientId))
-          .groupBy(schema.gapAnalyses.keyword);
-  const lastChecked = new Map<string, Date>();
-  for (const row of rows) if (row.at) lastChecked.set(row.keyword, row.at);
-  return capScheduledKeywords(
-    keywords,
-    cap,
-    { clientId, jobName, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
-    lastChecked,
-  );
+  if (!overKeywordCap(keywords, cap)) return { keywords, recordAttempts: async () => undefined };
+  const previous = await loadKeywordAttempts(clientId, jobName);
+  const known = keywords.map((k) => k.keyword);
+  return {
+    keywords: capScheduledKeywords(
+      keywords,
+      cap,
+      { clientId, jobName, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
+      previous.lastAttempt,
+    ),
+    // Logged, never thrown: a spend refusal may be on its way out of the job.
+    recordAttempts: (attempted) =>
+      recordKeywordAttempts({ clientId, jobName, previous, attempted, known }).catch(
+        (error: unknown) =>
+          logger.error({ clientId, jobName, error: errorText(error) }, "Attempts not recorded"),
+      ),
+  };
+}
+
+/**
+ * Do `work` for each keyword. One that fails is logged and passed over. A spend
+ * refusal ends the job, and the keyword it hit does not count as attempted. A run
+ * in which every keyword failed is a failed job, not a completed one.
+ */
+async function forEachKeyword(
+  run: KeywordRun,
+  labels: { done: string; failure: string },
+  work: (keyword: TargetKeyword) => Promise<void>,
+): Promise<void> {
+  const total = run.keywords.length;
+  const attempted: string[] = [];
+  const failures: string[] = [];
+  try {
+    for (const kw of run.keywords) {
+      try {
+        await work(kw);
+      } catch (error: unknown) {
+        failOnSpendRefusal(error, `${attempted.length} of ${total} keywords ${labels.done}`);
+        failures.push(errorText(error));
+        logger.error({ keyword: kw.keyword, error: errorText(error) }, labels.failure);
+      }
+      attempted.push(kw.keyword);
+    }
+  } finally {
+    await run.recordAttempts(attempted);
+  }
+  if (total > 0 && failures.length === total) {
+    throw new Error(`${labels.failure} for all ${total} keywords. Last error: ${failures.at(-1)}`);
+  }
 }
 
 type SerpResult = Awaited<ReturnType<DataForSeoClient["getRankings"]>>;
@@ -174,26 +204,21 @@ async function checkRankings(job: Job): Promise<void> {
   if (!clientId) return;
 
   const client = scheduledDataForSeo(job.data, RANKINGS_JOB);
-  const keywords = await keywordsForRun(clientId, RANKINGS_JOB, clientConfig?.targetKeywords || []);
+  const run = await keywordsForRun(clientId, RANKINGS_JOB, clientConfig?.targetKeywords || []);
 
-  logger.info({ clientDomain, keywordCount: keywords.length }, "Checking rankings");
+  logger.info({ clientDomain, keywordCount: run.keywords.length }, "Checking rankings");
 
-  for (const [index, kw] of keywords.entries()) {
-    try {
-      const result = await client.getRankings(kw.keyword, clientDomain);
-
-      await recordSerpResult(clientId, clientDomain, kw.keyword, result);
+  await forEachKeyword(
+    run,
+    { done: "checked", failure: "Failed to check ranking" },
+    async ({ keyword }) => {
+      const result = await client.getRankings(keyword, clientDomain);
+      await recordSerpResult(clientId, clientDomain, keyword, result);
 
       // Rate limit: 1 request per 2 seconds
       await new Promise((resolve) => setTimeout(resolve, 2000));
-    } catch (error: unknown) {
-      failOnSpendRefusal(error, `${index} of ${keywords.length} keywords checked`);
-      logger.error(
-        { keyword: kw.keyword, error: error instanceof Error ? error.message : String(error) },
-        "Failed to check ranking",
-      );
-    }
-  }
+    },
+  );
 
   logger.info({ clientDomain }, "Rankings check complete");
 }
@@ -215,63 +240,112 @@ async function keepPaidSerp(
   try {
     await recordSerpResult(clientId, clientDomain, keyword, serp);
   } catch (error: unknown) {
-    logger.error(
-      { keyword, error: error instanceof Error ? error.message : String(error) },
-      "Storing the paid SERP result failed",
-    );
+    logger.error({ keyword, error: errorText(error) }, "Storing the paid SERP result failed");
   }
 }
 
-async function analyzeCompetitors(job: Job): Promise<void> {
-  const { clientId, clientDomain, clientConfig } = job.data;
-  if (!clientId) return;
+type BacklinkFigures = Omit<
+  Awaited<ReturnType<DataForSeoClient["getBacklinkProfile"]>>,
+  "observed"
+>;
 
-  const db = getDb();
-  const dataForSeo = scheduledDataForSeo(job.data, COMPETITOR_JOB);
-  const keywords = await keywordsForRun(
-    clientId,
-    COMPETITOR_JOB,
-    competitorAnalysisKeywords(clientConfig?.targetKeywords || []),
-  );
+/** The provider's own status for a failed call, or the error's name when it has none. */
+function providerStatus(error: unknown): string {
+  const e = error as { status?: unknown; providerStatus?: unknown; httpStatus?: unknown };
+  if (typeof e?.status === "number") return `status ${e.status}`;
+  if (typeof e?.providerStatus === "number") return `status ${e.providerStatus}`;
+  if (typeof e?.httpStatus === "number") return `HTTP ${e.httpStatus}`;
+  return error instanceof Error ? error.name : "unknown error";
+}
 
-  logger.info({ clientDomain, keywordCount: keywords.length }, "Analyzing competitors");
+/**
+ * Backlink lookups of one run. A lookup that failed, or that answered without
+ * figures, is unknown (null), so the rest of the keyword's paid evidence is still
+ * scored. A spend refusal is passed on.
+ */
+class BacklinkLookups {
+  private lookups = 0;
+  private readonly unknown: string[] = [];
 
-  for (const [index, kw] of keywords.entries()) {
-    let serp: SerpResult | undefined;
+  constructor(private readonly client: DataForSeoClient) {}
+
+  async figures(domain: string): Promise<BacklinkFigures | null> {
+    let reason: string;
     try {
-      // Get current SERP state
-      serp = await dataForSeo.getRankings(kw.keyword, clientDomain);
-      if (!serp.competitors.length) continue;
+      const { observed, ...figures } = await this.client.getBacklinkProfile(domain);
+      this.lookups++;
+      if (observed) return figures;
+      reason = "empty answer";
+    } catch (error: unknown) {
+      if (isSpendRefusal(error)) throw error;
+      this.lookups++;
+      reason = providerStatus(error);
+    }
+    this.unknown.push(reason);
+    return null;
+  }
 
-      const topCompetitor = serp.competitors[0];
+  /** One warning per run, and an operator alert when no lookup gave any figures. */
+  async report(clientId: string, clientDomain: string): Promise<void> {
+    const count = this.unknown.length;
+    if (count === 0) return;
+    const reasons = [...new Set(this.unknown)].sort((a, b) => a.localeCompare(b));
+    logger.warn(
+      { clientId, lookups: this.lookups, withoutData: count, reasons },
+      "Backlink lookups gave no data: those gap scores leave backlinks out",
+    );
+    if (count < this.lookups) return;
+    await getNotificationService().sendAlert({
+      title: `No backlink data: ${clientDomain}`,
+      message:
+        `None of the ${count} backlink lookups of the competitor analysis gave data ` +
+        `(DataForSEO: ${reasons.join(", ")}). Its gap scores leave backlinks out. ` +
+        "Check that the DataForSEO account has the Backlinks subscription.",
+      severity: "warning",
+      clientDomain,
+      module: "serp-intelligence",
+      data: { lookups: this.lookups, reasons },
+    });
+  }
+}
 
-      // Get content metrics for both pages (zero tokens - pure API)
-      const [clientContent, competitorContent] = await Promise.all([
-        serp.url ? dataForSeo.getPageContent(serp.url) : null,
-        dataForSeo.getPageContent(topCompetitor.url),
-      ]);
+/** Score the gap between the client and its top competitor for one keyword. */
+async function storeCompetitorGap(
+  client: { id: string; domain: string },
+  keyword: string,
+  serp: SerpResult,
+  dataForSeo: DataForSeoClient,
+  backlinks: BacklinkLookups,
+): Promise<void> {
+  const topCompetitor = serp.competitors[0];
 
-      // Get backlink profiles (zero tokens - pure API)
-      const [clientBacklinks, competitorBacklinks] = await Promise.all([
-        dataForSeo.getBacklinkProfile(clientDomain),
-        dataForSeo.getBacklinkProfile(topCompetitor.domain),
-      ]);
+  // Get content metrics for both pages (zero tokens - pure API)
+  const [clientContent, competitorContent] = await Promise.all([
+    serp.url ? dataForSeo.getPageContent(serp.url) : null,
+    dataForSeo.getPageContent(topCompetitor.url),
+  ]);
 
-      // Score gaps across 6 dimensions (FAST LLM - cheap classification)
-      const gapData = {
-        keyword: kw.keyword,
-        client: { position: serp.position, content: clientContent, backlinks: clientBacklinks },
-        competitor: {
-          position: topCompetitor.position,
-          content: competitorContent,
-          backlinks: competitorBacklinks,
-          domain: topCompetitor.domain,
-        },
-      };
+  // Get backlink profiles (zero tokens - pure API)
+  const [clientBacklinks, competitorBacklinks] = await Promise.all([
+    backlinks.figures(client.domain),
+    backlinks.figures(topCompetitor.domain),
+  ]);
 
-      const gaps = await extractJson<GapDimension[]>(
-        "serp-analysis",
-        `Score the competitive gap between client and competitor across these 6 dimensions.
+  // Score gaps across 6 dimensions (FAST LLM - cheap classification)
+  const gapData = {
+    keyword,
+    client: { position: serp.position, content: clientContent, backlinks: clientBacklinks },
+    competitor: {
+      position: topCompetitor.position,
+      content: competitorContent,
+      backlinks: competitorBacklinks,
+      domain: topCompetitor.domain,
+    },
+  };
+
+  const scored = await extractJson<GapDimension[]>(
+    "serp-analysis",
+    `Score the competitive gap between client and competitor across these 6 dimensions.
 Return a JSON array of objects with: dimension, clientScore (0-100), competitorScore (0-100), delta, details.
 
 Dimensions: content_depth, schema, backlinks, speed, freshness, serp_features
@@ -281,30 +355,71 @@ ${JSON.stringify(gapData, null, 2)}
 
 Score based on: content_depth (word count, headings, images), schema (structured data presence),
 backlinks (referring domains, DR), speed (assume equal if no data), freshness (recent update signals),
-serp_features (featured snippets, PAA, etc.)`,
-        { clientId, module: "serp-intelligence", purpose: `gap-analysis:${kw.keyword}` },
-      );
+serp_features (featured snippets, PAA, etc.)
 
-      // Store gap analysis
-      await db.insert(schema.gapAnalyses).values({
-        clientId,
-        keyword: kw.keyword,
-        clientUrl: serp.url,
-        competitorUrl: topCompetitor.url,
-        gaps,
-        status: "pending",
-      });
+"backlinks": null means the value is unknown. It does not mean zero backlinks: never score it as zero,
+and leave the backlinks dimension out when either side is null.`,
+    { clientId: client.id, module: "serp-intelligence", purpose: `gap-analysis:${keyword}` },
+  );
+  // Not left to the model: an unknown side has no score to compare.
+  const known = clientBacklinks !== null && competitorBacklinks !== null;
+  const gaps =
+    known || !Array.isArray(scored) ? scored : scored.filter((g) => g?.dimension !== "backlinks");
 
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-    } catch (error: unknown) {
-      if (serp && isSpendRefusal(error))
-        await keepPaidSerp(clientId, clientDomain, kw.keyword, serp);
-      failOnSpendRefusal(error, `${index} of ${keywords.length} keywords analysed`);
-      logger.error(
-        { keyword: kw.keyword, error: error instanceof Error ? error.message : String(error) },
-        "Competitor analysis failed",
-      );
-    }
+  // Store gap analysis
+  await getDb().insert(schema.gapAnalyses).values({
+    clientId: client.id,
+    keyword,
+    clientUrl: serp.url,
+    competitorUrl: topCompetitor.url,
+    gaps,
+    status: "pending",
+  });
+}
+
+async function analyzeCompetitors(job: Job): Promise<void> {
+  const { clientId, clientDomain, clientConfig } = job.data;
+  if (!clientId) return;
+
+  const targetKeywords: TargetKeyword[] = clientConfig?.targetKeywords || [];
+  const selected = competitorAnalysisKeywords(
+    targetKeywords,
+    getConfig().SERP_UNRANKED_COMPETITOR_KEYWORDS,
+  );
+  if (targetKeywords.length > 0 && selected.length === 0) {
+    logger.info(
+      { clientId, clientDomain, setting: "SERP_UNRANKED_COMPETITOR_KEYWORDS" },
+      "Competitor analysis is off for this client: it has no critical or high keyword. " +
+        "Set SERP_UNRANKED_COMPETITOR_KEYWORDS (1-3) to analyse its first keywords",
+    );
+  }
+
+  const dataForSeo = scheduledDataForSeo(job.data, COMPETITOR_JOB);
+  const backlinks = new BacklinkLookups(dataForSeo);
+  const run = await keywordsForRun(clientId, COMPETITOR_JOB, selected);
+
+  logger.info({ clientDomain, keywordCount: run.keywords.length }, "Analyzing competitors");
+
+  try {
+    await forEachKeyword(
+      run,
+      { done: "analysed", failure: "Competitor analysis failed" },
+      async ({ keyword }) => {
+        // Get current SERP state
+        const serp = await dataForSeo.getRankings(keyword, clientDomain);
+        if (!serp.competitors.length) return;
+        try {
+          const client = { id: clientId, domain: clientDomain };
+          await storeCompetitorGap(client, keyword, serp, dataForSeo, backlinks);
+        } catch (error: unknown) {
+          if (isSpendRefusal(error)) await keepPaidSerp(clientId, clientDomain, keyword, serp);
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      },
+    );
+  } finally {
+    await backlinks.report(clientId, clientDomain);
   }
 }
 

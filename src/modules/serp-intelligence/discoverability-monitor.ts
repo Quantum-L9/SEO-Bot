@@ -21,7 +21,7 @@
 import type { Job } from "bullmq";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
-import type { DataForSeoClient } from "../../services/dataforseo.js";
+import { type DataForSeoClient, DataForSeoTaskError } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import {
   capScheduledKeywords,
@@ -66,7 +66,10 @@ export interface RankMonitorResult {
 
 type RankingSource = Pick<DataForSeoClient, "getRankings">;
 
-/** Bounded: at most `maxKeywords` keywords, each one DataForSEO query. */
+/**
+ * Bounded: at most `maxKeywords` keywords, each one DataForSEO query. A keyword
+ * whose task failed has no observation; when all of them failed, so does the check.
+ */
 export async function monitorProductionOriginRankings(
   productionOrigin: string,
   keywords: string[],
@@ -75,8 +78,17 @@ export async function monitorProductionOriginRankings(
 ): Promise<RankMonitorResult> {
   const origin = new URL(productionOrigin);
   const observations: RankObservation[] = [];
+  let failure: DataForSeoTaskError | undefined;
   for (const keyword of keywords.slice(0, maxKeywords)) {
-    const ranking = await source.getRankings(keyword, origin.hostname);
+    let ranking: Awaited<ReturnType<RankingSource["getRankings"]>>;
+    try {
+      ranking = await source.getRankings(keyword, origin.hostname);
+    } catch (error: unknown) {
+      if (!(error instanceof DataForSeoTaskError)) throw error;
+      failure = error;
+      logger.warn({ keyword, error: error.message }, "Rank origin check skipped a keyword");
+      continue;
+    }
     const onProductionOrigin = ranking.url ? new URL(ranking.url).origin === origin.origin : null;
     observations.push({
       keyword,
@@ -85,6 +97,7 @@ export async function monitorProductionOriginRankings(
       onProductionOrigin,
     });
   }
+  if (failure && observations.length === 0) throw failure;
   return {
     origin: origin.origin,
     observations,
