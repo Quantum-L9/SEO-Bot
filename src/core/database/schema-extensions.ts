@@ -18,6 +18,8 @@
 import {
   bigserial,
   boolean,
+  date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -26,6 +28,7 @@ import {
   real,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
@@ -210,6 +213,68 @@ export const searchSubmissionReceipts = pgTable(
       table.clientId,
       table.engine,
       table.createdAt,
+    ),
+  }),
+);
+
+// ─── Search measurement (Search Console performance, referring domains) ────────
+
+/**
+ * Finalized Google Search Console performance, one row per client, property,
+ * day, dimension and key. `date` is Google's reporting day (Pacific Time). A
+ * `total` row (empty key) carries the property's own total for the day and is
+ * written last, so its presence means the day's pages and queries are stored.
+ */
+export const searchConsoleDaily = pgTable(
+  "search_console_daily",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    property: varchar("property", { length: 500 }).notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    dimension: varchar("dimension", { length: 10 }).notNull(), // total | page | query
+    key: text("key").notNull(),
+    // sha256 of `key`: a page URL or a query can exceed what a btree entry holds
+    keyHash: varchar("key_hash", { length: 64 }).notNull(),
+    clicks: integer("clicks").notNull(),
+    impressions: integer("impressions").notNull(),
+    ctr: doublePrecision("ctr").notNull(), // 0–1
+    position: doublePrecision("position").notNull(),
+    fetchedAt: timestamp("fetched_at").notNull(),
+  },
+  (table) => ({
+    clientDayKeyIdx: uniqueIndex("uq_search_console_daily_client_day_key").on(
+      table.clientId,
+      table.property,
+      table.date,
+      table.dimension,
+      table.keyHash,
+    ),
+  }),
+);
+
+/** One DataForSEO backlinks summary per client, target and day: change over time. */
+export const referringDomainSnapshots = pgTable(
+  "referring_domain_snapshots",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    target: varchar("target", { length: 255 }).notNull(),
+    snapshotDate: date("snapshot_date", { mode: "string" }).notNull(), // UTC day
+    referringDomains: integer("referring_domains").notNull(),
+    backlinks: integer("backlinks"), // null = the provider reported none it could count
+    domainRank: integer("domain_rank"),
+    observedAt: timestamp("observed_at").notNull(),
+  },
+  (table) => ({
+    clientTargetDayIdx: uniqueIndex("uq_referring_domain_snapshots_client_target_day").on(
+      table.clientId,
+      table.target,
+      table.snapshotDate,
     ),
   }),
 );

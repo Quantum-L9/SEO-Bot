@@ -18,6 +18,7 @@
     "0003_intelligence_plane": "9cbccb382ebba4b201ac1ea9861c30c935ee798057c1a1f5e1dbf096e06d32d4",
     "0004_portfolio_benchmarks": "fc6115f98dc8071dc7a434bb6bdde1e3998f87940dabdc1ddaaff677844719c8",
     "0005_intelligence_reporting_views": "d8b03265e9642625dfc63d1f3d8e3db162c1ebf1c373b48aface54840a9eba5b",
-    "0006_search_submission_receipts": "9017b21b005ea4f5f9d674c0788a01f34ce62e4a74b5422ef0b3ac502c1f2b81"
+    "0006_search_submission_receipts": "9017b21b005ea4f5f9d674c0788a01f34ce62e4a74b5422ef0b3ac502c1f2b81",
+    "0007_search_measurement": "c06c5b7cf89a0beeb7595a81e318970a8c7d5cfeae90a7952394cdd792a43e80"
   }
 }
