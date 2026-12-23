@@ -37,7 +37,12 @@ const PEERS = ["Quantum-L9/Website-Bot", "Quantum-L9/SEO-Bot"];
  * it. A claim no gate enforces is a comment, so it is checked here. The
  * manifest itself is excluded — it cannot contain its own digest.
  */
-const SHARED_CONTRACTS = ["contracts/WEBSITE_INTELLIGENCE_LOCK.json"];
+const SHARED_CONTRACTS = [
+  "contracts/WEBSITE_INTELLIGENCE_LOCK.json",
+  // A release and its answer, exactly as they cross the seam: each bot tests against these bytes.
+  "contracts/golden/improvement-release.ack.json",
+  "contracts/golden/improvement-release.handoff.json",
+];
 /** Derived from the set digest; excluded from the set, verified separately. */
 const IDENTITY_FILE = "contract-identity.ts";
 
