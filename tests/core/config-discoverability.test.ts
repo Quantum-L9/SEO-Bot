@@ -58,6 +58,22 @@ describe("discoverability config", () => {
     await expect(loadWith({ SERP_MAX_KEYWORDS_PER_RUN: "0" })).rejects.toThrow();
   });
 
+  it("keeps the paid analysis of unranked clients off, and bounds the opt-in at 3", async () => {
+    expect((await loadWith({})).SERP_UNRANKED_COMPETITOR_KEYWORDS).toBe(0);
+    const on = await loadWith({ SERP_UNRANKED_COMPETITOR_KEYWORDS: "3" });
+    expect(on.SERP_UNRANKED_COMPETITOR_KEYWORDS).toBe(3);
+    await expect(loadWith({ SERP_UNRANKED_COMPETITOR_KEYWORDS: "4" })).rejects.toThrow();
+  });
+
+  it("reads DAILY_SPEND_CAP: blank is no cap, 0 is off, negative is refused", async () => {
+    // .env.example ships it blank; blank must never read as the off switch.
+    expect((await loadWith({ DAILY_SPEND_CAP: "" })).DAILY_SPEND_CAP).toBeUndefined();
+    expect((await loadWith({})).DAILY_SPEND_CAP).toBeUndefined();
+    expect((await loadWith({ DAILY_SPEND_CAP: "0" })).DAILY_SPEND_CAP).toBe(0);
+    expect((await loadWith({ DAILY_SPEND_CAP: "2.5" })).DAILY_SPEND_CAP).toBe(2.5);
+    await expect(loadWith({ DAILY_SPEND_CAP: "-1" })).rejects.toThrow();
+  });
+
   it("no longer carries REQUIRE_APPROVAL_ONLY_FOR, which nothing enforced", async () => {
     const config = await loadWith({ REQUIRE_APPROVAL_ONLY_FOR: "critical" });
     expect(config).not.toHaveProperty("REQUIRE_APPROVAL_ONLY_FOR");

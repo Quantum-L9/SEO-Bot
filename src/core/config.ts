@@ -71,6 +71,10 @@ const envSchema = z.object({
   // Cap on keywords per client in one scheduled run of serp:check-rankings and
   // of serp:competitor-analysis. Dropped keywords are named in a warning.
   SERP_MAX_KEYWORDS_PER_RUN: z.coerce.number().int().min(1).max(1000).default(100),
+  // Opt-in paid work: how many keywords competitor analysis covers for a client
+  // that has no critical or high keyword. 0 = none. At most 3, because the weekly
+  // surpass plan reads at most three pending gaps per client.
+  SERP_UNRANKED_COMPETITOR_KEYWORDS: z.coerce.number().int().min(0).max(3).default(0),
 
   // Google APIs
   PAGESPEED_API_KEY: z.string().min(1),
@@ -258,10 +262,10 @@ const envSchema = z.object({
   SURGE_THRESHOLD: z.coerce.number().default(0.6),
   // The client and global ceilings and the daily cap also bound DataForSEO calls,
   // in builds and in scheduled jobs (src/build-intelligence/spend-ledger.ts).
-  // Optional hard daily LLM spend cap (USD). When set, execute() defers tasks
-  // once the day's recorded spend reaches this value. Unset = no daily cap
-  // (the router's weekly/monthly/global ceilings still apply).
-  DAILY_SPEND_CAP: z.coerce.number().optional(),
+  // Optional hard daily spend cap (USD). Blank or unset = no daily cap; the
+  // weekly, monthly and global ceilings still apply. 0 = paid provider calls are
+  // off (src/core/paid-calls.ts). Before 2026-12-23 a 0 meant no cap.
+  DAILY_SPEND_CAP: z.preprocess(blankToUndefined, z.coerce.number().min(0).optional()),
 
   // Execution Policy
   // The highest risk level that may run without approval. It only tightens:

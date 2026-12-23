@@ -229,7 +229,7 @@ describe("build-intelligence DeepSeek client", () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
-  it("treats a zero daily cap as disabled and rolls weekly spend into the next week", async () => {
+  it("rolls weekly spend into the next week", async () => {
     await withLedgerDir(async (ledgerDir) => {
       let now = new Date("2026-01-26T12:00:00.000Z");
       const transport = okTransport();
@@ -237,7 +237,7 @@ describe("build-intelligence DeepSeek client", () => {
         transport,
         ledgerDir,
         now: () => now,
-        ceilings: { monthlyUsd: 10, weeklyUsd: 0.0031, globalMonthlyUsd: 2000, dailyUsd: 0 },
+        ceilings: { monthlyUsd: 10, weeklyUsd: 0.0031, globalMonthlyUsd: 2000 },
       });
       await validateCall(llm, "week");
       await expect(validateCall(llm, "week")).rejects.toBeInstanceOf(BudgetExhaustedError);

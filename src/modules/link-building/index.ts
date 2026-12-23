@@ -36,6 +36,7 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
+import { paidCallsOff } from "../../core/paid-calls.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import type { DataForSeoClient } from "../../services/dataforseo.js";
@@ -73,7 +74,8 @@ type LinkTactic =
 
 async function findEmail(domain: string): Promise<{ email: string | null; name: string | null }> {
   const config = getConfig();
-  if (!config.HUNTER_API_KEY) return { email: null, name: null };
+  // Not on the spend ledger, so the off switch is checked here.
+  if (!config.HUNTER_API_KEY || paidCallsOff()) return { email: null, name: null };
 
   try {
     const response = await axios.get("https://api.hunter.io/v2/domain-search", {
