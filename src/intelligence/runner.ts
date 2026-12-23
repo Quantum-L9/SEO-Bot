@@ -41,7 +41,7 @@ import { requiresSiteRelease } from "./action-effects.js";
 import { type PlannedDecision, planOpportunity } from "./action-planner.js";
 import { buildEvidencePack } from "./evidence-pack.js";
 import { type FollowUpClient, requestFollowUp } from "./follow-up.js";
-import { ACTIVE_OPPORTUNITY_STATUSES, markOpportunityActioned } from "./lifecycle.js";
+import { markOpportunityActioned } from "./lifecycle.js";
 import {
   followUpJobBlockedReason,
   type IntelligenceCapabilities,
@@ -306,7 +306,7 @@ async function executeCycle(
   }
 
   const policyState = await refreshPolicyState(clientId);
-  const openFingerprints = await loadOpenOpportunityFingerprints(clientId, runId);
+  const openFingerprints = await loadActionedOpportunityFingerprints(clientId, runId);
 
   let actionsTaken = 0;
   let proposals = 0;
@@ -560,19 +560,13 @@ async function loadRecentFingerprints(
  * Fingerprints of this client's LIVE opportunities, excluding the ones this run
  * just wrote — otherwise every opportunity would suppress itself.
  *
- * "Live" is `open` or `actioned` (contract C3). Before the lifecycle existed,
- * `status` never transitioned, so an unbounded `status = 'open'` filter matched
- * every opportunity ever recorded and suppression was PERMANENT: a problem acted
- * on once and not actually fixed would be re-detected, re-grouped into the same
- * fingerprint, and silently discarded on every later run. The cooldown bound
- * that used to sit here was a holding measure against exactly that.
- *
- * It is gone now because status carries the meaning instead, and carries it
- * better: a `resolved` or `expired` opportunity no longer suppresses anything,
- * while an `actioned` one whose remedy is still being measured correctly does —
- * a bound on age could only ever approximate that distinction.
+ * "Live" is `actioned` (contract C3): a remedy has been proposed and is not judged
+ * yet. An `open` row is not: nothing was proposed for it (a budget deferral, a low
+ * score, an earlier suppression), or its remedy was measured and did not work, and
+ * the next cycle must be allowed to see the problem again. A `resolved` or
+ * `expired` row suppresses nothing either.
  */
-async function loadOpenOpportunityFingerprints(
+export async function loadActionedOpportunityFingerprints(
   clientId: string,
   runId: string,
 ): Promise<Set<string>> {
@@ -583,7 +577,7 @@ async function loadOpenOpportunityFingerprints(
     .where(
       and(
         eq(schema.intelligenceOpportunities.clientId, clientId),
-        inArray(schema.intelligenceOpportunities.status, [...ACTIVE_OPPORTUNITY_STATUSES]),
+        eq(schema.intelligenceOpportunities.status, "actioned"),
         sql`${schema.intelligenceOpportunities.runId} IS DISTINCT FROM ${runId}::uuid`,
       ),
     );

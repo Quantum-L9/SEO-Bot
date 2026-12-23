@@ -27,7 +27,8 @@ suppression was permanent. Transitions now: `open` → `actioned` on a logged
 proposal, → `resolved` on a measured `improved`, → `expired` after
 `INTELLIGENCE_OPPORTUNITY_EXPIRY_DAYS` without recurrence. **`declined` and
 `unchanged` REOPEN** — a remedy that did not work leaves the problem in place.
-Suppression keys off `open`/`actioned`; the cooldown bound that stood in for a
+Suppression keys off `actioned` alone: an `open` row has no remedy under way (a
+budget deferral, or one that did not work), so it must not hide the problem. The cooldown bound that stood in for a
 lifecycle is gone.
 
 An operator-approved action went nowhere. `intel:lifecycle-sweep` (hourly,

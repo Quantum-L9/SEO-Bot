@@ -112,6 +112,21 @@ describe("judgeComparison — refusing to over-read", () => {
     expect(judgeComparison(comparison({ measured: null }), LOWER_BETTER)).toBe("inconclusive");
   });
 
+  it("gives no verdict when the page dropped out of the results after the change", () => {
+    // 14 checks at #8, then #7 three times and not found 25 times: not an improvement.
+    const lost = { baseline: 8, measured: 7, sampleCountMeasured: 3, unrankedMeasured: 25 };
+    expect(judgeComparison(comparison(lost), LOWER_BETTER)).toBe("inconclusive");
+    expect(judgeComparison(comparison({ ...lost, unrankedMeasured: 0 }), LOWER_BETTER)).toBe(
+      "improved",
+    );
+  });
+
+  it("lets a baseline with unranked checks prove an improvement, and nothing else", () => {
+    const judge = (measured: number) =>
+      judgeComparison(comparison({ baseline: 10, measured, unrankedBaseline: 5 }), LOWER_BETTER);
+    expect([judge(5), judge(10), judge(14)]).toEqual(["improved", "inconclusive", "inconclusive"]);
+  });
+
   it("does not divide by a zero baseline", () => {
     expect(judgeComparison(comparison({ baseline: 0, measured: 0 }), LOWER_BETTER)).toBe(
       "unchanged",

@@ -405,8 +405,8 @@ describe("runClientTriage — the durable record", () => {
 
 describe("runClientTriage — suppression must expire", () => {
   it("does not suppress an opportunity with no live predecessor", async () => {
-    // Suppression is keyed on the LIFECYCLE now (contract C3): only `open` and
-    // `actioned` opportunities suppress. Before status transitioned, an
+    // Suppression is keyed on the LIFECYCLE now (contract C3): only `actioned`
+    // opportunities suppress. Before status transitioned, an
     // unbounded `status = 'open'` lookup matched every opportunity ever
     // recorded and suppression was permanent — a problem acted on once and not
     // actually fixed was re-detected, re-grouped to the same fingerprint, and
@@ -440,7 +440,7 @@ describe("runClientTriage — suppression must expire", () => {
     ].filter((signal) => signal !== null);
     const fingerprint = buildOpportunities(signals).opportunities[0].fingerprint;
 
-    // A prior run's opportunity, still in a live (open/actioned) status.
+    // A prior run's opportunity, whose remedy is under way (`actioned`).
     db.selectQueue[3] = [{ fingerprint }];
 
     await runClientTriage(CLIENT, "cron", scheduler);

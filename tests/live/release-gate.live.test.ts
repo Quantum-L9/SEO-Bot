@@ -29,6 +29,7 @@ import {
   releaseConfirmedSql,
   requiresSiteReleaseSql,
 } from "../../src/intelligence/release-stamp.js";
+import { loadActionedOpportunityFingerprints } from "../../src/intelligence/runner.js";
 import { connect, DATABASE_URL, liveServicesUnavailable } from "./services.js";
 
 const skip = await liveServicesUnavailable();
@@ -392,6 +393,41 @@ describe.skipIf(skip)("the release gate on real Postgres", () => {
       const recorded = await outcomes();
       expect(recorded).toHaveLength(3);
       expect(recorded.filter((outcome) => outcome.success === true)).toHaveLength(1);
+    });
+
+    it("records no success when the page dropped out of the results on some days", async () => {
+      await seedImprovement("roof repair");
+      await getDb()
+        .insert(serpRankings)
+        .values({
+          clientId,
+          keyword: "roof repair",
+          position: null,
+          checkedAt: new Date(RELEASED_AT.getTime() + 5 * DAY),
+        });
+      const { opportunityId } = await insertPlanned(surpass("roof repair"), "keyword_recovery");
+      await sweepApprovedActions(NOW);
+      const [measured] = await measureDueExperiments(AFTER_WINDOW);
+
+      expect(measured.verdict).toBe("inconclusive");
+      expect(measured.comparison).toMatchObject({ sampleCountMeasured: 4, unrankedMeasured: 1 });
+      expect(await opportunityStatus(opportunityId)).toBe("actioned");
+      expect((await outcomes()).filter((outcome) => outcome.success === true)).toEqual([]);
+    });
+
+    it("hides a problem only while a remedy for it is under way", async () => {
+      const statuses = ["open", "actioned", "resolved", "expired"];
+      for (const status of statuses) {
+        const { opportunityId } = await insertPlanned({}, `type-${status}`);
+        await getDb()
+          .update(intelligenceOpportunities)
+          .set({ status, fingerprint: status })
+          .where(eq(intelligenceOpportunities.id, opportunityId));
+      }
+      const otherRun = "00000000-0000-4000-8000-000000000000";
+      expect([...(await loadActionedOpportunityFingerprints(clientId, otherRun))]).toEqual([
+        "actioned",
+      ]);
     });
 
     it("lets a row stamped after the measurement join it, verdict included", async () => {

@@ -24,9 +24,10 @@
  *
  * The states, and what moves between them:
  *
- *   open      → a live claim. The only state the duplicate check suppresses on.
+ *   open      → a live claim with no remedy under way. Never suppressed.
  *   actioned  → a proposal has been logged for it (auto-executed or awaiting
- *               approval). Not yet known to have worked.
+ *               approval). Not yet known to have worked. The only state
+ *               the duplicate check suppresses on.
  *   resolved  → a linked experiment measured `improved`. Terminal.
  *   expired   → aged out with no recurrence. Terminal.
  *

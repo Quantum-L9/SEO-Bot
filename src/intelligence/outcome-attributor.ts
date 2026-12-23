@@ -71,6 +71,9 @@ export interface MetricComparison {
   readonly delta: number | null;
   readonly sampleCountBaseline: number;
   readonly sampleCountMeasured: number;
+  /** Checks that read the results and did not find the client in them. No average includes them. */
+  readonly unrankedBaseline?: number;
+  readonly unrankedMeasured?: number;
 }
 
 export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconclusive";
@@ -82,6 +85,11 @@ export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconcl
  * position 9) and false for citation rate. Thin samples return `inconclusive`
  * rather than a verdict — recording "it worked" off two data points would poison
  * the memory the next cycle reasons from, which is worse than recording nothing.
+ *
+ * An unranked check has no position, so an average leaves it out: a page that fell
+ * out of the results on most days can still average better on the rest. Unranked
+ * checks after the change therefore allow no verdict, and unranked checks before it
+ * allow only `improved` (the real baseline was worse than its average).
  */
 export function judgeComparison(
   comparison: MetricComparison,
@@ -95,13 +103,15 @@ export function judgeComparison(
   ) {
     return "inconclusive";
   }
+  if ((comparison.unrankedMeasured ?? 0) > 0) return "inconclusive";
   if (baseline === 0) return measured === 0 ? "unchanged" : "inconclusive";
 
   const relative = (measured - baseline) / Math.abs(baseline);
-  if (Math.abs(relative) < options.minRelativeChange) return "unchanged";
-
-  const improved = options.lowerIsBetter ? relative < 0 : relative > 0;
-  return improved ? "improved" : "declined";
+  const changed = Math.abs(relative) >= options.minRelativeChange;
+  const improved = changed && (options.lowerIsBetter ? relative < 0 : relative > 0);
+  if (improved) return "improved";
+  if ((comparison.unrankedBaseline ?? 0) > 0) return "inconclusive";
+  return changed ? "declined" : "unchanged";
 }
 
 const METRIC_RULES: Readonly<
@@ -135,8 +145,16 @@ export function summarizeExperiment(input: {
     case "unchanged":
       return `NO EFFECT: ${input.hypothesis} ${input.targetMetric} on ${input.entityId} was flat: ${numbers}. The remedy is not the lever for this symptom.`;
     default:
-      return `INCONCLUSIVE: ${input.targetMetric} on ${input.entityId} had too little data to judge (${numbers}). No learning recorded.`;
+      return `INCONCLUSIVE: ${input.targetMetric} on ${input.entityId} ${whyInconclusive(input.comparison)} (${numbers}). No learning recorded.`;
   }
+}
+
+function whyInconclusive(comparison: MetricComparison): string {
+  const before = comparison.unrankedBaseline ?? 0;
+  const after = comparison.unrankedMeasured ?? 0;
+  return before + after > 0
+    ? `was not in the results on ${before} check(s) before and ${after} after, so its average cannot be compared`
+    : "had too little data to judge";
 }
 
 function round(value: number): number {
@@ -156,12 +174,14 @@ async function compareMetric(
   const expression = {
     serp_position: sql`
       SELECT
-        avg(position) FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline,
-        count(*)      FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_samples,
-        avg(position) FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured,
-        count(*)      FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_samples
+        avg(position)   FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline,
+        count(position) FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_samples,
+        count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_unranked,
+        avg(position)   FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured,
+        count(position) FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_samples,
+        count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_unranked
       FROM serp_rankings
-      WHERE client_id = ${clientId}::uuid AND keyword = ${entityId} AND position IS NOT NULL
+      WHERE client_id = ${clientId}::uuid AND keyword = ${entityId}
     `,
     page_exit_rate: sql`
       SELECT
@@ -196,6 +216,8 @@ async function compareMetric(
     delta: baseline !== null && measured !== null ? measured - baseline : null,
     sampleCountBaseline: asNumber(row.baseline_samples) ?? 0,
     sampleCountMeasured: asNumber(row.measured_samples) ?? 0,
+    unrankedBaseline: asNumber(row.baseline_unranked) ?? 0,
+    unrankedMeasured: asNumber(row.measured_unranked) ?? 0,
   };
 }
 
