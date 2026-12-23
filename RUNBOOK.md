@@ -191,6 +191,60 @@ To stop the plane spending tokens entirely, unset `INTELLIGENCE_LLM_PLANNING_ENA
 
 To slow the plane globally instead, lower `INTELLIGENCE_MAX_ACTIONS_PER_RUN` (0 stops proposals entirely, leaving observation and measurement running) or raise `INTELLIGENCE_MIN_OPPORTUNITY_SCORE`.
 
+### Turn every paid provider call off
+
+```bash
+# In the SEO-Bot Infisical project (or your local env file), then restart
+DAILY_SPEND_CAP=0
+./scripts/deploy.sh restart
+```
+
+**Before 2026-12-23 a literal `0` meant "no cap". It now means "off".** Blank or
+unset is still "no cap". If a deployment holds `0` to mean unlimited, make it blank
+before upgrading.
+
+At `0`, no request goes to DataForSEO, DeepSeek, the LLM router, Perplexity or
+Hunter:
+
+- **Scheduled jobs** that can reach one are skipped whole and recorded as
+  completed. Each logs one line per client: `Job skipped: paid provider calls are
+  off (DAILY_SPEND_CAP=0)`. The list is `PAID_JOBS` in `src/core/paid-calls.ts`.
+  Manual triggers are skipped too.
+- **Website builds are refused.** Website-Bot's landscape, blueprint and content
+  requests get an error that names the setting. No site can be built while it is 0.
+
+At startup the bot logs `DAILY_SPEND_CAP=0: paid provider calls are off`. Look for
+that line to confirm the switch took effect.
+
+Still running at `0`, because they are free or self-hosted: PageSpeed and CrUX,
+PostHog, the discoverability checks, and email and Telegram notifications.
+
+A cap **above** 0 does not cover Perplexity or Hunter: their calls are not priced or
+counted. Only `0` stops them; so does removing `PERPLEXITY_API_KEY` or
+`HUNTER_API_KEY`.
+
+### A scheduled job stopped on a spend limit
+
+`serp:check-rankings`, `serp:competitor-analysis`, `links:discover-prospects` and
+`serp:discoverability-rank-monitor` reserve every DataForSEO call on the spend
+ledger. When a limit refuses a call, the job stops, is not retried, and is
+recorded as failed with the limit's name:
+
+```sql
+SELECT job_name, client_id, completed_at, error
+FROM job_executions
+WHERE status = 'failed' AND error LIKE '%Job stopped:%'
+ORDER BY completed_at DESC;
+```
+
+The limits are `DEFAULT_CLIENT_WEEKLY_CEILING`, `DEFAULT_CLIENT_MONTHLY_BUDGET`,
+`GLOBAL_MONTHLY_HARD_CEILING` and, when set, `DAILY_SPEND_CAP`. Work done before
+the refusal is kept, and the job runs again at its next scheduled time.
+
+One job's spend for a week reads from
+`GET /api/build-intelligence/build-spend?client_id=<id>&build_id=scheduled:<job>:<year>-W<week>`.
+`<id>` is the client's `config.canonicalClientId`, or its database id when it has none.
+
 ### The approval queue is filling up
 
 Fingerprint suppression (`INTELLIGENCE_SIGNAL_COOLDOWN_DAYS`, default 7) should stop an unchanged problem regenerating every cycle. If the queue is still growing:
@@ -396,6 +450,10 @@ Only after Phase 3 has produced measured outcomes you trust:
 INTELLIGENCE_ALLOW_OUTREACH_ROUTING=true
 ```
 
+An outreach proposal still waits on `/dashboard/approvals`. The flag lets the
+lifecycle sweep queue `links:process-outreach` once an operator approves it. The
+job drafts pitches and sends no email.
+
 Leave these as they are. SEO-Bot has no site-source write path to enable
 (AGENTS §9, ADR-0021): neither value switches a write on, and
 `SITE_DEPLOY_DRY_RUN` no longer switches anything:
@@ -509,6 +567,10 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `OPENAI_API_KEY` | Yes | LLM strategic reasoning |
 | `DATAFORSEO_LOGIN` | Yes | SERP tracking and competitor analysis |
 | `DATAFORSEO_PASSWORD` | Yes | SERP tracking and competitor analysis |
+| `SERP_MAX_KEYWORDS_PER_RUN` | No | Default `100` (1-1000). Keywords per client in one run of `serp:check-rankings` and of `serp:competitor-analysis`; over it, runs rotate from the least recently attempted, critical and high first; dropped keywords are named in a warning |
+| `SERP_UNRANKED_COMPETITOR_KEYWORDS` | No | Default `0`, off (0-3). Opt-in paid work: how many keywords the weekly competitor analysis covers for a client with no critical or high keyword. About $0.052 per keyword per week in DataForSEO calls, plus LLM calls for its score and plan. Backlink scores need the DataForSEO Backlinks subscription; without it they are left out and an alert says so |
+| `DAILY_SPEND_CAP` | No | Blank = no daily cap. Above 0 = daily USD limit per client (LLM and DataForSEO). `0` = every paid provider call off; before 2026-12-23 it meant no cap. See "Turn every paid provider call off" |
+| `AUTO_EXECUTE_THRESHOLD` | No | Default `high`. Highest risk level that runs without approval (`low`, `medium`, `high`). Only tightens: critical actions, outreach, publishing or rewriting content, deleting or merging pages, and disavowing links always need approval |
 | `HUNTER_API_KEY` | No | Email extraction for link building |
 | `POSTHOG_API_URL` | Yes | Self-hosted PostHog base URL (Query API) |
 | `POSTHOG_PERSONAL_API_KEY` | Yes | Shared PostHog **personal** key (`phx_*`) for HogQL / Query API |

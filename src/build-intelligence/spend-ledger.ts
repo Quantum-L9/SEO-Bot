@@ -6,8 +6,8 @@
  * Period-scoped reservations for every build-intelligence provider call
  * (DeepSeek and DataForSEO). Ceilings are the daemon's existing budget
  * configuration plus, per build, the ceiling the caller admitted the build
- * with (campaign 10 build economics). A non-positive DAILY_SPEND_CAP is
- * disabled, the same rule as LlmService.enforceDailyCap. Totals are summed
+ * with (campaign 10 build economics). DAILY_SPEND_CAP=0 turns paid
+ * calls off: every reservation is refused, unpriced ones included. Totals are summed
  * from dated entries on disk, so a week or month rolls over and a restart
  * still sees the open period.
  *
@@ -35,9 +35,10 @@ export interface DirectSpendCeilings {
 
 /**
  * `build`: the build's admitted ceiling. `unpriced`: the call has no known
- * price and the build has a ceiling, so it cannot be bounded.
+ * price and the build has a ceiling, so it cannot be bounded. `off`: the daily
+ * cap is 0, so no paid call is allowed at all.
  */
-export type SpendScope = "month" | "week" | "global" | "day" | "build" | "unpriced";
+export type SpendScope = "month" | "week" | "global" | "day" | "build" | "unpriced" | "off";
 
 export type SpendProvider = "deepseek" | "dataforseo";
 
@@ -111,7 +112,7 @@ export function isoWeekKey(date: Date): string {
 }
 
 function activeDailyCap(dailyUsd: number | undefined): number | undefined {
-  if (dailyUsd === undefined || !Number.isFinite(dailyUsd) || dailyUsd <= 0) return undefined;
+  if (dailyUsd === undefined || !Number.isFinite(dailyUsd)) return undefined;
   return dailyUsd;
 }
 
@@ -302,6 +303,8 @@ export interface ReservationInput {
 export function reserveDirectSpendEntry(
   input: ReservationInput,
 ): { refused: SpendScope } | { entryId: string } {
+  const dailyCap = activeDailyCap(input.ceilings.dailyUsd);
+  if (dailyCap !== undefined && dailyCap <= 0) return { refused: "off" };
   const ledger = readLedger(path.join(input.dir, LEDGER_FILE));
   const ceiling = ceilingOf(ledger, input.clientId, input.buildId);
   if (input.usd === null && ceiling !== undefined) return { refused: "unpriced" };
@@ -406,6 +409,8 @@ export function spendRefusalMessage(scope: SpendScope, clientId: string, buildId
       return `Budget exhausted for ${clientId}: reservation exceeds DEFAULT_CLIENT_WEEKLY_CEILING; not dispatched`;
     case "global":
       return "Budget exhausted: reservation exceeds GLOBAL_MONTHLY_HARD_CEILING; not dispatched";
+    case "off":
+      return "Paid provider calls are off (DAILY_SPEND_CAP=0): builds and paid jobs are refused until it is changed; not dispatched";
     case "day":
       return "Budget exhausted: reservation exceeds DAILY_SPEND_CAP; not dispatched";
   }

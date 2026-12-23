@@ -26,6 +26,8 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { type PlanTemplate, planTemplateFor } from "../intelligence/action-planner.js";
+import type { OpportunityType } from "../intelligence/types.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
 import { getRefreshStatus } from "../reporting/refresh.js";
@@ -809,8 +811,8 @@ function renderIntelligence(data: IntelligencePageData): string {
 }
 
 /**
- * The metadata of a proposal-only record (`serp:execute-surpass-plans`), or null
- * for any other row. Nothing applies such a record: SEO-Bot has no site write
+ * The metadata of a proposal-only record (`metadata.proposalOnly`: surpass plans,
+ * and site changes the intelligence plane proposes), or null for any other row. Nothing applies such a record: SEO-Bot has no site write
  * path, and the change itself is Website-Bot's (AGENTS §9).
  */
 function proposalOnlyMetadata(metadata: unknown): Record<string, unknown> | null {
@@ -839,16 +841,83 @@ function renderProposalTarget(proposal: Record<string, unknown>): string {
     .join("");
 }
 
-/** A proposal-only record has no options, so it gets one control of its own. */
-function renderAcknowledgeForm(actionId: string): string {
+/**
+ * The one control of a proposal-only record. "Record only" is said only when
+ * acknowledging queues nothing.
+ */
+function renderAcknowledgeForm(actionId: string, queuesJob: boolean): string {
   return `
           <form method="POST" action="/dashboard/approve/${encodeURIComponent(actionId)}">
-            <button type="submit" class="btn btn-approve">Acknowledge (record only)</button>
+            <button type="submit" class="btn btn-approve">Acknowledge${queuesJob ? "" : " (record only)"}</button>
           </form>`;
 }
 
-const PROPOSAL_ONLY_NOTICE = `
-        <p style="margin: 12px 0; color: #93c5fd;"><strong>Proposal only.</strong> Acknowledging records that you accept this proposal and clears it from this queue. SEO-Bot changes nothing on the site: the change is made by Website-Bot.</p>`;
+/** An action held for approval that carries no options still needs one way to approve it. */
+function renderApproveForm(actionId: string): string {
+  return `
+          <form method="POST" action="/dashboard/approve/${encodeURIComponent(actionId)}">
+            <button type="submit" class="btn btn-approve">Approve</button>
+          </form>`;
+}
+
+/** Actions addressed to a third party. SEO-Bot has no code that sends or submits one. */
+const THIRD_PARTY_ACTIONS: ReadonlySet<string> = new Set([
+  "outreach_email_send",
+  "guest_post_pitch",
+  "haro_response",
+  "directory_submission",
+  "citation_submission",
+  "content_syndication",
+  "social_post_publish",
+]);
+
+/**
+ * The follow-up job of an intelligence proposal, or null. Only that plane's rows
+ * have one (`triggeredBy` is `intelligence:<opportunity type>:<fingerprint>`), and
+ * its lifecycle sweep queues it after approval. Every other row, surpass plans
+ * included, queues nothing.
+ */
+function followUpOf(row: DashboardApprovalRow): { template: PlanTemplate; queued: boolean } | null {
+  const [origin, opportunityType] = String(row.triggeredBy ?? "").split(":");
+  if (origin !== "intelligence" || !opportunityType) return null;
+  const template = planTemplateFor(opportunityType as OpportunityType);
+  if (!template?.followUpJob) return null;
+  const metadata = row.metadata as { follow_up?: { status?: unknown } } | null | undefined;
+  return { template, queued: metadata?.follow_up?.status === "queued" };
+}
+
+/** What pressing the approve or acknowledge button does, and what it does not. */
+function renderApprovalNotice(
+  row: DashboardApprovalRow,
+  isProposal: boolean,
+  followUp: ReturnType<typeof followUpOf>,
+): string {
+  let effect: string;
+  if (isProposal) {
+    effect =
+      "<strong>Proposal only.</strong> Acknowledging records that you accept this proposal and clears it from this queue. SEO-Bot changes nothing on the site: the change is made by Website-Bot.";
+  } else if (THIRD_PARTY_ACTIONS.has(row.action)) {
+    effect =
+      "Approving records your approval. SEO-Bot sends no message and submits nothing to a third party itself.";
+  } else {
+    effect = "Approving records your approval. SEO-Bot does not carry out this action itself.";
+  }
+
+  let job = "";
+  if (followUp) {
+    const { template, queued } = followUp;
+    const name = `<code>${esc(template.followUpJob)}</code>`;
+    const work = template.isOutreach
+      ? "It drafts pitches and sends none"
+      : "It is analysis work and changes no site";
+    const cost = template.requiresLlm ? "; it can use paid providers" : "";
+    job = queued
+      ? ` Its follow-up job, ${name}, was already queued when this was proposed.`
+      : ` It also lets SEO-Bot queue the follow-up job ${name}, when the intelligence rollout settings allow it. ${work}${cost}.`;
+  }
+  return `
+        <p style="margin: 12px 0; color: #93c5fd;">${effect}${job}</p>`;
+}
 
 function renderApprovals(pending: DashboardApprovalRow[]): string {
   if (pending.length === 0) {
@@ -889,6 +958,7 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
     `
           : "";
       const proposal = proposalOnlyMetadata(a.metadata);
+      const followUp = followUpOf(a);
 
       return `
       <div class="approval-card">
@@ -905,9 +975,10 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
         <p style="margin: 8px 0; color: #94a3b8;"><strong>Triggered by:</strong> ${esc(a.triggeredBy)}</p>
         ${a.aiRecommendation ? `<p style="margin: 8px 0; color: #38bdf8;"><strong>AI Recommendation:</strong> ${esc(a.aiRecommendation)} (${((Number(a.aiConfidence) || 0) * 100).toFixed(0)}% confidence)</p>` : ""}
         ${optionsHtml}
-        ${proposal ? PROPOSAL_ONLY_NOTICE : ""}
+        ${renderApprovalNotice(a, proposal !== null, followUp)}
         <div style="margin-top: 16px; display: flex; gap: 8px;">
-          ${proposal ? renderAcknowledgeForm(a.id) : ""}
+          ${proposal ? renderAcknowledgeForm(a.id, followUp !== null && !followUp.queued) : ""}
+          ${!proposal && options.length === 0 ? renderApproveForm(a.id) : ""}
           ${options
             .map(
               (o: DashboardOptionRow) => `
