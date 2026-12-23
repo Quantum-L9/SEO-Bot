@@ -18,13 +18,13 @@
  * check this verifier can neither run nor map fails closed by name
  * (`DiscoverabilityContractUnmappedCheckError`); it is never a silent not-run.
  *
- * Contract 1.2.0 transport ids are not re-implemented here: they map to the
- * transport surveillance module (`transport-checks.ts`, #213), and report its
- * real results under their contract ids. A failure is a finding. A warning or
- * an informational result (an absent HSTS header is record-only) is an
- * advisory and fails nothing. A surveillance-mode id is evaluated with the
- * module's history; when that history cannot be read it is an advisory, never
- * a not-run failure.
+ * Contract transport ids (1.2.0 and later) are not re-implemented here: they
+ * map to the transport surveillance module (`transport-checks.ts`, #213), and
+ * report its real results under their contract ids. A failure is a finding. A
+ * warning or an informational result (an absent HSTS header under 1.2.0, where
+ * it is record-only; 1.3.0 requires it) is an advisory and fails nothing. A
+ * surveillance-mode id is evaluated with the module's history; when that
+ * history cannot be read it is an advisory, never a not-run failure.
  *
  * Beyond the contract, the verifier fetches a cross-origin canonical and
  * compares it with the page, so a canonical host that serves another site (the
@@ -42,6 +42,7 @@ import {
 } from "../../services/outbound-guard.js";
 import {
   type CheckId,
+  contractHstsMinMaxAge,
   contractTransportChecks,
   type DiscoverabilityContract,
   DiscoverabilityContractUnmappedCheckError,
@@ -77,8 +78,8 @@ export interface DiscoverabilityFinding {
 /**
  * A contract check result that fails nothing: a transport warning or
  * informational result (certificate inside the warning window, a certificate
- * change, HSTS recorded absent), or a surveillance id whose history could not
- * be read.
+ * change, HSTS recorded absent under 1.2.0), or a surveillance id whose
+ * history could not be read.
  */
 export interface DiscoverabilityAdvisory {
   checkId: string;
@@ -101,7 +102,7 @@ export interface DiscoverabilityReport {
   /** sha256 of each indexable page body as verified: the submission content signature. */
   pageSignatures: Record<string, string>;
   findings: DiscoverabilityFinding[];
-  /** Results that fail nothing (contract 1.2.0 transport warnings and records). */
+  /** Results that fail nothing (contract transport warnings and records). */
   advisories: DiscoverabilityAdvisory[];
   /** The transport module's own report, when the contract declares transport checks. */
   transport: TransportReport | null;
@@ -117,11 +118,17 @@ export interface VerifierDeps {
   /**
    * Transport module dependencies (history store, client id, test TLS hooks).
    * Destination policy and the clock are this verifier's; the expiry windows
-   * are the contract's.
+   * and the HSTS requirement are the contract's.
    */
   transport?: Omit<
     TransportDeps,
-    "fetchImpl" | "lookup" | "allowLoopback" | "now" | "warnDays" | "criticalDays"
+    | "fetchImpl"
+    | "lookup"
+    | "allowLoopback"
+    | "now"
+    | "warnDays"
+    | "criticalDays"
+    | "hstsMinMaxAgeSeconds"
   >;
 }
 
@@ -690,7 +697,7 @@ async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls:
   );
 }
 
-// ─── transport (contract 1.2.0) ──────────────────────────────────────────────
+// ─── transport (contract 1.2.0 and later) ────────────────────────────────────
 
 /**
  * The contract's transport ids, evaluated by the transport surveillance module
@@ -711,6 +718,7 @@ async function checkTransport(
     now: deps.now,
     warnDays: thresholds.certificate_expiry_warn_days,
     criticalDays: thresholds.certificate_expiry_critical_days,
+    hstsMinMaxAgeSeconds: contractHstsMinMaxAge(run.contract) ?? undefined,
   });
   const advisories: DiscoverabilityAdvisory[] = [];
   for (const finding of transport.findings) {

@@ -16,7 +16,8 @@
  *   (d) http:// on the canonical host and every alias → 301/308 to https canonical
  *   (e) the non-canonical apex/www host → 301/308 to the canonical host
  *   (f) no http: subresources on https pages
- *   (g) HSTS recorded present or absent (info until the shared contract rules)
+ *   (g) HSTS recorded present or absent (absence is info), or required with a
+ *       minimum max-age when the caller sets one (shared contract 1.3.0)
  *
  * Every HTTP request is validated by `outbound-guard.ts` (allow-list, DNS,
  * address checks) with manual redirects; each hop is re-validated. A plain
@@ -43,8 +44,8 @@ import type { SiteSpec } from "./discoverability-site-spec.js";
 import { attr, byAttr, byTag, parseHtml, text } from "./markup.js";
 
 /**
- * The one place transport check ids are named. Proposed for Website-Bot's
- * shared check contract 1.2.0; until the contract carries them they are local.
+ * The one place transport check ids are named. Website-Bot's shared check
+ * contract carries the same ids since 1.2.0.
  */
 export const TRANSPORT_CHECK_IDS = {
   certificateValid: "transport.certificate_valid",
@@ -111,6 +112,11 @@ export interface TransportDeps {
   now?: () => Date;
   warnDays?: number;
   criticalDays?: number;
+  /**
+   * The shortest HSTS max-age that passes, in seconds. Set: an absent header,
+   * one without a valid max-age, or a shorter one fails. Unset: record-only.
+   */
+  hstsMinMaxAgeSeconds?: number;
   clientId?: string;
   stateStore?: TransportStateStore;
   timeoutMs?: number;
@@ -567,9 +573,43 @@ async function checkPages(run: TransportRun): Promise<void> {
   }
 }
 
+const HSTS_DIRECTIVE = /^([\w!#$%&'*+.^`|~-]+)(?:\s*=\s*(?:"([^"]*)"|([\w!#$%&'*+.^`|~-]+)))?$/;
+
+/**
+ * The max-age of a Strict-Transport-Security value, or null when the value
+ * breaks the RFC 6797 §6.1 grammar, which a browser answers by ignoring the
+ * header: directives separated by semicolons, each `name` or `name=value` with
+ * a token or quoted-string value, none repeated, max-age all digits. The same
+ * reading as Website-Bot's validator, so both sides give one verdict.
+ */
+export function hstsMaxAge(value: string): number | null {
+  const directives = new Map<string, string | undefined>();
+  for (const part of value.split(";").map((item) => item.trim())) {
+    if (!part) continue;
+    const match = HSTS_DIRECTIVE.exec(part);
+    const name = match?.[1]?.toLowerCase();
+    if (!match || !name || directives.has(name)) return null;
+    directives.set(name, match[2] ?? match[3]);
+  }
+  const maxAge = directives.get("max-age");
+  return maxAge !== undefined && /^\d+$/.test(maxAge) ? Number(maxAge) : null;
+}
+
+/** Why `value` misses the required max-age, or null when it meets it. */
+function hstsDefect(value: string | null, minMaxAge: number): string | null {
+  if (!value) return "HSTS absent: no Strict-Transport-Security header";
+  const seconds = hstsMaxAge(value);
+  if (seconds === null) {
+    return `Strict-Transport-Security has no single valid max-age; a browser ignores it: ${value}`;
+  }
+  if (seconds >= minMaxAge) return null;
+  return `Strict-Transport-Security max-age ${seconds} is below ${minMaxAge}: ${value}`;
+}
+
 /**
  * HSTS on the canonical origin root, probed on its own so it is recorded
- * whatever pages the spec declares. Its absence is an informational finding.
+ * whatever pages the spec declares. With `hstsMinMaxAgeSeconds` it is required
+ * and a defect fails; without it, absence is an informational finding.
  */
 async function checkHsts(run: TransportRun): Promise<void> {
   const url = `${run.origin.origin}/`;
@@ -580,6 +620,12 @@ async function checkHsts(run: TransportRun): Promise<void> {
   }
   const value = res.headers.get("strict-transport-security");
   run.hsts = value ? { present: true, value } : { present: false };
+  const minMaxAge = run.deps.hstsMinMaxAgeSeconds;
+  if (minMaxAge !== undefined) {
+    const defect = hstsDefect(value, minMaxAge);
+    if (defect) run.fail(TRANSPORT_CHECK_IDS.hsts, url, defect, { ...run.hsts, minMaxAge });
+    return;
+  }
   if (value) return;
   run.add({
     checkId: TRANSPORT_CHECK_IDS.hsts,

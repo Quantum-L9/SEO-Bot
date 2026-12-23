@@ -1,0 +1,204 @@
+/* L9_META
+ * layer: test
+ * role: module_unit_test
+ * status: active
+ */
+
+/**
+ * Discoverability contract 1.3.0 adoption. 1.3.0 changes one check against
+ * 1.2.0: `transport.hsts` is required, with a max-age of at least one year,
+ * instead of record-only. The contract is the vendored Website-Bot blob.
+ * Certificates are generated at test time and served by a local TLS server;
+ * HTTP answers come from the recorded-fixture double. No real host is contacted.
+ */
+
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { Server } from "node:tls";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../../src/services/notifications.js", () => ({
+  getNotificationService: () => ({ sendAlert: vi.fn(async () => undefined) }),
+}));
+vi.mock("../../../src/core/logger.js", () => ({
+  createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock("../../../src/core/config.js", () => ({ getConfig: () => ({}) }));
+
+import {
+  DiscoverabilityContractUnavailableError,
+  loadDiscoverabilityContract,
+  parseDiscoverabilityContract,
+} from "../../../src/modules/web-vitals/discoverability-contract.js";
+import {
+  type DiscoverabilityReport,
+  verifyDiscoverability,
+} from "../../../src/modules/web-vitals/discoverability-verifier.js";
+import { TRANSPORT_CHECK_IDS } from "../../../src/modules/web-vitals/transport-checks.js";
+import { fakeFetch, goodSite, ORIGIN, page, type SiteMap, siteSpec } from "./fake-site.js";
+import { days, loopbackLookup, sniServer, type TestCa, TestPki } from "./test-pki.js";
+
+const fixturePath = (name: string) =>
+  fileURLToPath(new URL(`../../fixtures/discoverability/${name}`, import.meta.url));
+const contractPath = (version: string) =>
+  fixturePath(`discoverability_check_contract.${version}.json`);
+const contractDoc = (version: string) =>
+  JSON.parse(readFileSync(contractPath(version), "utf8")) as {
+    version: string;
+    checks: Array<{ id: string; requirement: string; rejects: string[] }>;
+  };
+
+const CANONICAL = "www.site.example";
+const APEX = "site.example";
+const ONE_YEAR = "max-age=31536000";
+const ALL_TRANSPORT_IDS = Object.values(TRANSPORT_CHECK_IDS);
+
+let pki: TestPki;
+let ca: TestCa;
+let server: Server;
+let port: number;
+
+beforeAll(async () => {
+  pki = new TestPki();
+  ca = pki.createCa("Test Issuer One");
+  const leaf = pki.issue(ca, [CANONICAL, APEX], days(-1), days(90));
+  ({ port, server } = await sniServer({ [CANONICAL]: leaf, [APEX]: leaf }));
+});
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  pki.dispose();
+});
+
+/** A transport-correct site whose origin root answers with `hsts`, or without the header. */
+function siteWithHsts(hsts: string | null): SiteMap {
+  const to = (location: string) => ({ status: 301, body: "", headers: { location } });
+  return {
+    ...goodSite(),
+    [`http://${CANONICAL}/`]: to(`https://${CANONICAL}/`),
+    [`http://${APEX}/`]: to(`https://${APEX}/`),
+    [`https://${APEX}/`]: to(`https://${CANONICAL}/`),
+    [`${ORIGIN}/`]: {
+      body: page("/"),
+      ...(hsts === null ? {} : { headers: { "strict-transport-security": hsts } }),
+    },
+  };
+}
+
+async function verify(version: string, hsts: string | null): Promise<DiscoverabilityReport> {
+  const contract = await loadDiscoverabilityContract(contractPath(version));
+  return verifyDiscoverability(contract, siteSpec({ aliases: [APEX] }), {
+    fetchImpl: fakeFetch(siteWithHsts(hsts)),
+    lookup: loopbackLookup,
+    allowLoopback: true,
+    transport: { tlsPort: port, trustedCa: [ca.cert] },
+  });
+}
+
+describe("vendored 1.3.0 contract fixture", () => {
+  it("is byte-identical to the recorded Website-Bot blob", () => {
+    const provenance = JSON.parse(
+      readFileSync(fixturePath("discoverability_check_contract.1.3.0.provenance.json"), "utf8"),
+    ) as { blob_sha: string; version: string; source_path: string };
+    const bytes = readFileSync(contractPath("1.3.0"));
+    const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    expect(blob).toBe(provenance.blob_sha);
+    expect(provenance.source_path).toBe("contracts/discoverability_check_contract.json");
+    expect(provenance.version).toBe("1.3.0");
+    expect(contractDoc("1.3.0").version).toBe("1.3.0");
+  });
+
+  it("differs from 1.2.0 only in the version and the transport.hsts criterion", () => {
+    const next = contractDoc("1.3.0");
+    const hsts = contractDoc("1.2.0").checks.find((c) => c.id === TRANSPORT_CHECK_IDS.hsts);
+    expect(hsts?.rejects).toEqual([]);
+    const asPrevious = {
+      ...next,
+      version: "1.2.0",
+      checks: next.checks.map((c) => (c.id === TRANSPORT_CHECK_IDS.hsts ? hsts : c)),
+    };
+    expect(asPrevious).toEqual(contractDoc("1.2.0"));
+  });
+});
+
+describe("loader", () => {
+  it("1.3.0 loads from a file source, with all seven transport ids", async () => {
+    const contract = await loadDiscoverabilityContract(contractPath("1.3.0"));
+    expect(contract.version).toBe("1.3.0");
+    expect(contract.checks.map((c) => c.id).filter((id) => id.startsWith("transport."))).toEqual(
+      ALL_TRANSPORT_IDS,
+    );
+  });
+
+  for (const version of ["1.3.1", "1.4.0", "9.9.9"]) {
+    it(`refuses version ${version}`, () => {
+      const raw = JSON.stringify({ ...contractDoc("1.3.0"), version });
+      expect(() => parseDiscoverabilityContract(raw, "test")).toThrow(
+        DiscoverabilityContractUnavailableError,
+      );
+    });
+  }
+});
+
+describe("transport.hsts is required under 1.3.0", () => {
+  for (const value of [
+    ONE_YEAR,
+    "max-age=63072000",
+    "includeSubDomains; Max-Age=31536000",
+    'max-age="31536000"; preload',
+  ]) {
+    it(`passes, with every check run: ${value}`, async () => {
+      const report = await verify("1.3.0", value);
+      expect(report.contractVersion).toBe("1.3.0");
+      expect(report.findings).toEqual([]);
+      expect(report.advisories).toEqual([]);
+      expect(report.status).toBe("pass");
+      expect(report.transport?.certificates.map((c) => c.host)).toEqual([CANONICAL, APEX]);
+      expect(report.transport?.hsts).toEqual({ present: true, value });
+    });
+  }
+
+  const rejected: Array<[string, string | null, RegExp]> = [
+    ["an absent header", null, /HSTS absent/],
+    ["no max-age", "includeSubDomains", /no single valid max-age/],
+    ["a non-numeric max-age", "max-age=1year", /no single valid max-age/],
+    ["a repeated max-age", `max-age=0; ${ONE_YEAR}`, /no single valid max-age/],
+    ["a max-age one second below a year", "max-age=31535999", /31535999 is below 31536000/],
+    ["max-age=0", "max-age=0", /0 is below 31536000/],
+  ];
+  for (const [name, value, detail] of rejected) {
+    it(`fails on ${name}`, async () => {
+      const report = await verify("1.3.0", value);
+      expect(report.status).toBe("fail");
+      expect(report.findings).toEqual([
+        {
+          checkId: TRANSPORT_CHECK_IDS.hsts,
+          url: `${ORIGIN}/`,
+          status: "fail",
+          detail: expect.stringMatching(detail),
+        },
+      ]);
+      expect(report.advisories).toEqual([]);
+      expect(report.transport?.status).toBe("fail");
+    });
+  }
+});
+
+describe("transport.hsts stays record-only under 1.2.0", () => {
+  it("an absent header is an info advisory, still a pass", async () => {
+    const report = await verify("1.2.0", null);
+    expect(report.status).toBe("pass");
+    expect(report.findings).toEqual([]);
+    expect(report.advisories).toEqual([
+      expect.objectContaining({ checkId: TRANSPORT_CHECK_IDS.hsts, severity: "info" }),
+    ]);
+  });
+
+  it("a short max-age is recorded and reported nowhere", async () => {
+    const report = await verify("1.2.0", "max-age=300");
+    expect(report.status).toBe("pass");
+    expect(report.findings).toEqual([]);
+    expect(report.advisories).toEqual([]);
+    expect(report.transport?.hsts).toEqual({ present: true, value: "max-age=300" });
+  });
+});
