@@ -27,6 +27,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 | [ADR-0019](ADR-0019-semantic-judge-enforcement.md) | Semantic-Judge Enforcement and the Evidence-Bound Judge Report | proposed | 2026-11-29 |
 | [ADR-0020](ADR-0020-mandatory-discoverability.md) | Discoverability Is a Mandatory Product Acceptance Obligation | proposed | 2026-12-04 |
 | [ADR-0021](ADR-0021-site-source-write-retirement.md) | SEO-Bot Has No Site-Source Write Path | accepted | 2026-12-22 |
+| [ADR-0022](ADR-0022-acknowledged-proposals-feed-the-release-loop.md) | Acknowledged Proposals Feed the Release Loop | accepted | 2026-12-23 |
 
 > ADR-0010–ADR-0014 form the `redesign-improve/v1` architecture pack
 > (accepted 2026-08-14). They amend ADR-0001 and ADR-0003; ADR-0001 through
@@ -40,6 +41,10 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 
 > ADR-0021 (accepted 2026-12-22) records that the site-deployment
 > path no longer exists. It amends ADR-0009 and ADR-0016.
+
+> ADR-0022 (accepted 2026-12-23) supersedes decision 3 of ADR-0021: an
+> acknowledged proposal may be read by Website-Bot and measured after its
+> release. SEO-Bot still writes no site.
 
 ## Format
 
