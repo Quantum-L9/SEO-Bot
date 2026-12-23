@@ -143,10 +143,7 @@ export async function requestFollowUp(input: {
   // can route outreach without the flag.
   const blocked = followUpJobBlockedReason(job, capabilities);
   if (blocked) {
-    logger.info(
-      { job, clientId, reason: blocked, mode: capabilities.mode },
-      "Follow-up job withheld by rollout gate",
-    );
+    logger.info({ job, clientId, reason: blocked }, "Follow-up job withheld by rollout gate");
     return null;
   }
 

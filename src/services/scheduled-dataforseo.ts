@@ -126,7 +126,7 @@ export function capScheduledKeywords<T extends CappedKeyword>(
   logger.warn(
     {
       ...context,
-      max,
+      checked: kept.length,
       total: keywords.length,
       dropped: keywords.filter((k) => !keptSet.has(k)).map((k) => k.keyword),
     },
