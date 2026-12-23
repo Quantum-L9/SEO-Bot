@@ -116,7 +116,7 @@ async function rankMonitor(job: Job): Promise<void> {
       target.productionOrigin,
       keywords,
       max,
-      scheduledDataForSeo(clientId, RANK_MONITOR_JOB),
+      scheduledDataForSeo(job.data, RANK_MONITOR_JOB),
     );
   } catch (error: unknown) {
     failOnSpendRefusal(error, "rank origin check incomplete, nothing reported");

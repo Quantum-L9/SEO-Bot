@@ -197,7 +197,7 @@ async function discoverProspects(job: Job): Promise<void> {
 
   logger.info({ clientDomain, competitorCount: competitors.length }, "Discovering link prospects");
 
-  const dataForSeo = scheduledDataForSeo(clientId, DISCOVER_JOB);
+  const dataForSeo = scheduledDataForSeo(job.data, DISCOVER_JOB);
   let totalProspects = 0;
 
   for (const comp of competitors) {

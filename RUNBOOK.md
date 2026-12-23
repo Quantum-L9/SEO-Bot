@@ -211,6 +211,7 @@ the refusal is kept, and the job runs again at its next scheduled time.
 
 One job's spend for a week reads from
 `GET /api/build-intelligence/build-spend?client_id=<id>&build_id=scheduled:<job>:<year>-W<week>`.
+`<id>` is the client's `config.canonicalClientId`, or its database id when it has none.
 
 ### The approval queue is filling up
 
@@ -534,8 +535,8 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `OPENAI_API_KEY` | Yes | LLM strategic reasoning |
 | `DATAFORSEO_LOGIN` | Yes | SERP tracking and competitor analysis |
 | `DATAFORSEO_PASSWORD` | Yes | SERP tracking and competitor analysis |
-| `SERP_MAX_KEYWORDS_PER_RUN` | No | Default `100` (1-1000). Keywords per client in one run of `serp:check-rankings` and of `serp:competitor-analysis`; dropped keywords are named in a warning |
-| `AUTO_EXECUTE_THRESHOLD` | No | Default `high`. Highest risk level that runs without approval (`low`, `medium`, `high`). Only tightens: critical actions, outreach, and publishing or rewriting content always need approval |
+| `SERP_MAX_KEYWORDS_PER_RUN` | No | Default `100` (1-1000). Keywords per client in one run of `serp:check-rankings` and of `serp:competitor-analysis`; over it, runs rotate from the least recently checked, critical and high first; dropped keywords are named in a warning |
+| `AUTO_EXECUTE_THRESHOLD` | No | Default `high`. Highest risk level that runs without approval (`low`, `medium`, `high`). Only tightens: critical actions, outreach, publishing or rewriting content, deleting or merging pages, and disavowing links always need approval |
 | `HUNTER_API_KEY` | No | Email extraction for link building |
 | `POSTHOG_API_URL` | Yes | Self-hosted PostHog base URL (Query API) |
 | `POSTHOG_PERSONAL_API_KEY` | Yes | Shared PostHog **personal** key (`phx_*`) for HogQL / Query API |

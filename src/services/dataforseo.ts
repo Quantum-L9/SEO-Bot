@@ -281,7 +281,8 @@ export const DATAFORSEO_PRICE_TABLE = {
     },
     "/backlinks/summary/live": {
       base_usd: 0.024,
-      unit: "per task + $0.000036 per row; the row count is not known before the call, so it is unpriced",
+      row_usd: 0.000036,
+      unit: "per task + $0.000036 per row; a summary task names one target and returns one result row, so it is reserved at one row",
       source: "https://dataforseo.com/pricing/backlinks/backlinks",
     },
     "/backlinks/backlinks/live": {
@@ -357,6 +358,12 @@ function instantPageUsd(task: Record<string, unknown>): number {
   return usd + extraParsingUsd(task);
 }
 
+/** One target, one summary object: the task rate plus one row. */
+function backlinksSummaryUsd(): number {
+  const price = DATAFORSEO_PRICE_TABLE.endpoints["/backlinks/summary/live"];
+  return price.base_usd + price.row_usd;
+}
+
 /** Priced at its row limit: the most rows the call can return and bill. */
 function backlinksTaskUsd(task: Record<string, unknown>): number | null {
   if (typeof task.limit !== "number" || !(task.limit > 0)) return null;
@@ -383,6 +390,7 @@ export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): n
     let usd: number | null;
     if (endpoint === "/serp/google/organic/live/advanced") usd = organicTaskUsd(task);
     else if (endpoint === "/on_page/instant_pages") usd = instantPageUsd(task);
+    else if (endpoint === "/backlinks/summary/live") usd = backlinksSummaryUsd();
     else if (endpoint === "/backlinks/backlinks/live") usd = backlinksTaskUsd(task);
     else usd = null;
     if (usd === null) return null;

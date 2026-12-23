@@ -32,9 +32,13 @@ const state = vi.hoisted(() => ({
   },
   post: vi.fn(),
   warn: vi.fn(),
+  sendAlert: vi.fn(),
+  previousRanking: [] as Array<{ position: number }>,
   extractJson: vi.fn(),
   inserts: [] as Array<{ table: string; values: Record<string, unknown> }>,
   competitors: [] as Array<{ domain: string }>,
+  /** Rows of the last-checked query, by table. */
+  lastChecked: {} as Record<string, Array<{ keyword: string; at: Date }>>,
 }));
 
 vi.mock("axios", () => ({
@@ -57,7 +61,7 @@ vi.mock("../../src/llm/module-calls.js", () => ({
   generateText: vi.fn(),
 }));
 vi.mock("../../src/services/notifications.js", () => ({
-  getNotificationService: () => ({ sendAlert: vi.fn(), sendWeeklyReport: vi.fn() }),
+  getNotificationService: () => ({ sendAlert: state.sendAlert, sendWeeklyReport: vi.fn() }),
 }));
 // The monitor is off unless a client's capability is on; the gate has its own suite.
 vi.mock("../../src/modules/web-vitals/discoverability-job.js", () => ({
@@ -78,7 +82,15 @@ vi.mock("../../src/core/database/index.js", () => {
     new Proxy({}, { get: (_t, column) => (column === "__table" ? name : {}) });
   return {
     getDb: () => ({
-      select: () => rows([]),
+      // Only the last-checked query names its columns; other reads find nothing.
+      select: (columns?: unknown) =>
+        columns
+          ? {
+              from: (t: { __table: string }) => ({
+                where: () => ({ groupBy: async () => state.lastChecked[t.__table] ?? [] }),
+              }),
+            }
+          : rows(state.previousRanking),
       selectDistinct: () => rows(state.competitors),
       insert: (t: { __table: string }) => ({
         values: async (values: Record<string, unknown>) => {
@@ -90,7 +102,10 @@ vi.mock("../../src/core/database/index.js", () => {
   };
 });
 
-import { buildSpendSummary } from "../../src/build-intelligence/spend-ledger.js";
+import {
+  buildSpendSummary,
+  reserveDirectSpendEntry,
+} from "../../src/build-intelligence/spend-ledger.js";
 import { LlmSpendRefusedError } from "../../src/llm/errors.js";
 import { registerLinkHandlers } from "../../src/modules/link-building/index.js";
 import {
@@ -121,19 +136,40 @@ function run(jobName: string, clientConfig: Record<string, unknown> = {}): Promi
 const keywords = (names: string[], priority = "medium") =>
   names.map((keyword) => ({ keyword, priority }));
 
+/** A provider response that reports no cost, so the call is never settled. */
+const serpWithoutCost = async () => ({
+  data: {
+    status_code: 20000,
+    tasks: [
+      {
+        status_code: 20000,
+        result: [
+          {
+            item_types: ["organic"],
+            items: [{ type: "organic", url: "https://rival.example/a", rank_absolute: 1 }],
+          },
+        ],
+      },
+    ],
+  },
+});
+
 /** Endpoints and keywords dispatched, in order. */
 const sentKeywords = () =>
   state.post.mock.calls
     .filter(([url]) => String(url).endsWith(ORGANIC))
     .map(([, body]) => (body as Array<{ keyword: string }>)[0]?.keyword);
 
-const spend = (jobName: string) =>
-  buildSpendSummary({ dir: state.dir, clientId: CLIENT, buildId: scheduledRunId(jobName) });
+const spend = (jobName: string, clientId = CLIENT) =>
+  buildSpendSummary({ dir: state.dir, clientId, buildId: scheduledRunId(jobName) });
 
 beforeEach(() => {
   state.dir = mkdtempSync(join(tmpdir(), "scheduled-spend-"));
   state.inserts = [];
   state.competitors = [];
+  state.lastChecked = {};
+  state.previousRanking = [];
+  state.sendAlert.mockReset();
   state.config.SERP_MAX_KEYWORDS_PER_RUN = 100;
   state.config.DEFAULT_CLIENT_WEEKLY_CEILING = 100;
   state.config.DAILY_SPEND_CAP = undefined;
@@ -229,6 +265,43 @@ describe("the ledger records scheduled spend", () => {
   });
 });
 
+describe("client identity on the ledger", () => {
+  it("shares the client's ceilings with its builds, under the canonical id", async () => {
+    // A build of the same client has used the week's budget.
+    reserveDirectSpendEntry({
+      dir: state.dir,
+      clientId: "acme-roofing",
+      buildId: "build-1",
+      usd: 99.999,
+      ceilings: { monthlyUsd: 200, weeklyUsd: 100, globalMonthlyUsd: 2000 },
+      now: new Date(),
+    });
+    await expect(
+      run("serp:check-rankings", {
+        canonicalClientId: " acme-roofing ",
+        targetKeywords: keywords(["a"]),
+      }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(state.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "serp:check-rankings",
+    "serp:competitor-analysis",
+    "serp:discoverability-rank-monitor",
+    "links:discover-prospects",
+  ])("%s records under the canonical id, and the database id without one", async (jobName) => {
+    state.competitors = [{ domain: "rival.example" }];
+    state.extractJson.mockResolvedValue({ score: 0 });
+    const targetKeywords = keywords(["a"]);
+    await run(jobName, { canonicalClientId: "acme-roofing", targetKeywords });
+    expect(spend(jobName, "acme-roofing").calls).toBeGreaterThan(0);
+    expect(spend(jobName).calls).toBe(0);
+    await run(jobName, { canonicalClientId: "  ", targetKeywords });
+    expect(spend(jobName).calls).toBeGreaterThan(0);
+  });
+});
+
 describe("a refused budget stops the job", () => {
   it("serp:check-rankings: keeps what it paid for, sends nothing more, fails unrecoverably", async () => {
     state.config.DEFAULT_CLIENT_WEEKLY_CEILING = 0.009;
@@ -261,13 +334,72 @@ describe("a refused budget stops the job", () => {
     expect(sentKeywords()).toEqual(["a"]);
   });
 
-  it("serp:competitor-analysis: stops before the next keyword and stores no gap", async () => {
+  it("serp:competitor-analysis: an unsettled backlink call is not free at the ceiling", async () => {
+    // SERP 0.004 + two pages 0.0003 fit; the first backlink summary (0.024036) does not.
+    state.config.DEFAULT_CLIENT_WEEKLY_CEILING = 0.025;
+    state.post.mockImplementation(serpWithoutCost);
+    await expect(
+      run("serp:competitor-analysis", { targetKeywords: keywords(["a"], "high") }),
+    ).rejects.toBeInstanceOf(UnrecoverableError);
+    const sent = state.post.mock.calls.map(([url]) => String(url));
+    expect(sent.filter((url) => url.endsWith("/backlinks/summary/live"))).toEqual([]);
+    expect(spend("serp:competitor-analysis").unpriced_calls).toBe(0);
+  });
+
+  it("serp:competitor-analysis: keeps the SERP result it paid for, and stores no gap", async () => {
     state.config.DEFAULT_CLIENT_WEEKLY_CEILING = 0.004;
     await expect(
       run("serp:competitor-analysis", { targetKeywords: keywords(["a", "b"], "critical") }),
     ).rejects.toBeInstanceOf(UnrecoverableError);
     expect(sentKeywords()).toEqual(["a"]);
-    expect(state.inserts).toEqual([]);
+    expect(state.inserts).toEqual([
+      {
+        table: "serpRankings",
+        values: expect.objectContaining({ clientId: CLIENT, keyword: "a", position: null }),
+      },
+      {
+        table: "competitorSnapshots",
+        values: expect.objectContaining({ keyword: "a", competitorDomain: "rival.example" }),
+      },
+    ]);
+  });
+
+  it.each([
+    ["serp:check-rankings", 100],
+    ["serp:competitor-analysis", 0.004],
+  ])("%s alerts on a rank drop it records", async (jobName, ceiling) => {
+    state.config.DEFAULT_CLIENT_WEEKLY_CEILING = ceiling;
+    state.previousRanking = [{ position: 2 }];
+    state.post.mockResolvedValue({
+      data: {
+        status_code: 20000,
+        cost: 0.004,
+        tasks: [
+          {
+            status_code: 20000,
+            result: [
+              {
+                item_types: [],
+                items: [
+                  { type: "organic", url: "https://rival.example/a", rank_absolute: 1 },
+                  { type: "organic", url: "https://client.example/a", rank_absolute: 9 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    await run(jobName, { targetKeywords: keywords(["a"], "high") }).catch(() => undefined);
+    expect(state.sendAlert).toHaveBeenCalledTimes(1);
+    expect(state.sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Rank Drop: "a"', severity: "critical" }),
+    );
+  });
+
+  it("serp:competitor-analysis: a completed keyword adds no ranking row of its own", async () => {
+    await run("serp:competitor-analysis", { targetKeywords: keywords(["a"], "high") });
+    expect(state.inserts.map((i) => i.table)).toEqual(["gapAnalyses"]);
   });
 
   it("serp:competitor-analysis: an LLM spend refusal buys no more evidence", async () => {
@@ -308,7 +440,7 @@ describe("a refused budget stops the job", () => {
 });
 
 describe("keyword cap per scheduled run", () => {
-  it("keeps the highest priorities in their existing order and names what it dropped", async () => {
+  it("puts critical and high first and names what it dropped", async () => {
     state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
     await run("serp:check-rankings", {
       targetKeywords: [
@@ -317,7 +449,7 @@ describe("keyword cap per scheduled run", () => {
         ...keywords(["c1"], "critical"),
       ],
     });
-    expect(sentKeywords()).toEqual(["m1", "c1"]);
+    expect(sentKeywords()).toEqual(["c1", "m1"]);
     expect(state.warn).toHaveBeenCalledWith(
       expect.objectContaining({
         jobName: "serp:check-rankings",
@@ -328,6 +460,49 @@ describe("keyword cap per scheduled run", () => {
       }),
       expect.any(String),
     );
+  });
+
+  /** Record what a run checked, as the job's own rows would. */
+  const recordRun = (table: string, day: number) => {
+    const seen = new Map((state.lastChecked[table] ?? []).map((r) => [r.keyword, r]));
+    for (const keyword of sentKeywords()) {
+      if (keyword) seen.set(keyword, { keyword, at: new Date(Date.UTC(2026, 11, day)) });
+    }
+    state.lastChecked[table] = [...seen.values()];
+  };
+
+  it.each([
+    ["serp:check-rankings", "serpRankings", "medium"],
+    ["serp:competitor-analysis", "gapAnalyses", "high"],
+  ])("%s rotates: successive runs reach every keyword", async (jobName, table, priority) => {
+    state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
+    const targetKeywords = keywords(["k1", "k2", "k3", "k4", "k5"], priority);
+    const runs: unknown[] = [];
+    for (const day of [1, 2, 3]) {
+      state.post.mockClear();
+      await run(jobName, { targetKeywords });
+      runs.push(sentKeywords());
+      recordRun(table, day);
+    }
+    expect(runs).toEqual([
+      ["k1", "k2"],
+      ["k3", "k4"],
+      ["k5", "k1"],
+    ]);
+  });
+
+  it("still reaches the others when critical and high alone fill the run", async () => {
+    state.config.SERP_MAX_KEYWORDS_PER_RUN = 3;
+    const targetKeywords = [
+      ...keywords(["m1", "m2"], "medium"),
+      ...keywords(["c1", "c2", "c3", "c4"], "critical"),
+    ];
+    await run("serp:check-rankings", { targetKeywords });
+    expect(sentKeywords()).toEqual(["c1", "c2", "m1"]);
+    recordRun("serpRankings", 1);
+    state.post.mockClear();
+    await run("serp:check-rankings", { targetKeywords });
+    expect(sentKeywords()).toEqual(["c3", "c4", "m2"]);
   });
 
   it("says nothing and drops nothing at or under the cap", async () => {

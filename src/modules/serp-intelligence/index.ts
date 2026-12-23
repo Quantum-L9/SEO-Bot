@@ -23,16 +23,19 @@
  */
 
 import type { Job } from "bullmq";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, max } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
+import type { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import {
   capScheduledKeywords,
   failOnSpendRefusal,
+  isSpendRefusal,
+  overKeywordCap,
   scheduledDataForSeo,
 } from "../../services/scheduled-dataforseo.js";
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
@@ -66,20 +69,112 @@ export function competitorAnalysisKeywords(keywords: TargetKeyword[]): TargetKey
   return ranked.length > 0 ? ranked : keywords.slice(0, UNRANKED_COMPETITOR_KEYWORDS);
 }
 
+/**
+ * The keywords of one run, at most SERP_MAX_KEYWORDS_PER_RUN. Over the cap, the
+ * rows the job itself wrote say when each keyword was last checked; under it,
+ * nothing is read.
+ */
+async function keywordsForRun(
+  clientId: string,
+  jobName: typeof RANKINGS_JOB | typeof COMPETITOR_JOB,
+  keywords: TargetKeyword[],
+): Promise<TargetKeyword[]> {
+  const cap = getConfig().SERP_MAX_KEYWORDS_PER_RUN;
+  if (!overKeywordCap(keywords, cap)) return keywords;
+  const db = getDb();
+  const rows =
+    jobName === RANKINGS_JOB
+      ? await db
+          .select({
+            keyword: schema.serpRankings.keyword,
+            at: max(schema.serpRankings.checkedAt),
+          })
+          .from(schema.serpRankings)
+          .where(eq(schema.serpRankings.clientId, clientId))
+          .groupBy(schema.serpRankings.keyword)
+      : await db
+          .select({ keyword: schema.gapAnalyses.keyword, at: max(schema.gapAnalyses.generatedAt) })
+          .from(schema.gapAnalyses)
+          .where(eq(schema.gapAnalyses.clientId, clientId))
+          .groupBy(schema.gapAnalyses.keyword);
+  const lastChecked = new Map<string, Date>();
+  for (const row of rows) if (row.at) lastChecked.set(row.keyword, row.at);
+  return capScheduledKeywords(
+    keywords,
+    cap,
+    { clientId, jobName, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
+    lastChecked,
+  );
+}
+
+type SerpResult = Awaited<ReturnType<DataForSeoClient["getRankings"]>>;
+
+/**
+ * Record one SERP result: the client's ranking, its top five competitors, and an
+ * alert on a significant drop. The alert belongs to the write, because the next
+ * check compares against the row stored here.
+ */
+async function recordSerpResult(
+  clientId: string,
+  clientDomain: string,
+  keyword: string,
+  result: SerpResult,
+): Promise<void> {
+  const db = getDb();
+  const [previous] = await db
+    .select()
+    .from(schema.serpRankings)
+    .where(
+      and(eq(schema.serpRankings.clientId, clientId), eq(schema.serpRankings.keyword, keyword)),
+    )
+    .orderBy(desc(schema.serpRankings.checkedAt))
+    .limit(1);
+  const previousPosition = previous?.position || null;
+  const positionChange =
+    previousPosition && result.position ? previousPosition - result.position : 0;
+
+  await db.insert(schema.serpRankings).values({
+    clientId,
+    keyword,
+    position: result.position,
+    previousPosition,
+    url: result.url,
+    serpFeatures: result.serpFeatures,
+  });
+
+  for (const comp of result.competitors.slice(0, 5)) {
+    await db.insert(schema.competitorSnapshots).values({
+      clientId,
+      competitorDomain: comp.domain,
+      keyword,
+      position: comp.position,
+      url: comp.url,
+      title: comp.title,
+      snippet: comp.snippet,
+    });
+  }
+
+  // Circuit breaker: Alert on significant drop
+  if (positionChange < -3 && previousPosition && previousPosition <= 10) {
+    await getNotificationService().sendAlert({
+      title: `Rank Drop: "${keyword}"`,
+      message: `Position dropped from #${previousPosition} to #${result.position} (${positionChange} spots)`,
+      severity: positionChange < -5 ? "critical" : "warning",
+      clientDomain,
+      module: "serp-intelligence",
+      data: { keyword, previousPosition, currentPosition: result.position },
+    });
+  }
+}
+
 // ─── Handler: Check Rankings (ZERO TOKENS) ───────────────────────────────────
 
 async function checkRankings(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return;
 
-  const db = getDb();
-  const client = scheduledDataForSeo(clientId, RANKINGS_JOB);
-  const notifications = getNotificationService();
-  const keywords: TargetKeyword[] = capScheduledKeywords(
-    clientConfig?.targetKeywords || [],
-    getConfig().SERP_MAX_KEYWORDS_PER_RUN,
-    { clientId, jobName: RANKINGS_JOB, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
-  );
+  const client = scheduledDataForSeo(job.data, RANKINGS_JOB);
+  const keywords = await keywordsForRun(clientId, RANKINGS_JOB, clientConfig?.targetKeywords || []);
 
   logger.info({ clientDomain, keywordCount: keywords.length }, "Checking rankings");
 
@@ -87,57 +182,7 @@ async function checkRankings(job: Job): Promise<void> {
     try {
       const result = await client.getRankings(kw.keyword, clientDomain);
 
-      // Get previous position
-      const [previous] = await db
-        .select()
-        .from(schema.serpRankings)
-        .where(
-          and(
-            eq(schema.serpRankings.clientId, clientId),
-            eq(schema.serpRankings.keyword, kw.keyword),
-          ),
-        )
-        .orderBy(desc(schema.serpRankings.checkedAt))
-        .limit(1);
-
-      const previousPosition = previous?.position || null;
-      const positionChange =
-        previousPosition && result.position ? previousPosition - result.position : 0;
-
-      // Store ranking
-      await db.insert(schema.serpRankings).values({
-        clientId,
-        keyword: kw.keyword,
-        position: result.position,
-        previousPosition,
-        url: result.url,
-        serpFeatures: result.serpFeatures,
-      });
-
-      // Store top competitors
-      for (const comp of result.competitors.slice(0, 5)) {
-        await db.insert(schema.competitorSnapshots).values({
-          clientId,
-          competitorDomain: comp.domain,
-          keyword: kw.keyword,
-          position: comp.position,
-          url: comp.url,
-          title: comp.title,
-          snippet: comp.snippet,
-        });
-      }
-
-      // Circuit breaker: Alert on significant drop
-      if (positionChange < -3 && previousPosition && previousPosition <= 10) {
-        await notifications.sendAlert({
-          title: `Rank Drop: "${kw.keyword}"`,
-          message: `Position dropped from #${previousPosition} to #${result.position} (${positionChange} spots)`,
-          severity: positionChange < -5 ? "critical" : "warning",
-          clientDomain,
-          module: "serp-intelligence",
-          data: { keyword: kw.keyword, previousPosition, currentPosition: result.position },
-        });
-      }
+      await recordSerpResult(clientId, clientDomain, kw.keyword, result);
 
       // Rate limit: 1 request per 2 seconds
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -155,24 +200,47 @@ async function checkRankings(job: Job): Promise<void> {
 
 // ─── Handler: Analyze Competitors (FAST LLM for scoring) ─────────────────────
 
+/**
+ * A refusal after the SERP call would lose a result already paid for, so store
+ * it as a ranking. Page and backlink metrics bought for the same keyword have no
+ * table of their own and are not kept. A failed write is logged, never thrown:
+ * the refusal is what the job must report.
+ */
+async function keepPaidSerp(
+  clientId: string,
+  clientDomain: string,
+  keyword: string,
+  serp: SerpResult,
+): Promise<void> {
+  try {
+    await recordSerpResult(clientId, clientDomain, keyword, serp);
+  } catch (error: unknown) {
+    logger.error(
+      { keyword, error: error instanceof Error ? error.message : String(error) },
+      "Storing the paid SERP result failed",
+    );
+  }
+}
+
 async function analyzeCompetitors(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return;
 
   const db = getDb();
-  const dataForSeo = scheduledDataForSeo(clientId, COMPETITOR_JOB);
-  const keywords = capScheduledKeywords(
+  const dataForSeo = scheduledDataForSeo(job.data, COMPETITOR_JOB);
+  const keywords = await keywordsForRun(
+    clientId,
+    COMPETITOR_JOB,
     competitorAnalysisKeywords(clientConfig?.targetKeywords || []),
-    getConfig().SERP_MAX_KEYWORDS_PER_RUN,
-    { clientId, jobName: COMPETITOR_JOB, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
   );
 
   logger.info({ clientDomain, keywordCount: keywords.length }, "Analyzing competitors");
 
   for (const [index, kw] of keywords.entries()) {
+    let serp: SerpResult | undefined;
     try {
       // Get current SERP state
-      const serp = await dataForSeo.getRankings(kw.keyword, clientDomain);
+      serp = await dataForSeo.getRankings(kw.keyword, clientDomain);
       if (!serp.competitors.length) continue;
 
       const topCompetitor = serp.competitors[0];
@@ -229,6 +297,8 @@ serp_features (featured snippets, PAA, etc.)`,
 
       await new Promise((resolve) => setTimeout(resolve, 3000));
     } catch (error: unknown) {
+      if (serp && isSpendRefusal(error))
+        await keepPaidSerp(clientId, clientDomain, kw.keyword, serp);
       failOnSpendRefusal(error, `${index} of ${keywords.length} keywords analysed`);
       logger.error(
         { keyword: kw.keyword, error: error instanceof Error ? error.message : String(error) },
