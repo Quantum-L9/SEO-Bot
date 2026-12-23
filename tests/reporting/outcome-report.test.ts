@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOutcomeReport,
+  failedSections,
   OUTCOME_REPORT_SCHEMA,
   type OutcomeReportInput,
   previousWeekPeriod,
@@ -22,6 +23,14 @@ function emptyInput(config: unknown = {}): OutcomeReportInput {
     vitalsBefore: [],
     citations: [],
     llmUsage: [],
+    leadAttempts: { status: "no_data", reason: "project_not_mapped" },
+    searchConsole: {
+      property: "https://quantumaipartners.com/",
+      totals: [],
+      topPages: [],
+      topQueries: [],
+    },
+    referringDomains: { target: "quantumaipartners.com", snapshots: [] },
   };
 }
 
@@ -221,6 +230,40 @@ describe("buildOutcomeReport — populated period", () => {
     expect(report.leads.note).toMatch(/No data yet/);
   });
 
+  it("reports form submit attempts as attempts, never as leads", () => {
+    const input = populatedInput();
+    input.leadAttempts = {
+      status: "ok",
+      attempts: 3,
+      pageviews: 120,
+      host: "quantumaipartners.com",
+    };
+    const withLeads = buildOutcomeReport(input);
+    expect(withLeads.leads).toMatchObject({
+      status: "ok",
+      data: { formSubmitAttempts: 3, pageviews: 120, host: "quantumaipartners.com" },
+    });
+    const md = renderOutcomeReportMarkdown(withLeads);
+    expect(md).toContain("Lead form submit attempts: 3.");
+    expect(md).toMatch(/does not confirm that a form was accepted, delivered/);
+    expect(md).not.toMatch(/leads received|\d+ leads/i);
+  });
+
+  it.each([
+    ["project_not_mapped", /no PostHog project is mapped/],
+    ["query_key_missing", /no PostHog query key/],
+    ["host_unknown", /no usable domain/],
+    ["query_failed", /query failed/],
+    ["no_events", /tracking is not confirmed/],
+  ] as const)("says precisely why there is no attempt count: %s", (reason, note) => {
+    const leads = buildOutcomeReport({
+      ...emptyInput(),
+      leadAttempts: { status: "no_data", reason },
+    }).leads;
+    expect(leads).toMatchObject({ status: "no_data", data: null });
+    expect(leads.note).toMatch(note);
+  });
+
   it("renders a markdown summary with every section and its source", () => {
     const md = renderOutcomeReportMarkdown(report);
     expect(md).toContain("# SEO outcome report — quantumaipartners.com");
@@ -232,11 +275,190 @@ describe("buildOutcomeReport — populated period", () => {
       report.rankings,
       report.coreWebVitals,
       report.aiCitations,
+      report.searchConsole,
+      report.referringDomains,
       report.leads,
       report.spend,
     ]) {
       expect(md).toContain(`_Source: ${section.source}_`);
     }
+  });
+});
+
+describe("buildOutcomeReport — Search Console", () => {
+  const total = (date: string, clicks: number, impressions: number, position: number) => ({
+    date,
+    clicks,
+    impressions,
+    position,
+  });
+
+  /** One stored day per date from `from` to `to`. */
+  const daily = (
+    from: string,
+    to: string,
+    of: (i: number) => [clicks: number, impressions: number, position: number],
+  ) => {
+    const rows: ReturnType<typeof total>[] = [];
+    for (let at = Date.parse(from), i = 0; at <= Date.parse(to); at += 86_400_000, i++) {
+      rows.push(total(new Date(at).toISOString().slice(0, 10), ...of(i)));
+    }
+    return rows;
+  };
+
+  it("compares whole windows, so Google's reporting lag shows no drop", () => {
+    // Steady traffic. When the report runs, only Mon-Thu of the week is final.
+    const input = emptyInput();
+    input.searchConsole = {
+      property: "sc-domain:quantumaipartners.com",
+      totals: daily("2026-10-27", "2026-11-12", () => [10, 100, 5]),
+      topPages: [],
+      topQueries: [],
+    };
+    const section = buildOutcomeReport(input).searchConsole;
+    expect(section.data).toMatchObject({
+      windowDays: 7,
+      current: { from: "2026-11-06", to: "2026-11-12", days: 7, clicks: 70 },
+      previous: { from: "2026-10-30", to: "2026-11-05", days: 7, clicks: 70 },
+    });
+    expect(section.note).toContain(
+      "2026-11-06 to 2026-11-12, compared with 2026-10-30 to 2026-11-05",
+    );
+  });
+
+  it("weights position by impressions and keeps a query inside its cell", () => {
+    const input = emptyInput();
+    input.searchConsole = {
+      property: "sc-domain:quantumaipartners.com",
+      totals: [
+        ...daily("2026-10-30", "2026-11-05", () => [1, 50, 20]),
+        // One busy day at 3 among quiet ones at 10: the plain average would be 9.
+        ...daily("2026-11-06", "2026-11-12", (i) => (i === 0 ? [40, 940, 3] : [1, 10, 10])),
+      ],
+      topPages: [
+        { key: "https://quantumaipartners.com/", clicks: 9, impressions: 300, position: 6.25 },
+      ],
+      topQueries: [
+        { key: "ai | consulting\n| fake | row", clicks: 1, impressions: 0, position: null },
+        { key: "a\\| b\\", clicks: 1, impressions: 0, position: null },
+      ],
+    };
+    const report = buildOutcomeReport(input);
+    expect(report.searchConsole).toMatchObject({
+      status: "ok",
+      data: {
+        current: { clicks: 46, impressions: 1000, ctrPct: 4.6, averagePosition: 3.4 },
+        previous: { clicks: 7, impressions: 350, ctrPct: 2, averagePosition: 20 },
+      },
+    });
+    const md = renderOutcomeReportMarkdown(report);
+    expect(md).toContain(
+      "| Latest 7 days | 2026-11-06 to 2026-11-12 | 7 | 46 | 1000 | 4.6 | 3.4 |",
+    );
+    expect(md).toContain("| 7 days before | 2026-10-30 to 2026-11-05 | 7 | 7 | 350 | 2 | 20 |");
+    expect(md).toContain("| https://quantumaipartners.com/ | 9 | 300 | 3 | 6.3 |");
+    // A search query is text a stranger typed: it stays inside its own cell.
+    expect(md).toContain("| ai \\| consulting \\| fake \\| row | 1 | 0 | — | — |");
+    // Its own backslashes are escaped first, so none can free a pipe.
+    expect(md).toContain("| a\\\\\\| b\\\\ | 1 | 0 | — | — |");
+  });
+
+  it("offers no comparison when a day of either window is missing, and says so", () => {
+    const input = emptyInput();
+    input.searchConsole = {
+      property: "sc-domain:quantumaipartners.com",
+      totals: daily("2026-11-03", "2026-11-12", () => [10, 100, 5]),
+      topPages: [],
+      topQueries: [],
+    };
+    const section = buildOutcomeReport(input).searchConsole;
+    expect(section.data).toMatchObject({ current: { days: 7 }, previous: null });
+    expect(section.note).toContain(
+      "not compared with 2026-10-30 to 2026-11-05, because 7 and 3 of 7 days are stored",
+    );
+  });
+
+  it("names a missing migration, and a refused property only when collection is on", () => {
+    const missing = emptyInput();
+    missing.searchConsole = { unavailable: "Apply migration 0007.", retry: true };
+    missing.referringDomains = { unavailable: "Apply migration 0007.", retry: true };
+    const report = buildOutcomeReport(missing);
+    expect(report.searchConsole.note).toBe("No data yet: Apply migration 0007.");
+    expect(report.referringDomains.note).toBe("No data yet: Apply migration 0007.");
+    expect(failedSections(missing)).toEqual(["searchConsole", "referringDomains"]);
+
+    const refused = { unavailable: "the property was refused.", retry: false };
+    const off = { ...emptyInput(), searchConsole: refused };
+    expect(buildOutcomeReport(off).searchConsole.note).toMatch(/not switched on/);
+    const on = {
+      ...emptyInput({ discoverability: { capabilities: { search_performance: true } } }),
+      searchConsole: refused,
+    };
+    expect(buildOutcomeReport(on).searchConsole.note).toMatch(/the property was refused/);
+    expect(failedSections(on)).toEqual([]);
+  });
+
+  it("tells collection being off apart from data that has not arrived", () => {
+    expect(buildOutcomeReport(emptyInput()).searchConsole.note).toMatch(/not switched on/);
+    const on = emptyInput({ discoverability: { capabilities: { search_performance: true } } });
+    on.searchConsole = {
+      property: "https://quantumaipartners.com/",
+      totals: [total("2026-11-07", 2, 100, 20)],
+      topPages: [],
+      topQueries: [],
+    };
+    const section = buildOutcomeReport(on).searchConsole;
+    expect(section).toMatchObject({ status: "no_data", data: null });
+    expect(section.note).toMatch(/no finalized Search Console day is stored/);
+  });
+});
+
+describe("buildOutcomeReport — referring domains", () => {
+  const snap = (
+    snapshotDate: string,
+    referringDomains: number,
+    backlinks: number | null = null,
+  ) => ({
+    snapshotDate,
+    referringDomains,
+    backlinks,
+  });
+  const report = (snapshots: ReturnType<typeof snap>[], config: unknown = {}) => {
+    const input = emptyInput(config);
+    input.referringDomains = { target: "quantumaipartners.com", snapshots };
+    return buildOutcomeReport(input);
+  };
+
+  it("measures the change from the last snapshot before the period", () => {
+    const r = report([snap("2026-11-15", 14), snap("2026-11-01", 9), snap("2026-11-08", 11, 30)]);
+    expect(r.referringDomains).toMatchObject({
+      status: "ok",
+      data: {
+        referringDomains: 14,
+        backlinks: null,
+        snapshotDate: "2026-11-15",
+        start: { snapshotDate: "2026-11-08" },
+        change: 3,
+      },
+    });
+    expect(r.referringDomains.data?.history.map((h) => h.referringDomains)).toEqual([9, 11, 14]);
+    const md = renderOutcomeReportMarkdown(r);
+    expect(md).toContain("14 referring domains on 2026-11-15 (+3 since 2026-11-08).");
+    expect(md).toContain("| 2026-11-15 | 14 | — |");
+  });
+
+  it("claims no change from a single snapshot", () => {
+    const r = report([snap("2026-11-15", 14)]);
+    expect(r.referringDomains.data).toMatchObject({ start: null, change: null });
+    expect(renderOutcomeReportMarkdown(r)).toContain("(no earlier snapshot)");
+  });
+
+  it("does not present an old snapshot as this period's", () => {
+    const on = { discoverability: { capabilities: { referring_domains: true } } };
+    const section = report([snap("2026-11-01", 9)], on).referringDomains;
+    expect(section).toMatchObject({ status: "no_data", data: null });
+    expect(section.note).toMatch(/last one 2026-11-01/);
+    expect(report([]).referringDomains.note).toMatch(/not switched on/);
   });
 });
 
@@ -247,6 +469,8 @@ describe("buildOutcomeReport — no data yet", () => {
       report.rankings,
       report.coreWebVitals,
       report.aiCitations,
+      report.searchConsole,
+      report.referringDomains,
       report.leads,
       report.spend,
     ]) {

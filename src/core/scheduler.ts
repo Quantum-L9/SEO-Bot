@@ -248,6 +248,29 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 60 },
     enabled: false,
   },
+  // ── Search measurement (src/modules/search-measurement) ──────────────────
+  // Both ship DISABLED, and each run proceeds only for a client whose
+  // clientConfig.discoverability.capabilities switch is true: search_performance
+  // (free) and referring_domains (paid, spend-gated). The snapshot runs on Sunday so it
+  // lands inside the ISO week the Monday outcome report closes.
+  {
+    name: "serp:pull-search-console",
+    module: "serp-intelligence",
+    cron: "0 11 * * *",
+    handler: "pullSearchConsole",
+    clientScoped: true,
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 0 },
+    enabled: false,
+  },
+  {
+    name: "links:snapshot-referring-domains",
+    module: "link-building",
+    cron: "0 12 * * 0",
+    handler: "snapshotClientReferringDomains",
+    clientScoped: true,
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 0 },
+    enabled: false,
+  },
   {
     name: "reports:weekly-summary",
     module: "serp-intelligence",

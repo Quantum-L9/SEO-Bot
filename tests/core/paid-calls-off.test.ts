@@ -109,6 +109,7 @@ import { createLlmPort, setLlmPortForTests } from "../../src/llm/index.js";
 import { registerAeoHandlers } from "../../src/modules/aeo-geo/index.js";
 import { registerBehaviorHandlers } from "../../src/modules/behavior-intelligence/index.js";
 import { registerLinkHandlers } from "../../src/modules/link-building/index.js";
+import { registerSearchMeasurementHandlers } from "../../src/modules/search-measurement/index.js";
 import { registerSerpHandlers } from "../../src/modules/serp-intelligence/index.js";
 import { registerVitalsHandlers } from "../../src/modules/web-vitals/index.js";
 import { registerOutcomeReportHandlers } from "../../src/reporting/outcome-report-job.js";
@@ -137,6 +138,7 @@ function registeredHandlers(gated: boolean): Map<string, Handler> {
   registerAeoHandlers(scheduler);
   registerLinkHandlers(scheduler);
   registerBehaviorHandlers(scheduler);
+  registerSearchMeasurementHandlers(scheduler);
   registerPlanExecutorHandlers(scheduler);
   registerMemoryHandlers(scheduler);
   registerIntelligenceHandlers(scheduler);
@@ -220,6 +222,7 @@ const FIXTURES: Record<string, Fixture> = {
     reply: '{"score":0.9}',
     competitors: [{ domain: "rival.example" }],
   },
+  "links:snapshot-referring-domains": { hosts: [DATAFORSEO] },
   "links:process-outreach": {
     hosts: [DEEPSEEK],
     reply: "Hello",
@@ -247,6 +250,7 @@ const UNPAID_JOBS = [
   "vitals:check-all-sources",
   "vitals:verify-discoverability",
   "behavior:pull-engagement",
+  "serp:pull-search-console",
   "memory:promote-measured-outcomes",
   "intel:daily-triage",
   "intel:outcome-attribution",
@@ -271,7 +275,9 @@ async function runJob(name: string, gated: boolean): Promise<void> {
       clientDomain: "client.example",
       clientConfig: {
         targetKeywords: [{ keyword: "metal roofing", priority: "high" }],
-        discoverability: { capabilities: { rank_monitor: true, citation_monitor: true } },
+        discoverability: {
+          capabilities: { rank_monitor: true, citation_monitor: true, referring_domains: true },
+        },
       },
     },
   });
@@ -346,7 +352,7 @@ describe("the process entry point", () => {
     const source = readFileSync("src/index.ts", "utf8");
     expect(source).toContain("const handlers = withPaidCallsSwitch(scheduler);");
     const calls = [...source.matchAll(/^ {2}register\w+Handlers\((\w+)\);$/gm)].map((m) => m[1]);
-    expect(calls).toHaveLength(9);
+    expect(calls).toHaveLength(10);
     expect(new Set(calls)).toEqual(new Set(["handlers"]));
   });
 });

@@ -42,6 +42,14 @@ function input(period: { from: Date; to: Date }): OutcomeReportInput {
       },
     ],
     llmUsage: [],
+    leadAttempts: { status: "no_data", reason: "project_not_mapped" },
+    searchConsole: {
+      property: "https://quantumaipartners.com/",
+      totals: [],
+      topPages: [],
+      topQueries: [],
+    },
+    referringDomains: { target: "quantumaipartners.com", snapshots: [] },
   };
 }
 
@@ -149,13 +157,25 @@ describe("GET /api/reports/clients/:clientId/outcome/latest", () => {
 
 describe("reports:outcome-weekly job", () => {
   it("snapshots the previous closed week for the fanned-out client", async () => {
-    const persist = vi.fn(async () => ({ created: true, report: null }));
-    await runOutcomeReportJob({ data: { clientId: CLIENT } }, () => NOW, persist);
+    const persist = vi.fn(async () => ({ created: true, repaired: [] }));
+    const monday = new Date("2026-11-16T07:00:00Z");
+    await runOutcomeReportJob({ data: { clientId: CLIENT } }, () => monday, persist);
     expect(persist).toHaveBeenCalledWith(
       CLIENT,
       { from: new Date("2026-11-09T00:00:00Z"), to: new Date("2026-11-16T00:00:00Z") },
-      NOW,
+      monday,
+      { repairOnly: false },
     );
+  });
+
+  it("only repairs the same week on other days, unless Monday's own job ran late", async () => {
+    const persist = vi.fn(async () => ({ created: false, repaired: [] }));
+    const week = { from: new Date("2026-11-09T00:00:00Z"), to: new Date("2026-11-16T00:00:00Z") };
+    await runOutcomeReportJob({ data: { clientId: CLIENT } }, () => NOW, persist);
+    expect(persist).toHaveBeenLastCalledWith(CLIENT, week, NOW, { repairOnly: true });
+    const timestamp = Date.parse("2026-11-16T07:00:00Z");
+    await runOutcomeReportJob({ data: { clientId: CLIENT }, timestamp }, () => NOW, persist);
+    expect(persist).toHaveBeenLastCalledWith(CLIENT, week, NOW, { repairOnly: false });
   });
 
   it("does nothing for the un-fanned parent job (no clientId)", async () => {

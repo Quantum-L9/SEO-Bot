@@ -42,6 +42,7 @@ import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
+import { measuredScrollPercent, scrollFraction } from "./scroll-depth.js";
 
 const logger = createModuleLogger("behavior-intelligence");
 
@@ -211,12 +212,14 @@ async function pullEngagementData(job: Job): Promise<void> {
 
   // ─── Store aggregated data ─────────────────────────────────────────────
 
-  for (const row of pageMetrics as unknown as Array<[string, number, number, number, number]>) {
+  for (const row of pageMetrics as unknown as Array<
+    [string, number, number, number, number | null]
+  >) {
     const pagePath = extractPath(row[0]);
     const pageviews = row[1] || 0;
     const uniqueVisitors = row[2] || 0;
     const avgTime = row[3] || 0;
-    const avgScroll = row[4] || 0;
+    const avgScroll = measuredScrollPercent(row[4]);
 
     // Find matching exit/bounce rates
     const exitRow = (exitRates as unknown as Array<[string, number, number, number]>).find(
@@ -273,8 +276,8 @@ async function generateInsights(job: Job): Promise<void> {
   // Compute rankings
   const topByEngagement = [...engagement]
     .sort((a, b) => {
-      const scoreA = (a.avgTimeOnPage || 0) * (a.avgScrollDepth || 0.5);
-      const scoreB = (b.avgTimeOnPage || 0) * (b.avgScrollDepth || 0.5);
+      const scoreA = (a.avgTimeOnPage || 0) * (scrollFraction(a.avgScrollDepth) || 0.5);
+      const scoreB = (b.avgTimeOnPage || 0) * (scrollFraction(b.avgScrollDepth) || 0.5);
       return scoreB - scoreA;
     })
     .slice(0, 5);
@@ -304,7 +307,7 @@ Be specific. Reference actual page paths. Give concrete recommendations.`,
 Industry: ${clientConfig?.industry || "local service"}
 
 TOP ENGAGEMENT PAGES:
-${topByEngagement.map((p) => `${p.pagePath}: ${(p.avgTimeOnPage || 0).toFixed(0)}s avg time, ${((p.avgScrollDepth || 0) * 100).toFixed(0)}% scroll, ${p.totalPageviews} views`).join("\n")}
+${topByEngagement.map((p) => `${p.pagePath}: ${(p.avgTimeOnPage || 0).toFixed(0)}s avg time, ${p.avgScrollDepth === null ? "scroll not measured" : `${p.avgScrollDepth.toFixed(0)}% scroll`}, ${p.totalPageviews} views`).join("\n")}
 
 DEAD ENDS (high exit rate):
 ${deadEnds.map((p) => `${p.pagePath}: ${((p.exitRate || 0) * 100).toFixed(0)}% exit rate, ${p.totalPageviews} views`).join("\n")}

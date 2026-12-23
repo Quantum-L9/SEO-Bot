@@ -25,6 +25,7 @@ import { registerIntelligenceHandlers } from "./intelligence/index.js";
 import { registerAeoHandlers } from "./modules/aeo-geo/index.js";
 import { registerBehaviorHandlers } from "./modules/behavior-intelligence/index.js";
 import { registerLinkHandlers } from "./modules/link-building/index.js";
+import { registerSearchMeasurementHandlers } from "./modules/search-measurement/index.js";
 import { registerSerpHandlers } from "./modules/serp-intelligence/index.js";
 import { registerVitalsHandlers } from "./modules/web-vitals/index.js";
 import { registerOutcomeReportHandlers } from "./reporting/outcome-report-job.js";
@@ -74,6 +75,7 @@ export async function main(): Promise<void> {
   registerAeoHandlers(handlers);
   registerLinkHandlers(handlers);
   registerBehaviorHandlers(handlers);
+  registerSearchMeasurementHandlers(handlers);
   registerPlanExecutorHandlers(handlers);
   registerMemoryHandlers(handlers);
   registerIntelligenceHandlers(handlers);

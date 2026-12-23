@@ -31,6 +31,7 @@ import {
 import {
   createSubmissionAdapters,
   type SearchSubmissionAdapter,
+  type SubmissionMechanism,
 } from "../../services/search-submission.js";
 import {
   type SubmissionReceipt,
@@ -38,6 +39,10 @@ import {
   submitChangedPages,
 } from "../../services/submission-ledger.js";
 import { productionSubmissionReceiptStore } from "../../services/submission-receipt-store.js";
+import {
+  type HostClaim,
+  verifyPropertyOwnership,
+} from "../search-measurement/property-ownership.js";
 import {
   capabilityGate,
   notifyVerificationOutcome,
@@ -50,6 +55,8 @@ const logger = createModuleLogger("discoverability-serp");
 
 export const SUBMIT_FOR_INDEXING_JOB = "serp:submit-for-indexing";
 export const RANK_MONITOR_JOB = "serp:discoverability-rank-monitor";
+
+const GOOGLE: SubmissionMechanism = "google_search_console_sitemaps";
 
 export interface RankObservation {
   keyword: string;
@@ -158,13 +165,15 @@ export interface SubmitDeps {
   store?: SubmissionReceiptStore | null;
   adapters?: SearchSubmissionAdapter[];
   verifier?: VerifierDeps;
+  ownedByAnother?: (claim: HostClaim) => Promise<boolean>;
   now?: () => Date;
 }
 
 /**
  * Verifies first and submits only a site that passes, then only its new or
  * changed URLs (src/services/submission-ledger.ts). Without a durable receipt
- * store nothing is submitted.
+ * store nothing is submitted. Nothing is written to a Search Console property
+ * that is not the client's own; the other search engines still get the URLs.
  */
 export async function submitVerifiedSite(
   job: Job,
@@ -199,12 +208,26 @@ export async function submitVerifiedSite(
     const signature = report.pageSignatures[url];
     return signature ? [{ url, signature }] : [];
   });
+  const property = outcome.spec.search_console_property ?? `${report.origin}/`;
+  const ownership = await verifyPropertyOwnership(
+    property,
+    { id: clientId, domain: clientDomain, config: clientConfig },
+    deps.ownedByAnother,
+  );
+  if (!ownership.owned) {
+    logger.warn(
+      { clientId, engine: GOOGLE, reason: ownership.reason },
+      "Submission to Google skipped: the Search Console property is not the client's",
+    );
+  }
+  const adapters =
+    deps.adapters ?? createSubmissionAdapters({ ...config, NODE_ENV: process.env.NODE_ENV });
   const receipts = await submitChangedPages(
     {
       clientId,
       siteUrl: report.origin,
       sitemapUrl: report.sitemapFiles[0] ?? null,
-      searchConsoleProperty: outcome.spec.search_console_property,
+      searchConsoleProperty: property,
       pages,
       verification: {
         contractVersion: report.contractVersion,
@@ -214,7 +237,7 @@ export async function submitVerifiedSite(
       maxUrls: config.SEARCH_SUBMISSION_MAX_URLS,
       dryRun: process.env.NODE_ENV === "test" || config.SEARCH_SUBMISSION_DRY_RUN,
     },
-    deps.adapters ?? createSubmissionAdapters({ ...config, NODE_ENV: process.env.NODE_ENV }),
+    ownership.owned ? adapters : adapters.filter((adapter) => adapter.mechanism !== GOOGLE),
     store,
     deps.now,
   );

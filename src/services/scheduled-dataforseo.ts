@@ -53,12 +53,14 @@ function ledgerClientId(clientId: string, clientConfig: unknown): string {
 export function scheduledDataForSeo(
   job: { clientId: string; clientConfig?: unknown },
   jobName: string,
+  ledger: { dir?: string; now?: () => Date } = {},
 ): DataForSeoClient {
   return new DataForSeoClient(
     undefined,
     dataForSeoSpendGate({
       clientId: ledgerClientId(job.clientId, job.clientConfig),
-      buildId: scheduledRunId(jobName),
+      buildId: scheduledRunId(jobName, ledger.now?.()),
+      ...ledger,
     }),
   );
 }

@@ -33,6 +33,7 @@ export const PAID_JOBS: ReadonlySet<string> = new Set([
   "aeo:discoverability-citation-monitor",
   "links:discover-prospects",
   "links:process-outreach",
+  "links:snapshot-referring-domains",
   "behavior:generate-insights",
   "intel:synthesize-plans",
 ]);

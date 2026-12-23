@@ -48,9 +48,13 @@ const MIGRATIONS = readdirSync(join(process.cwd(), "drizzle"))
 
 /** Relations named after FROM or JOIN, schema-qualified or not. */
 function relationsIn(sql: string): string[] {
-  return [...sql.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+(?:\.[a-z_]+)?)/gi)]
-    .map((match) => match[1].toLowerCase())
-    .filter((name) => name !== "group" && name !== "order");
+  return (
+    [...sql.matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+(?:\.[a-z_]+)?)/gi)]
+      .map((match) => match[1].toLowerCase())
+      // The catalog is Postgres' own; no migration creates it.
+      .filter((name) => name !== "group" && name !== "order")
+      .filter((name) => !name.startsWith("information_schema."))
+  );
 }
 
 describe("the pack is read-only", () => {
@@ -210,7 +214,7 @@ describe("INTEL-06 matches the proposal-only job", () => {
 describe("every invariant is phrased so that rows mean a violation", () => {
   it("gives each one an id, a title and a stated meaning", () => {
     for (const invariant of INVARIANTS) {
-      expect(invariant.id, invariant.title).toMatch(/^(INTEL|REPORT)-\d{2}$/);
+      expect(invariant.id, invariant.title).toMatch(/^(INTEL|REPORT|SCHEMA)-\d{2}$/);
       expect(invariant.title.length).toBeGreaterThan(10);
       // The meaning is what an operator reads at 3am to decide whether this
       // matters. A check without one is a number nobody can act on.
