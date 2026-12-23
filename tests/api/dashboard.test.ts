@@ -288,7 +288,12 @@ describe("approvals page — proposal-only records", () => {
   it("offers no acknowledge control on a row that is not proposal-only", async () => {
     const html = await render(proposalRow({ metadata: { keyword: "roofing" } }));
     expect(html).not.toContain("Acknowledge");
-    expect(html).not.toContain("/dashboard/approve/");
+  });
+
+  it("offers one plain approve control on a held action that carries no options", async () => {
+    const html = await render(proposalRow({ metadata: { keyword: "roofing" }, options: null }));
+    expect(html.match(/action="\/dashboard\/approve\/p1"/g)).toHaveLength(1);
+    expect(html).toContain(">Approve</button>");
   });
 
   it("records the acknowledgement when the form is posted", async () => {

@@ -613,3 +613,29 @@ describe("DataForSeoClient partial task results (40106)", () => {
     ]);
   });
 });
+
+describe("DataForSeoClient.getBacklinkProfile", () => {
+  it("reads the documented `backlinks` total", async () => {
+    const result = [{ backlinks: 1840, referring_domains: 96, rank: 212 }];
+    post.mockResolvedValueOnce({
+      data: { status_code: 20000, tasks: [{ status_code: 20000, result }] },
+    });
+    await expect(new DataForSeoClient().getBacklinkProfile("example.test")).resolves.toEqual({
+      totalBacklinks: 1840,
+      referringDomains: 96,
+      domainRating: 212,
+    });
+  });
+
+  it("throws on a failed task instead of reporting a site with no backlinks", async () => {
+    post.mockResolvedValueOnce({
+      data: {
+        status_code: 20000,
+        tasks: [{ status_code: 40501, status_message: "Invalid Field.", result: null }],
+      },
+    });
+    await expect(new DataForSeoClient().getBacklinkProfile("example.test")).rejects.toThrow(
+      DataForSeoTaskError,
+    );
+  });
+});

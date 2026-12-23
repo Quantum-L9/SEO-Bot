@@ -847,6 +847,14 @@ function renderAcknowledgeForm(actionId: string): string {
           </form>`;
 }
 
+/** An action held for approval that carries no options still needs one way to approve it. */
+function renderApproveForm(actionId: string): string {
+  return `
+          <form method="POST" action="/dashboard/approve/${encodeURIComponent(actionId)}">
+            <button type="submit" class="btn btn-approve">Approve</button>
+          </form>`;
+}
+
 const PROPOSAL_ONLY_NOTICE = `
         <p style="margin: 12px 0; color: #93c5fd;"><strong>Proposal only.</strong> Acknowledging records that you accept this proposal and clears it from this queue. SEO-Bot changes nothing on the site: the change is made by Website-Bot.</p>`;
 
@@ -908,6 +916,7 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
         ${proposal ? PROPOSAL_ONLY_NOTICE : ""}
         <div style="margin-top: 16px; display: flex; gap: 8px;">
           ${proposal ? renderAcknowledgeForm(a.id) : ""}
+          ${!proposal && options.length === 0 ? renderApproveForm(a.id) : ""}
           ${options
             .map(
               (o: DashboardOptionRow) => `

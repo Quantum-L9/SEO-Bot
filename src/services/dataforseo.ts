@@ -440,7 +440,7 @@ interface DataForSeoTaskResult {
   items?: DataForSeoSerpItem[];
   item_types?: string[];
   datetime?: string;
-  total_backlinks?: number;
+  backlinks?: number;
   referring_domains?: number;
   rank?: number;
 }
@@ -824,6 +824,7 @@ export class DataForSeoClient {
     return { position, url, serpFeatures, competitors };
   }
 
+  /** A domain's backlink totals. A failed task throws; it is never "no backlinks". */
   async getBacklinkProfile(domain: string): Promise<{
     totalBacklinks: number;
     referringDomains: number;
@@ -836,9 +837,16 @@ export class DataForSeoClient {
       },
     ]);
 
-    const data = result.tasks?.[0]?.result?.[0] || {};
+    const task = result.tasks?.[0];
+    if (task?.status_code !== undefined && task.status_code !== 20000) {
+      throw new DataForSeoTaskError(
+        `DataForSEO task error for the backlink summary of "${domain}": ${task.status_message ?? "unknown"} (status ${task.status_code})`,
+        task.status_code,
+      );
+    }
+    const data = task?.result?.[0] ?? {};
     return {
-      totalBacklinks: data.total_backlinks || 0,
+      totalBacklinks: data.backlinks || 0,
       referringDomains: data.referring_domains || 0,
       domainRating: data.rank || 0,
     };
