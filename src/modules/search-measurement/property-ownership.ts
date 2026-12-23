@@ -55,7 +55,8 @@ function propertyHost(property: string): { host: string; coversSubdomains: boole
   if (!/^https?:\/\//i.test(property)) return null;
   try {
     const url = new URL(property);
-    if (url.username || url.password || url.port) return null;
+    // Neither a port nor user information ("user@host") belongs in a property.
+    if (url.host !== url.hostname || /^[^/]*\/\/[^/?#\\]*@/.test(property)) return null;
     return { host: url.hostname.replace(/\.$/, ""), coversSubdomains: false };
   } catch {
     return null;
