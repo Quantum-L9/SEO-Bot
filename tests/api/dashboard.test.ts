@@ -345,7 +345,7 @@ describe("approvals page — proposal-only records", () => {
     const html = await render(
       proposalRow({
         triggeredBy: "intelligence:keyword_recovery:fp1",
-        metadata: { proposalOnly: true, follow_up_queued: true },
+        metadata: { proposalOnly: true, follow_up: { status: "queued" } },
       }),
     );
     expect(html).toContain("was already queued when this was proposed");

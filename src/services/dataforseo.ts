@@ -26,7 +26,9 @@
  */
 
 import axios from "axios";
+import { BudgetExhaustedError } from "../build-intelligence/deepseek-llm.js";
 import { getConfig } from "../core/config.js";
+import { paidCallsOff } from "../core/paid-calls.js";
 
 /** A single organic SERP result, normalized for ranking-truth consumers. */
 export interface OrganicSerpItem {
@@ -548,9 +550,15 @@ export class DataForSeoClient {
 
   /**
    * Every HTTP call, retries included, is reserved at its price-table estimate
-   * before it is sent; a refusal propagates as is and nothing is dispatched.
+   * before it is sent; a refusal propagates as is and nothing is dispatched. A
+   * client built without a ledger (a manual script) still obeys the off switch.
    */
   private reserveCall(endpoint: string, data: unknown[]): string | undefined {
+    if (paidCallsOff()) {
+      throw new BudgetExhaustedError(
+        "Paid provider calls are off (DAILY_SPEND_CAP=0): builds and paid jobs are refused until it is changed; not dispatched",
+      );
+    }
     return this.spend?.reserve(endpoint, estimateDataForSeoCostUsd(endpoint, data));
   }
 

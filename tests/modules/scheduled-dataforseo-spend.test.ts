@@ -630,6 +630,24 @@ describe("backlink figures that could not be read", () => {
     expect(state.sendAlert.mock.calls[0]?.[0].message).toContain("40204");
   });
 
+  it.each([
+    ["an account refusal", { data: { status_code: 40204, status_message: "Access denied." } }],
+    ["a transport failure", new Error("socket closed")],
+  ])("ends the keyword on %s, so it buys no LLM call", async (_name, answer) => {
+    const respond = state.post.getMockImplementation();
+    state.post.mockImplementation(async (url: string, body: unknown) => {
+      if (!url.endsWith("/backlinks/summary/live")) return respond?.(url, body);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    state.extractJson.mockResolvedValue(SCORES);
+    await run("serp:competitor-analysis", {
+      targetKeywords: keywords(["a", "b"], "high"),
+    }).catch(() => undefined);
+    expect(state.extractJson).not.toHaveBeenCalled();
+    expect(storedGaps()).toEqual([]);
+  });
+
   it("treats a successful but empty answer as unknown, and one failed side as no comparison", async () => {
     withBacklinks({
       "client.example": { status_code: 20000, result: [{}] },

@@ -112,6 +112,7 @@ import { registerLinkHandlers } from "../../src/modules/link-building/index.js";
 import { registerSerpHandlers } from "../../src/modules/serp-intelligence/index.js";
 import { registerVitalsHandlers } from "../../src/modules/web-vitals/index.js";
 import { registerOutcomeReportHandlers } from "../../src/reporting/outcome-report-job.js";
+import { DataForSeoClient } from "../../src/services/dataforseo.js";
 import { registerMemoryHandlers } from "../../src/services/memory.js";
 import { registerPlanExecutorHandlers } from "../../src/services/plan-executor.js";
 
@@ -388,6 +389,16 @@ describe("DAILY_SPEND_CAP=0", () => {
     expect(reads).toBeGreaterThan(0);
     expect(state.hosts).toContain(DATAFORSEO);
     expect(state.hosts).not.toContain(HUNTER);
+  });
+
+  it("refuses a DataForSEO client built without a ledger, as the manual scripts do", async () => {
+    const lookup = () => new DataForSeoClient().getBacklinkProfile("a.example");
+    await lookup();
+    expect(state.hosts).toEqual([DATAFORSEO]);
+    state.hosts = [];
+    state.config.DAILY_SPEND_CAP = 0;
+    await expect(lookup()).rejects.toThrow(/DAILY_SPEND_CAP=0/);
+    expect(state.hosts).toEqual([]);
   });
 
   it("refuses a build's calls too, priced or not, and says why", async () => {

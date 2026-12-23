@@ -29,7 +29,7 @@ import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
-import type { DataForSeoClient } from "../../services/dataforseo.js";
+import { type DataForSeoClient, DataForSeoTaskError } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import {
   capScheduledKeywords,
@@ -249,19 +249,11 @@ type BacklinkFigures = Omit<
   "observed"
 >;
 
-/** The provider's own status for a failed call, or the error's name when it has none. */
-function providerStatus(error: unknown): string {
-  const e = error as { status?: unknown; providerStatus?: unknown; httpStatus?: unknown };
-  if (typeof e?.status === "number") return `status ${e.status}`;
-  if (typeof e?.providerStatus === "number") return `status ${e.providerStatus}`;
-  if (typeof e?.httpStatus === "number") return `HTTP ${e.httpStatus}`;
-  return error instanceof Error ? error.name : "unknown error";
-}
-
 /**
- * Backlink lookups of one run. A lookup that failed, or that answered without
- * figures, is unknown (null), so the rest of the keyword's paid evidence is still
- * scored. A spend refusal is passed on.
+ * Backlink lookups of one run. A lookup whose task failed, or that answered
+ * without figures, is unknown (null), so the rest of the keyword's paid evidence is
+ * still scored. Every other failure (transport, account, spend refusal) is passed
+ * on and ends the keyword before any LLM call is bought for it.
  */
 class BacklinkLookups {
   private lookups = 0;
@@ -277,9 +269,9 @@ class BacklinkLookups {
       if (observed) return figures;
       reason = "empty answer";
     } catch (error: unknown) {
-      if (isSpendRefusal(error)) throw error;
+      if (!(error instanceof DataForSeoTaskError)) throw error;
       this.lookups++;
-      reason = providerStatus(error);
+      reason = `status ${error.status ?? "unknown"}`;
     }
     this.unknown.push(reason);
     return null;
