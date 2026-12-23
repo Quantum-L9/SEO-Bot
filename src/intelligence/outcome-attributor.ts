@@ -13,9 +13,10 @@
  *
  * An SEO change has no observable effect at the moment it ships. It has a
  * baseline window before and a measurement window after, and "did it work?" is
- * only a real question once both windows have closed. So every executed action
- * opens an experiment, and a separate scheduled pass measures the ones whose
- * window has ended.
+ * only a real question once both windows have closed. So every action that took
+ * effect opens an experiment, and a separate scheduled pass measures the ones
+ * whose window has ended. A change to the client's site takes effect when
+ * Website-Bot releases it, never when it was proposed or approved.
  *
  * Results land on the EXISTING `action_outcomes` row (measuredAt / success /
  * learnings). That is not incidental: `src/services/memory.ts` already promotes
@@ -25,10 +26,11 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
+import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
 
 const logger = createModuleLogger("intelligence:attribution");
@@ -69,6 +71,9 @@ export interface MetricComparison {
   readonly delta: number | null;
   readonly sampleCountBaseline: number;
   readonly sampleCountMeasured: number;
+  /** Checks that read the results and did not find the client in them. No average includes them. */
+  readonly unrankedBaseline?: number;
+  readonly unrankedMeasured?: number;
 }
 
 export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconclusive";
@@ -80,6 +85,11 @@ export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconcl
  * position 9) and false for citation rate. Thin samples return `inconclusive`
  * rather than a verdict — recording "it worked" off two data points would poison
  * the memory the next cycle reasons from, which is worse than recording nothing.
+ *
+ * An unranked check has no position, so an average leaves it out: a page that fell
+ * out of the results on most days can still average better on the rest. Unranked
+ * checks after the change therefore allow no verdict, and unranked checks before it
+ * allow only `improved` (the real baseline was worse than its average).
  */
 export function judgeComparison(
   comparison: MetricComparison,
@@ -93,13 +103,15 @@ export function judgeComparison(
   ) {
     return "inconclusive";
   }
+  if ((comparison.unrankedMeasured ?? 0) > 0) return "inconclusive";
   if (baseline === 0) return measured === 0 ? "unchanged" : "inconclusive";
 
   const relative = (measured - baseline) / Math.abs(baseline);
-  if (Math.abs(relative) < options.minRelativeChange) return "unchanged";
-
-  const improved = options.lowerIsBetter ? relative < 0 : relative > 0;
-  return improved ? "improved" : "declined";
+  const changed = Math.abs(relative) >= options.minRelativeChange;
+  const improved = changed && (options.lowerIsBetter ? relative < 0 : relative > 0);
+  if (improved) return "improved";
+  if ((comparison.unrankedBaseline ?? 0) > 0) return "inconclusive";
+  return changed ? "declined" : "unchanged";
 }
 
 const METRIC_RULES: Readonly<
@@ -133,8 +145,16 @@ export function summarizeExperiment(input: {
     case "unchanged":
       return `NO EFFECT: ${input.hypothesis} ${input.targetMetric} on ${input.entityId} was flat: ${numbers}. The remedy is not the lever for this symptom.`;
     default:
-      return `INCONCLUSIVE: ${input.targetMetric} on ${input.entityId} had too little data to judge (${numbers}). No learning recorded.`;
+      return `INCONCLUSIVE: ${input.targetMetric} on ${input.entityId} ${whyInconclusive(input.comparison)} (${numbers}). No learning recorded.`;
   }
+}
+
+function whyInconclusive(comparison: MetricComparison): string {
+  const before = comparison.unrankedBaseline ?? 0;
+  const after = comparison.unrankedMeasured ?? 0;
+  return before + after > 0
+    ? `was not in the results on ${before} check(s) before and ${after} after, so its average cannot be compared`
+    : "had too little data to judge";
 }
 
 function round(value: number): number {
@@ -154,12 +174,14 @@ async function compareMetric(
   const expression = {
     serp_position: sql`
       SELECT
-        avg(position) FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline,
-        count(*)      FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_samples,
-        avg(position) FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured,
-        count(*)      FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_samples
+        avg(position)   FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline,
+        count(position) FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_samples,
+        count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_unranked,
+        avg(position)   FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured,
+        count(position) FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_samples,
+        count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_unranked
       FROM serp_rankings
-      WHERE client_id = ${clientId}::uuid AND keyword = ${entityId} AND position IS NOT NULL
+      WHERE client_id = ${clientId}::uuid AND keyword = ${entityId}
     `,
     page_exit_rate: sql`
       SELECT
@@ -194,6 +216,8 @@ async function compareMetric(
     delta: baseline !== null && measured !== null ? measured - baseline : null,
     sampleCountBaseline: asNumber(row.baseline_samples) ?? 0,
     sampleCountMeasured: asNumber(row.measured_samples) ?? 0,
+    unrankedBaseline: asNumber(row.baseline_unranked) ?? 0,
+    unrankedMeasured: asNumber(row.measured_unranked) ?? 0,
   };
 }
 
@@ -201,20 +225,31 @@ async function compareMetric(
 
 export interface OpenExperimentInput {
   readonly clientId: string;
+  /** Null when no decision stands behind the action (a surpass-plan proposal). */
   readonly decisionId: string | null;
   readonly actionOutcomeId: string | null;
   readonly hypothesis: string;
   readonly targetMetric: TargetMetric;
   readonly entityType: string;
   readonly entityId: string;
+  /** The release instant: when the action took effect. */
   readonly executedAt: Date;
+  /** The release that shipped it. Kept on the row: one release, one experiment. */
+  readonly releaseContractId: string;
   readonly baselineDays: number;
   readonly measurementDays: number;
 }
 
-/** Open the attribution window for an action that has just been executed. */
-export async function openExperiment(input: OpenExperimentInput): Promise<string> {
-  const db = getDb();
+/**
+ * Open the attribution window around the instant an action took effect.
+ *
+ * Pass `db` a transaction to commit the window together with the caller's own
+ * writes; by default it is written on the shared connection.
+ */
+export async function openExperiment(
+  input: OpenExperimentInput,
+  db: Pick<ReturnType<typeof getDb>, "insert"> = getDb(),
+): Promise<string> {
   const windows = buildWindows(input.executedAt, input.baselineDays, input.measurementDays);
 
   const [row] = await db
@@ -232,6 +267,7 @@ export async function openExperiment(input: OpenExperimentInput): Promise<string
       measurementStart: windows.measurementStart,
       measurementEnd: windows.measurementEnd,
       status: "measuring",
+      result: { release_contract_id: input.releaseContractId },
     })
     .returning({ id: schema.intelligenceExperiments.id });
 
@@ -260,6 +296,127 @@ export interface MeasuredExperiment {
   readonly opportunityStatus: OpportunityStatus | null;
 }
 
+/** The release an experiment row belongs to, to carry over when `result` is rewritten. */
+function releaseOf(result: unknown): { release_contract_id?: string } {
+  const id = (result as { release_contract_id?: unknown } | null)?.release_contract_id;
+  return typeof id === "string" ? { release_contract_id: id } : {};
+}
+
+/**
+ * Apply a verdict to every opportunity the experiment speaks for.
+ *
+ * One release can ship several proposals that aim at the same metric and entity.
+ * They share one experiment, whose `decision_id` names only the proposal that
+ * opened it; the others point at it from `metadata.experiment_id`. Without them,
+ * a problem that was measured fixed would stay `actioned` until it expired.
+ */
+async function applyVerdictToCovered(
+  experiment: { id: string; clientId: string; decisionId: string | null },
+  verdict: ExperimentVerdict,
+): Promise<{ opportunityId: string; status: OpportunityStatus } | null> {
+  const covered = await getDb()
+    .select({ id: schema.intelligenceDecisions.id })
+    .from(schema.intelligenceDecisions)
+    .innerJoin(schema.actionLog, eq(schema.actionLog.id, schema.intelligenceDecisions.actionLogId))
+    .where(
+      and(
+        eq(schema.actionLog.clientId, experiment.clientId),
+        sql`${schema.actionLog.metadata} ->> 'experiment_id' = ${experiment.id}`,
+      ),
+    );
+
+  let first: { opportunityId: string; status: OpportunityStatus } | null = null;
+  for (const decisionId of new Set([experiment.decisionId, ...covered.map((row) => row.id)])) {
+    const transition = await applyVerdictToOpportunity(decisionId, verdict);
+    first ??= transition;
+  }
+  return first;
+}
+
+/**
+ * Close, without a verdict, windows opened for an action that never took effect,
+ * and put the action back where approval and release still work.
+ *
+ * Nothing opens such a window any more, but windows opened when a proposal was
+ * logged or approved are still counting down, and each would end in a verdict on
+ * a change nobody shipped or a mail nobody sent — promoted to governed memory if
+ * the number happened to move the right way.
+ *
+ * Their action rows read as executed, and the sweep reads only unclaimed approved
+ * rows, so closing the window alone would strand them: a release stamped later
+ * would never be measured. An `auto_executed` row goes back to the approval
+ * queue, because nobody ever approved it; an approved one keeps its approval.
+ * The opportunity stays `actioned`: its remedy is once more a live proposal.
+ */
+async function reopenUnreleasedActions(now: Date): Promise<void> {
+  const { actionLog, intelligenceDecisions, intelligenceExperiments } = schema;
+  const learnings =
+    "INCONCLUSIVE: the action this window was opened for never took effect. No learning recorded.";
+  const tookEffect = sql`(${requiresSiteReleaseSql(actionLog.action, actionLog.metadata)}
+    AND ${releaseConfirmedSql(actionLog, now)})`;
+
+  const closed = await getDb().transaction(async (tx) => {
+    const windows = await tx
+      .update(intelligenceExperiments)
+      .set({ status: "inconclusive", result: { verdict: "inconclusive", learnings } })
+      .where(
+        and(
+          eq(intelligenceExperiments.status, "measuring"),
+          sql`EXISTS (
+            SELECT 1
+            FROM ${intelligenceDecisions}
+            JOIN ${actionLog} ON ${actionLog.id} = ${intelligenceDecisions.actionLogId}
+            WHERE ${intelligenceDecisions.id} = ${intelligenceExperiments.decisionId}
+              AND NOT ${tookEffect}
+          )`,
+        ),
+      )
+      .returning({ decisionId: intelligenceExperiments.decisionId });
+
+    const decisionIds = windows.flatMap((row) => row.decisionId ?? []);
+    if (decisionIds.length === 0) return 0;
+
+    await tx
+      .update(actionLog)
+      .set({
+        status: sql`CASE WHEN ${actionLog.status} = 'auto_executed'
+          THEN 'pending_approval' ELSE ${actionLog.status} END`,
+        executedAt: null,
+        executionResult: null,
+        // The keys a site-change proposal carries today, for a row written before
+        // it carried them: the approvals page needs `proposalOnly` to offer an
+        // approval at all. What the row already says wins.
+        metadata: sql`CASE WHEN ${requiresSiteReleaseSql(actionLog.action, actionLog.metadata)}
+          THEN jsonb_build_object(
+            'proposalOnly', true,
+            'keyword', ${actionLog.metadata} -> 'target_keyword',
+            'clientUrl', ${actionLog.metadata} -> 'target_url'
+          ) || coalesce(${actionLog.metadata}, '{}'::jsonb)
+          ELSE ${actionLog.metadata} END`,
+      })
+      .where(
+        and(
+          sql`NOT ${tookEffect}`,
+          inArray(
+            actionLog.id,
+            tx
+              .select({ id: sql<string>`${intelligenceDecisions.actionLogId}` })
+              .from(intelligenceDecisions)
+              .where(inArray(intelligenceDecisions.id, decisionIds)),
+          ),
+        ),
+      );
+    return windows.length;
+  });
+
+  if (closed > 0) {
+    logger.warn(
+      { closed },
+      "Attribution windows closed: action never took effect, returned for approval or release",
+    );
+  }
+}
+
 /**
  * Measure every experiment whose window has closed.
  *
@@ -268,6 +425,7 @@ export interface MeasuredExperiment {
  */
 export async function measureDueExperiments(now: Date = new Date()): Promise<MeasuredExperiment[]> {
   const db = getDb();
+  await reopenUnreleasedActions(now);
 
   const due = await db
     .select()
@@ -308,7 +466,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         .update(schema.intelligenceExperiments)
         .set({
           status: verdict === "inconclusive" ? "inconclusive" : "measured",
-          result: { verdict, comparison, learnings },
+          result: { ...releaseOf(experiment.result), verdict, comparison, learnings },
         })
         .where(eq(schema.intelligenceExperiments.id, experiment.id));
 
@@ -337,7 +495,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       // allowed to see it again. A failure here is logged, not thrown: the
       // measurement is already recorded and losing the transition must not undo
       // it or abort the remaining experiments.
-      const transition = await applyVerdictToOpportunity(experiment.decisionId, verdict).catch(
+      const transition = await applyVerdictToCovered(experiment, verdict).catch(
         (error: unknown) => {
           logger.error(
             {
@@ -366,7 +524,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       logger.error({ experimentId: experiment.id, err: message }, "Experiment measurement failed");
       await db
         .update(schema.intelligenceExperiments)
-        .set({ status: "error", result: { error: message } })
+        .set({ status: "error", result: { ...releaseOf(experiment.result), error: message } })
         .where(eq(schema.intelligenceExperiments.id, experiment.id))
         .catch(() => undefined);
     }

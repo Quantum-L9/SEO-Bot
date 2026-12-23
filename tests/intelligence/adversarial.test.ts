@@ -195,7 +195,16 @@ function seed(options: { openFingerprints?: { fingerprint: string }[] } = {}): v
     },
   ]);
   db.selectQueue = [
-    [{ id: CLIENT, industry: "roofing", state: "TX", active: true }],
+    [
+      {
+        id: CLIENT,
+        domain: "client.example",
+        config: {},
+        industry: "roofing",
+        state: "TX",
+        active: true,
+      },
+    ],
     [], // nothing suppressed
     [], // opportunity ids
     options.openFingerprints ?? [], // open opportunity fingerprints
@@ -351,17 +360,16 @@ describe("the queue becomes unreachable after the decision is written", () => {
     expect(failed).toHaveLength(1);
   });
 
-  it("leaves a measurement window that resolves itself rather than a false success", async () => {
+  it("leaves the proposal on record and no measurement of work that never ran", async () => {
     seed();
     addJob.mockRejectedValue(new Error("Redis connection lost"));
     await expect(runClientTriage(CLIENT, "cron", scheduler)).rejects.toThrow();
 
-    // The outcome row and experiment were written before the enqueue, so the
-    // window is open for work that never ran. That is deliberate and it is
-    // self-correcting: the attribution sweep will measure no change, and an
-    // `unchanged` verdict REOPENS the opportunity (C3) instead of closing it.
-    // The alternative — no window — would leave the failure invisible.
-    expect(rowsFor("action_outcomes").length).toBeGreaterThan(0);
+    // The remedy is a site change, so nothing has happened to measure. The
+    // failure is visible in the failed run and in the proposal still waiting.
+    expect(rowsFor("action_log")[0].status).toBe("pending_approval");
+    expect(rowsFor("action_outcomes")).toHaveLength(0);
+    expect(rowsFor("experiments")).toHaveLength(0);
   });
 });
 

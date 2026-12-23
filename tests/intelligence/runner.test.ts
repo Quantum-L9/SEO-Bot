@@ -22,6 +22,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const CLIENT = "3f1b0c4e-8a2d-4f6b-9c1e-2a7d5b3e9f04";
+const CLIENT_CONFIG = { targetKeywords: [{ keyword: "roofing austin" }] };
 
 /** Identifiable table handles so the mock can tell inserts apart. */
 const tables = vi.hoisted(() => ({
@@ -129,6 +130,8 @@ vi.mock("../../src/core/database/index.js", () => {
 const rollout = vi.hoisted(() => ({
   mode: "route_safe" as string,
   allowOutreachRouting: false,
+  /** Overrides for the config below. */
+  config: {} as Record<string, unknown>,
 }));
 
 vi.mock("../../src/core/config.js", () => ({
@@ -152,6 +155,7 @@ vi.mock("../../src/core/config.js", () => ({
     INTELLIGENCE_LLM_PLANNING_ENABLED: false,
     INTELLIGENCE_ALLOW_OUTREACH_ROUTING: rollout.allowOutreachRouting,
     INTELLIGENCE_ALLOW_SITE_MUTATION: false,
+    ...rollout.config,
   }),
 }));
 
@@ -159,9 +163,30 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 
+/** When active, triage's one opportunity is a keyword-targeted outreach batch. */
+const outreach = vi.hoisted(() => ({ active: false }));
+
+vi.mock("../../src/intelligence/opportunity-scorer.js", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../src/intelligence/opportunity-scorer.js")>();
+  return {
+    ...original,
+    buildOpportunities: (signals: never) => {
+      const built = original.buildOpportunities(signals);
+      if (!outreach.active) return built;
+      return {
+        ...built,
+        opportunities: built.opportunities.map((opportunity) => ({
+          ...opportunity,
+          opportunityType: "link_outreach_batch",
+        })),
+      };
+    },
+  };
+});
+
 import { isBullMqSafeJobId } from "../../src/core/job-id.js";
-import { attributionEntity, runClientTriage } from "../../src/intelligence/runner.js";
-import type { ScoredOpportunity } from "../../src/intelligence/types.js";
+import { runClientTriage } from "../../src/intelligence/runner.js";
 
 const addJob = vi.fn().mockResolvedValue(undefined);
 const scheduler = { addJob } as unknown as never;
@@ -183,6 +208,9 @@ beforeEach(() => {
   // Reset the rung between tests so one that raises or lowers it cannot leak.
   rollout.mode = "route_safe";
   rollout.allowOutreachRouting = false;
+  outreach.active = false;
+  rollout.config = {};
+  vi.unstubAllEnvs();
 });
 
 /**
@@ -214,12 +242,113 @@ function seedCompoundCase(): void {
   ]);
 
   db.selectQueue = [
-    [{ id: CLIENT, industry: "roofing", state: "TX", active: true }], // client lookup
+    [
+      {
+        id: CLIENT,
+        domain: "client.example",
+        config: CLIENT_CONFIG,
+        industry: "roofing",
+        state: "TX",
+        active: true,
+      },
+    ], // client lookup
     [], // recent fingerprints (nothing suppressed)
     [{ id: "opportunity-row-1", fingerprint: undefined }], // loadOpportunityIds — patched below
     [], // open opportunity fingerprints
   ];
 }
+
+/** Outreach with its routing switched on: the most a mode and its flag can grant. */
+function seedOutreachCase(): void {
+  rollout.mode = "full";
+  rollout.allowOutreachRouting = true;
+  seedCompoundCase();
+  outreach.active = true;
+}
+
+describe("runClientTriage — a site change is not done when it is proposed", () => {
+  it("opens no outcome and no window for a site change the policy allowed", async () => {
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(summary.proposals).toBe(1);
+    expect(rowsFor("action_outcomes")).toHaveLength(0);
+    expect(rowsFor("experiments")).toHaveLength(0);
+  });
+
+  it("logs it as a proposal the operator can acknowledge, never as executed", async () => {
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    const [logged] = rowsFor("action_log");
+    expect(logged.status).toBe("pending_approval");
+    expect(logged.metadata).toMatchObject({
+      proposalOnly: true,
+      keyword: "roofing austin",
+      clientUrl: "/roofing",
+    });
+    expect(summary.autoExecuted).toBe(0);
+    expect(summary.queuedForApproval).toBe(1);
+  });
+
+  it("still queues the analysis job that prepares the change", async () => {
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+    expect(summary.jobsQueued).toBe(1);
+  });
+
+  it("records outreach as a proposal too, because nothing here sends it", async () => {
+    // Holds whether the execution policy allows outreach or requires approval:
+    // `links:process-outreach` drafts pitches, so neither makes it executed.
+    seedOutreachCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(summary.proposals).toBe(1);
+    expect(summary.autoExecuted).toBe(0);
+    const [logged] = rowsFor("action_log");
+    expect(logged.action).toBe("outreach_email_send");
+    expect(logged.status).toBe("pending_approval");
+    // Not a site change, so it does not claim Website-Bot will make it.
+    expect(logged.metadata).not.toHaveProperty("proposalOnly");
+    expect(rowsFor("action_outcomes")).toHaveLength(0);
+    expect(rowsFor("experiments")).toHaveLength(0);
+  });
+});
+
+describe("runClientTriage — DAILY_SPEND_CAP", () => {
+  it("proposes no paid work and queues no job at 0", async () => {
+    rollout.config = { DAILY_SPEND_CAP: 0 };
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(rowsFor("decisions")[0].decision).toBe("defer_budget");
+    expect(summary.proposals).toBe(0);
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  // Config reads a blank variable as unset (tests/core/config-discoverability.test.ts).
+  it("means no daily cap when it is not set", async () => {
+    rollout.config = { DAILY_SPEND_CAP: undefined };
+    seedCompoundCase();
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+    expect(summary.jobsQueued).toBe(1);
+  });
+});
+
+describe("runClientTriage — a follow-up it cannot fill is not queued", () => {
+  it("skips the job when the client has no domain, and says it queued none", async () => {
+    seedCompoundCase();
+    db.selectQueue[0] = [
+      { id: CLIENT, domain: "", config: {}, industry: "roofing", state: "TX", active: true },
+    ];
+    const summary = await runClientTriage(CLIENT, "cron", scheduler);
+
+    expect(addJob).not.toHaveBeenCalled();
+    expect(summary.jobsQueued).toBe(0);
+    // Not recorded as dealt with, so the sweep asks again after an approval.
+    expect(db.updates.filter((update) => update.table === "action_log")).toEqual([]);
+  });
+});
 
 describe("runClientTriage — the durable record", () => {
   it("links each decision to the opportunity it acted on", async () => {
@@ -257,26 +386,6 @@ describe("runClientTriage — the durable record", () => {
     expect(decisions[0].opportunityId).toBe("opportunity-row-1");
   });
 
-  it("links the experiment to the decision that opened it", async () => {
-    seedCompoundCase();
-    await runClientTriage(CLIENT, "cron", scheduler);
-
-    const experiments = rowsFor("experiments");
-    expect(experiments).toHaveLength(1);
-    // The id the decisions insert returned — not null, which is what an
-    // unlinked experiment would silently record.
-    expect(experiments[0].decisionId).toMatch(/^decisions-id-\d+$/);
-  });
-
-  it("links the experiment to the action outcome the memory promoter reads", async () => {
-    seedCompoundCase();
-    await runClientTriage(CLIENT, "cron", scheduler);
-
-    const experiments = rowsFor("experiments");
-    expect(experiments[0].actionOutcomeId).toBeTruthy();
-    expect(rowsFor("action_outcomes")).toHaveLength(1);
-  });
-
   it("records the run's counters without duplicating its own identity", async () => {
     seedCompoundCase();
     const summary = await runClientTriage(CLIENT, "cron", scheduler);
@@ -296,8 +405,8 @@ describe("runClientTriage — the durable record", () => {
 
 describe("runClientTriage — suppression must expire", () => {
   it("does not suppress an opportunity with no live predecessor", async () => {
-    // Suppression is keyed on the LIFECYCLE now (contract C3): only `open` and
-    // `actioned` opportunities suppress. Before status transitioned, an
+    // Suppression is keyed on the LIFECYCLE now (contract C3): only `actioned`
+    // opportunities suppress. Before status transitioned, an
     // unbounded `status = 'open'` lookup matched every opportunity ever
     // recorded and suppression was permanent — a problem acted on once and not
     // actually fixed was re-detected, re-grouped to the same fingerprint, and
@@ -331,7 +440,7 @@ describe("runClientTriage — suppression must expire", () => {
     ].filter((signal) => signal !== null);
     const fingerprint = buildOpportunities(signals).opportunities[0].fingerprint;
 
-    // A prior run's opportunity, still in a live (open/actioned) status.
+    // A prior run's opportunity, whose remedy is under way (`actioned`).
     db.selectQueue[3] = [{ fingerprint }];
 
     await runClientTriage(CLIENT, "cron", scheduler);
@@ -351,7 +460,13 @@ describe("runClientTriage — the boundary it must not cross", () => {
     const [jobName, payload, opts] = addJob.mock.calls[0];
     expect(jobName).toBe("serp:generate-surpass-plan");
     expect(jobName).not.toBe("serp:execute-surpass-plans");
-    expect(payload).toEqual({ clientId: CLIENT });
+    // The scheduler fan-out's shape. A handler reads its domain and config off
+    // the payload and never looks the client up.
+    expect(payload).toEqual({
+      clientId: CLIENT,
+      clientDomain: "client.example",
+      clientConfig: CLIENT_CONFIG,
+    });
     // Enqueue carries a deterministic dedupe key, so a retried run re-queues
     // nothing. Derived from the opportunity fingerprint and the client, never
     // from a clock or a row written during the run.
@@ -389,64 +504,6 @@ describe("runClientTriage — the boundary it must not cross", () => {
     seedCompoundCase();
     await runClientTriage(CLIENT, "cron", scheduler);
     expect(rowsFor("runs")[0].llmUsed).toBe(false);
-  });
-});
-
-describe("attributionEntity", () => {
-  function opportunity(overrides: Partial<ScoredOpportunity> = {}): ScoredOpportunity {
-    return {
-      clientId: CLIENT,
-      opportunityType: "answer_engine_gap",
-      title: "t",
-      description: "d",
-      targetUrl: "/pricing",
-      targetKeyword: "roofing austin",
-      expectedImpact: 6,
-      effort: 4,
-      risk: 1,
-      urgency: 0.75,
-      confidence: 0.8,
-      score: 40,
-      fingerprint: "fp",
-      signals: [],
-      evidence: {},
-      ...overrides,
-    };
-  }
-
-  it("measures a ranking change against the keyword", () => {
-    expect(attributionEntity("serp_position", opportunity())).toBe("roofing austin");
-  });
-
-  it("measures an engagement change against the page", () => {
-    expect(attributionEntity("page_exit_rate", opportunity())).toBe("/pricing");
-  });
-
-  it("measures a citation change against the platform named on the signal", () => {
-    const withPlatform = opportunity({
-      signals: [
-        {
-          clientId: CLIENT,
-          entityType: "platform",
-          entityId: "perplexity",
-          signalType: "citation_rate_down",
-          severity: "high",
-          confidence: 0.8,
-          evidence: { platform: "perplexity" },
-          fingerprint: "f",
-          groupKey: "platform:perplexity",
-        },
-      ],
-    });
-    expect(attributionEntity("aeo_citation_rate", withPlatform)).toBe("perplexity");
-  });
-
-  it("returns null rather than measuring against a target it does not have", () => {
-    // No entity means no window opens — better than measuring the wrong thing
-    // and recording the result as a learning.
-    expect(attributionEntity("serp_position", opportunity({ targetKeyword: null }))).toBeNull();
-    expect(attributionEntity("page_exit_rate", opportunity({ targetUrl: null }))).toBeNull();
-    expect(attributionEntity("aeo_citation_rate", opportunity())).toBeNull();
   });
 });
 

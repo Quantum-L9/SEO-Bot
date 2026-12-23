@@ -35,6 +35,7 @@
  */
 
 import { Client } from "pg";
+import { RELEASED_AT_PATTERN } from "../../src/intelligence/release-stamp.js";
 
 export interface Invariant {
   /** Stable id, quoted in runbooks and incident notes. */
@@ -68,6 +69,21 @@ const PLANE_ACTIONS = [
   "page_speed_optimization",
   "outreach_email_send",
 ];
+
+/**
+ * A row carries a confirmed release: `releaseConfirmedSql` of
+ * `src/intelligence/release-stamp.ts`, as plain SQL on `action_log`. The live test
+ * `tests/live/release-gate.live.test.ts` runs both over the same rows.
+ */
+const CONFIRMED_RELEASE = `CASE
+            WHEN jsonb_typeof(metadata #> '{release,contractId}') = 'string'
+              AND btrim(metadata #>> '{release,contractId}') <> ''
+              AND jsonb_typeof(metadata #> '{release,releasedAt}') = 'string'
+              AND metadata #>> '{release,releasedAt}' ~ '${RELEASED_AT_PATTERN}'
+            THEN (metadata #>> '{release,releasedAt}')::timestamptz
+              BETWEEN (date_trunc('milliseconds', created_at) AT TIME ZONE 'UTC') AND now()
+            ELSE false
+          END`;
 
 export const INVARIANTS: readonly Invariant[] = [
   {
@@ -143,18 +159,22 @@ export const INVARIANTS: readonly Invariant[] = [
   },
   {
     id: "INTEL-06",
-    title: "Surpass plans were only ever recorded as proposals",
+    title: "Surpass plans were only ever executed by a Website-Bot release",
     meaning:
       "`serp:execute-surpass-plans` records proposals for the operator and applies nothing; site " +
-      "source belongs to Website-Bot (AGENTS §9). A surpass-plan row logged as executed means the " +
-      "retired site-write path ran, before its removal or because something brought it back. The " +
-      "job running is not itself a violation.",
+      "source belongs to Website-Bot (AGENTS §9). A surpass-plan row reads as executed only when a " +
+      "confirmed release is stamped on it. Without a valid stamp, the retired site-write path ran, " +
+      "or something marked a change as shipped that nobody shipped. No surpass row is ever " +
+      "auto-executed, stamped or not. The job running is not itself a violation.",
     sql: `
       SELECT id, client_id, action, status, executed_at, created_at
       FROM action_log
       WHERE module = 'serp-intelligence'
         AND triggered_by LIKE 'gap-analysis:%'
-        AND (status = 'auto_executed' OR executed_at IS NOT NULL)
+        AND (
+          status = 'auto_executed'
+          OR (executed_at IS NOT NULL AND NOT (${CONFIRMED_RELEASE}))
+        )
       ORDER BY created_at DESC
     `,
   },
@@ -222,8 +242,9 @@ export const INVARIANTS: readonly Invariant[] = [
     id: "INTEL-11",
     title: "A resolved opportunity has a measured improvement behind it",
     meaning:
-      "Only a measured improvement closes an opportunity (C3). A `resolved` row with no improved " +
-      "experiment means something closed it on other grounds, and the problem it described is " +
+      "Only a measured improvement closes an opportunity (C3). The experiment is the decision's own " +
+      "or, when one release shipped several proposals for the same entity, the one its action row " +
+      "names in metadata.experiment_id. A `resolved` row with no improved experiment means something closed it on other grounds, and the problem it described is " +
       "now invisible while still being real.",
     sql: `
       SELECT o.id, o.client_id, o.opportunity_type, o.updated_at
@@ -232,7 +253,9 @@ export const INVARIANTS: readonly Invariant[] = [
         AND NOT EXISTS (
           SELECT 1
           FROM intelligence_decisions d
-          JOIN intelligence_experiments e ON e.decision_id = d.id
+          LEFT JOIN action_log a ON a.id = d.action_log_id
+          JOIN intelligence_experiments e
+            ON e.decision_id = d.id OR e.id::text = a.metadata ->> 'experiment_id'
           WHERE d.opportunity_id = o.id
             AND e.result ->> 'verdict' = 'improved'
         )

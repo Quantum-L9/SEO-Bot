@@ -65,7 +65,8 @@ export function daysRemainingInMonth(now: Date): number {
 /**
  * Daily LLM headroom in USD.
  *
- * With an explicit daily cap, that cap minus today's spend. Without one, the
+ * With an explicit daily cap, that cap minus today's spend, so a cap of 0 leaves
+ * nothing and switches paid work off. Without one, the
  * month's remaining budget pro-rated across the days left — which is a real
  * daily allowance rather than a monthly figure wearing a daily name. Never
  * negative: overspend is zero headroom, not a debt to work off.
@@ -77,7 +78,7 @@ export function computeDailyLlmHeadroom(input: {
   monthToDateSpendUsd: number;
   daysRemaining: number;
 }): number {
-  if (input.dailyCapUsd !== undefined && input.dailyCapUsd > 0) {
+  if (input.dailyCapUsd !== undefined) {
     return Math.max(0, input.dailyCapUsd - input.todaySpendUsd);
   }
   const monthRemaining = Math.max(0, input.monthlyBudgetUsd - input.monthToDateSpendUsd);

@@ -27,16 +27,31 @@ suppression was permanent. Transitions now: `open` → `actioned` on a logged
 proposal, → `resolved` on a measured `improved`, → `expired` after
 `INTELLIGENCE_OPPORTUNITY_EXPIRY_DAYS` without recurrence. **`declined` and
 `unchanged` REOPEN** — a remedy that did not work leaves the problem in place.
-Suppression keys off `open`/`actioned`; the cooldown bound that stood in for a
+Suppression keys off `actioned` alone: an `open` row has no remedy under way (a
+budget deferral, or one that did not work), so it must not hide the problem. The cooldown bound that stood in for a
 lifecycle is gone.
 
-An operator-approved CRITICAL action went nowhere. `intel:lifecycle-sweep`
-(hourly, zero-token) now gives it the outcome row, attribution window and
-follow-up job an auto-executed one gets, claiming each row with a conditional
-`executed_at` stamp so a retried sweep cannot double-count.
+An operator-approved action went nowhere. `intel:lifecycle-sweep` (hourly,
+zero-token) now follows it through two separate moments. On **approval** it queues
+the follow-up job that prepares the change, at most once per client, job and UTC
+day; other approvals are recorded as covered by that run. On **release** it records the action
+as executed and measures it. SEO-Bot changes no site, so nothing it does itself
+makes a proposal take effect: only a confirmed Website-Bot release stamped on the
+row as `metadata.release` does (`src/intelligence/release-stamp.ts`), and every
+window date is the release's. Until then the row stays `approved`, unclaimed and
+unmeasured. Outreach and other off-site actions stay so for good, because no code
+performs one. Each row is claimed with a conditional `executed_at` stamp in the
+transaction that opens its measurement, so a retried sweep cannot double-count
+and a failed one loses nothing.
+
+One release makes one experiment per client, metric and entity, however many
+proposals it ships; each proposal still gets its own `action_outcomes` row. The
+memory promoter counts only outcomes a full measurement window apart as
+corroboration, so one release cannot confirm itself.
 
 **Do not renegotiate:** expiry must outlast the signal cooldown
-(`assertLifecycleConfig`); only a measured improvement closes an opportunity.
+(`assertLifecycleConfig`); only a measured improvement closes an opportunity; no
+action is recorded as executed on an approval alone.
 
 ### C6 — Testing contract
 

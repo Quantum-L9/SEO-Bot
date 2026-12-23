@@ -16,7 +16,9 @@
  *   Plan       → policy gate, then the existing execution policy
  *   Act        → a proposal on the existing action log, a job on the existing
  *                allow-list. Never a site write from here.
- *   Measure    → an attribution window opened for what actually executed
+ *   Measure    → not here. Nothing has happened yet when a proposal is written; a
+ *                site change is measured from the release that ships it
+ *                (`lifecycle.ts`)
  *
  * Every step is durable: the run, its signals, its opportunities, and its
  * decisions are rows. An operator can reconstruct why the bot did something
@@ -32,22 +34,23 @@ import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { type ExecutionDecision, logAction } from "../core/execution-policy.js";
-import { deterministicJobId } from "../core/job-id.js";
 import { createModuleLogger } from "../core/logger.js";
 import type { Scheduler } from "../core/scheduler.js";
+import { siteConfigFromClient, siteConfigFromEnv } from "../services/site-deployment.js";
+import { requiresSiteRelease } from "./action-effects.js";
 import { type PlannedDecision, planOpportunity } from "./action-planner.js";
 import { buildEvidencePack } from "./evidence-pack.js";
-import { ACTIVE_OPPORTUNITY_STATUSES, markOpportunityActioned } from "./lifecycle.js";
+import { type FollowUpClient, requestFollowUp } from "./follow-up.js";
+import { markOpportunityActioned } from "./lifecycle.js";
 import {
   followUpJobBlockedReason,
   type IntelligenceCapabilities,
   resolveCapabilities,
 } from "./mode.js";
 import { buildOpportunities } from "./opportunity-scorer.js";
-import { openExperiment } from "./outcome-attributor.js";
 import { refreshPolicyState } from "./policy-state.js";
 import { allExtractors, applySuppression, extractSignals } from "./signal-extractor.js";
-import type { ScoredOpportunity, SignalCandidate } from "./types.js";
+import type { SignalCandidate } from "./types.js";
 
 const logger = createModuleLogger("intelligence:runner");
 
@@ -67,14 +70,14 @@ export interface RunSummary {
   readonly opportunities: number;
   readonly ungroupedSignals: number;
   readonly proposals: number;
+  /** Always 0: SEO-Bot plans actions and carries none of them out. */
   readonly autoExecuted: number;
   readonly queuedForApproval: number;
   readonly jobsQueued: number;
   readonly extractorFailures: number;
 }
 
-interface ClientRow {
-  readonly id: string;
+interface ClientRow extends FollowUpClient {
   readonly industry: string;
   readonly state: string | null;
   readonly active: boolean;
@@ -153,6 +156,8 @@ export async function runClientTriage(
     const [client] = await db
       .select({
         id: schema.clients.id,
+        domain: schema.clients.domain,
+        config: schema.clients.config,
         industry: schema.clients.industry,
         state: schema.clients.state,
         active: schema.clients.active,
@@ -301,11 +306,10 @@ async function executeCycle(
   }
 
   const policyState = await refreshPolicyState(clientId);
-  const openFingerprints = await loadOpenOpportunityFingerprints(clientId, runId);
+  const openFingerprints = await loadActionedOpportunityFingerprints(clientId, runId);
 
   let actionsTaken = 0;
   let proposals = 0;
-  let autoExecuted = 0;
   let queuedForApproval = 0;
   let jobsQueued = 0;
 
@@ -324,11 +328,23 @@ async function executeCycle(
     // then declining to execute would make a withheld action indistinguishable
     // from a performed one — the same class of healthy-looking-but-false state
     // the lifecycle contract (C3) exists to prevent.
-    const execution = gateExecution(planned, capabilities);
+    const allowed = gateExecution(planned, capabilities);
+    const execution = recordOnly(planned, allowed);
+
+    // The follow-up job is the bot's own analysis and prepares the remedy, so it
+    // runs as soon as policy and rollout allow that remedy. When they do not, the
+    // sweep asks for it on approval.
+    const followUpJob = allowed?.execute ? (planned.template?.followUpJob ?? null) : null;
 
     const actionLogId = planned.proposal
       ? await logAction(
-          planned.proposal,
+          {
+            ...planned.proposal,
+            metadata: {
+              ...planned.proposal.metadata,
+              ...siteTargetMetadata(planned, client),
+            },
+          },
           execution ?? { execute: false, reason: "", requiresApproval: true },
         )
       : null;
@@ -341,7 +357,7 @@ async function executeCycle(
       market: client.state,
     });
 
-    const [decisionRow] = await db
+    await db
       .insert(schema.intelligenceDecisions)
       .values({
         runId,
@@ -371,27 +387,28 @@ async function executeCycle(
     actionsTaken += 1;
 
     // A proposal exists for this opportunity, so it is no longer merely `open`.
-    // The transition happens whether the execution policy auto-executed it or
-    // parked it for approval: in both cases the bot has committed a remedy and
-    // must not re-propose the same one next cycle. What separates them is
-    // measurement, below — and, for the approval path, the lifecycle sweep.
+    // The bot has committed a remedy and must not re-propose the same one next
+    // cycle.
     const opportunityId = opportunityIds.get(opportunity.fingerprint);
     if (opportunityId) await markOpportunityActioned(opportunityId);
 
-    if (execution?.execute) {
-      autoExecuted += 1;
-      jobsQueued += await onExecutedProposal(
-        planned,
-        opportunity,
-        config,
+    // Recorded, not done. No outcome row and no experiment window: measuring from
+    // a moment nothing happened would attribute the world's noise to the bot.
+    queuedForApproval += 1;
+
+    if (
+      followUpJob &&
+      actionLogId &&
+      (await requestFollowUp({
         scheduler,
-        decisionRow?.id ?? null,
+        job: followUpJob,
+        actionLogId,
+        clientId,
+        client,
         capabilities,
-      );
-    } else {
-      // Held for approval. No experiment window opens yet: measuring from a
-      // moment nothing happened would attribute the world's noise to the bot.
-      queuedForApproval += 1;
+      })) === "queued"
+    ) {
+      jobsQueued += 1;
     }
   }
 
@@ -403,7 +420,7 @@ async function executeCycle(
     opportunities: opportunities.length,
     ungroupedSignals: ungrouped.length,
     proposals,
-    autoExecuted,
+    autoExecuted: 0,
     queuedForApproval,
     jobsQueued,
     extractorFailures: failures.length,
@@ -462,124 +479,36 @@ function gateExecution(
 }
 
 /**
- * Record the outcome row, open the attribution window, and queue the follow-up
- * job — in that order, so the experiment always references a real outcome row.
+ * Record an action as a proposal, whatever the policy allowed.
+ *
+ * The policy answers "may this run without approval". Nothing here can run at
+ * all: Website-Bot makes and releases a site change (ADR-0021), and no code sends
+ * the mail an outreach action names. Logging either `auto_executed` would tell
+ * the operator and the weekly report that something happened when it did not, so
+ * it is logged `pending_approval`, as `serp:execute-surpass-plans` logs its own.
  */
-async function onExecutedProposal(
+function recordOnly(
   planned: PlannedDecision,
-  opportunity: ScoredOpportunity,
-  config: ReturnType<typeof getConfig>,
-  scheduler: Scheduler | undefined,
-  decisionId: string | null,
-  capabilities: IntelligenceCapabilities,
-): Promise<number> {
-  const db = getDb();
-  const template = planned.template;
-  const proposal = planned.proposal;
-  if (!template || !proposal) return 0;
-
-  const executedAt = new Date();
-
-  const [outcome] = await db
-    .insert(schema.actionOutcomes)
-    .values({
-      clientId: opportunity.clientId,
-      module: template.module,
-      action: template.action,
-      executedAt,
-    })
-    .returning({ id: schema.actionOutcomes.id });
-
-  const entityId = attributionEntity(template.targetMetric, opportunity);
-  if (entityId) {
-    await openExperiment({
-      clientId: opportunity.clientId,
-      decisionId,
-      actionOutcomeId: outcome.id,
-      hypothesis: template.hypothesis,
-      targetMetric: template.targetMetric,
-      entityType: template.targetMetric === "serp_position" ? "keyword" : "page",
-      entityId,
-      executedAt,
-      baselineDays: config.INTELLIGENCE_BASELINE_DAYS,
-      measurementDays: config.INTELLIGENCE_MEASUREMENT_DAYS,
-    });
-  } else {
-    logger.warn(
-      { opportunityType: opportunity.opportunityType, metric: template.targetMetric },
-      "No attribution entity for this opportunity — action recorded without a measurement window",
-    );
-  }
-
-  if (!template.followUpJob) return 0;
-  if (!scheduler) {
-    logger.warn({ job: template.followUpJob }, "No scheduler available — follow-up job not queued");
-    return 0;
-  }
-
-  // Second check, after the gate that already ran in `gateExecution`. This one
-  // guards the queue itself rather than the decision, so a future caller that
-  // reaches this function by another path cannot route outreach without the flag.
-  const blocked = followUpJobBlockedReason(template.followUpJob, capabilities);
-  if (blocked) {
-    logger.info(
-      { job: template.followUpJob, reason: blocked, mode: capabilities.mode },
-      "Follow-up job withheld by rollout gate",
-    );
-    return 0;
-  }
-
-  // Deterministic job id, keyed on the OPPORTUNITY's fingerprint rather than on
-  // the outcome row.
-  //
-  // The outcome row is inserted fresh on every pass, so keying on its id gave a
-  // different key each time and deduplicated nothing — which is the one thing a
-  // dedup key exists to do. The fingerprint is stable across runs by
-  // construction (client + type + target), so a BullMQ retry of this handler and
-  // two runs racing the same opportunity both produce the same key and BullMQ
-  // collapses them. That second case is the one status suppression does not
-  // cover: two concurrent runs each load the open fingerprints before either
-  // marks the opportunity actioned, so both propose, and without a stable key
-  // both would send the same outreach.
-  //
-  // It does not block a legitimate recurrence later: the queue retains only the
-  // last 100 completed jobs, so the key is forgotten long before an expired
-  // opportunity could come back — and while it IS remembered, suppression means
-  // a second enqueue would be a duplicate by definition.
-  //
-  // Built through `deterministicJobId` rather than by interpolation. The
-  // interpolated form was `intel:<client>:<fingerprint>:<job>`, and BullMQ
-  // rejects a custom id containing `:` — so every follow-up enqueue threw, and
-  // the dedup key this comment describes had never once reached a queue. The
-  // fake scheduler in the unit suite is a `vi.fn()` that accepts any id, which
-  // is why an argument this careful sat on top of a call that could not run.
-  await scheduler.addJob(
-    template.followUpJob,
-    { clientId: opportunity.clientId },
-    {
-      jobId: deterministicJobId(
-        "intel",
-        opportunity.clientId,
-        opportunity.fingerprint,
-        template.followUpJob,
-      ),
-    },
-  );
-  return 1;
+  allowed: ExecutionDecision | null,
+): ExecutionDecision | null {
+  if (!allowed?.execute || !planned.proposal) return allowed;
+  const why = requiresSiteRelease(planned.proposal.action, planned.proposal.metadata)
+    ? "SEO-Bot changes no site, so this takes effect when Website-Bot releases it"
+    : "nothing in SEO-Bot carries this action out";
+  return {
+    execute: false,
+    reason: `Proposal only: ${why}. Policy would have executed: ${allowed.reason}`,
+    requiresApproval: true,
+  };
 }
 
-/** Which entity a metric is measured against. Null when the opportunity has none. */
-export function attributionEntity(
-  metric: "serp_position" | "page_exit_rate" | "aeo_citation_rate",
-  opportunity: ScoredOpportunity,
-): string | null {
-  if (metric === "serp_position") return opportunity.targetKeyword;
-  if (metric === "page_exit_rate") return opportunity.targetUrl;
-  // Citation rate is measured per platform; the platform lives on the signal.
-  const platformSignal = opportunity.signals.find(
-    (signal) => signal.entityType === "platform" && typeof signal.evidence.platform === "string",
-  );
-  return platformSignal ? String(platformSignal.evidence.platform) : null;
+/** The site a proposal is about, in the shape the approvals page already renders. */
+function siteTargetMetadata(planned: PlannedDecision, client: ClientRow): Record<string, unknown> {
+  const proposal = planned.proposal;
+  if (!proposal || !requiresSiteRelease(proposal.action, proposal.metadata)) return {};
+  const own = siteConfigFromClient(client.config ?? undefined);
+  const target = own.websiteBotRepo ? own : siteConfigFromEnv();
+  return { targetRepo: target.websiteBotRepo || null, sourceBranch: target.sourceBranch };
 }
 
 /**
@@ -631,19 +560,13 @@ async function loadRecentFingerprints(
  * Fingerprints of this client's LIVE opportunities, excluding the ones this run
  * just wrote — otherwise every opportunity would suppress itself.
  *
- * "Live" is `open` or `actioned` (contract C3). Before the lifecycle existed,
- * `status` never transitioned, so an unbounded `status = 'open'` filter matched
- * every opportunity ever recorded and suppression was PERMANENT: a problem acted
- * on once and not actually fixed would be re-detected, re-grouped into the same
- * fingerprint, and silently discarded on every later run. The cooldown bound
- * that used to sit here was a holding measure against exactly that.
- *
- * It is gone now because status carries the meaning instead, and carries it
- * better: a `resolved` or `expired` opportunity no longer suppresses anything,
- * while an `actioned` one whose remedy is still being measured correctly does —
- * a bound on age could only ever approximate that distinction.
+ * "Live" is `actioned` (contract C3): a remedy has been proposed and is not judged
+ * yet. An `open` row is not: nothing was proposed for it (a budget deferral, a low
+ * score, an earlier suppression), or its remedy was measured and did not work, and
+ * the next cycle must be allowed to see the problem again. A `resolved` or
+ * `expired` row suppresses nothing either.
  */
-async function loadOpenOpportunityFingerprints(
+export async function loadActionedOpportunityFingerprints(
   clientId: string,
   runId: string,
 ): Promise<Set<string>> {
@@ -654,7 +577,7 @@ async function loadOpenOpportunityFingerprints(
     .where(
       and(
         eq(schema.intelligenceOpportunities.clientId, clientId),
-        inArray(schema.intelligenceOpportunities.status, [...ACTIVE_OPPORTUNITY_STATUSES]),
+        eq(schema.intelligenceOpportunities.status, "actioned"),
         sql`${schema.intelligenceOpportunities.runId} IS DISTINCT FROM ${runId}::uuid`,
       ),
     );

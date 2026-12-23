@@ -2,7 +2,7 @@
 # ADR-0021: SEO-Bot Has No Site-Source Write Path
 
 ## Status
-Accepted by the operator on 2026-12-22. It amends ADR-0009 and ADR-0016.
+Accepted by the operator on 2026-12-22. It amends ADR-0009 and ADR-0016. Decision 3 is superseded by ADR-0022 (accepted 2026-12-23).
 
 ## Date
 2026-12-22
