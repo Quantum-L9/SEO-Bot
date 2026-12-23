@@ -192,6 +192,23 @@ describe("the label of a stamp", () => {
   });
 });
 
+describe("a page that did not change", () => {
+  const SAME: PageComparison = { comparedWith: "r0", unchanged: ["/"], known: ["/"] };
+
+  it.each([
+    // The digest covers these, so an identical page shows they were not made.
+    ["image_alt_text_update", "page_unchanged"],
+    ["page_noindex_set", "page_unchanged"],
+    ["meta_title_update", "page_unchanged"],
+    // These it leaves out by design.
+    ["page_speed_optimization", "stamped"],
+    ["robots_txt_update", "stamped"],
+  ])("answers %s with %s", (action, outcome) => {
+    const metadata = { proposalOnly: true, clientUrl: "/" };
+    expect(judge(row({ action, metadata }), SAME).outcome).toBe(outcome);
+  });
+});
+
 describe("productionRelease", () => {
   const at = (contract_id: string, ready_at: string, digest: string, target = "production") => ({
     contract_id,

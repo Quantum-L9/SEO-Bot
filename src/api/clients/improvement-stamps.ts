@@ -43,13 +43,12 @@ export const READY_AT_MAX_AHEAD_MS = 5 * 60_000;
 
 /**
  * Actions whose effect the page digest leaves out by design. It covers the title,
- * description, headings, visible text, link targets and structured data, and not
- * the robots rules, redirects, canonical, file names or loading behaviour. An
- * unchanged digest says nothing about these.
+ * description, robots tag, headings, visible text, link targets, image alt text
+ * and structured data, and not robots.txt, redirects, canonical, file names or
+ * loading behaviour. An unchanged digest says nothing about these.
  */
 const INVISIBLE_IN_PAGE_CONTENT: ReadonlySet<string> = new Set([
   "robots_txt_update",
-  "page_noindex_set",
   "sitemap_regenerate",
   "canonical_tag_set",
   "url_slug_change",
@@ -59,7 +58,6 @@ const INVISIBLE_IN_PAGE_CONTENT: ReadonlySet<string> = new Set([
   "service_page_merge",
   "page_speed_optimization",
   "css_performance_fix",
-  "image_alt_text_update",
 ]);
 
 // ─── The last production release ─────────────────────────────────────────────
