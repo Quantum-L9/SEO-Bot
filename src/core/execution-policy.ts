@@ -6,25 +6,23 @@
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * L9 SEO Bot - Execution Policy Engine (v2.0 — Maximum Autonomy)
+ * L9 SEO Bot - Execution Policy Engine
  *
- * Design philosophy: Execute everything autonomously EXCEPT structural changes
- * that affect >30% of the site or are irreversible AND high-risk.
- *
- * The operator enables daily backups. Worst case = rollback.
- * Only truly catastrophic, irreversible actions require human approval.
- *
- * Risk Classification:
- *   LOW      → Auto-execute. Always.
- *   MEDIUM   → Auto-execute. Always. (reversible OR irreversible)
- *   HIGH     → Auto-execute. (operator has backups, worst case = rollback)
- *   CRITICAL → ALWAYS queue for approval. (site redesign, strategy overhaul, bulk delete)
+ * An action needs human approval when any of these holds:
+ *   1. its risk level is CRITICAL (site redesign, strategy overhaul, bulk delete);
+ *   2. it reaches a third party, publishes or rewrites public content, deletes
+ *      or merges a page, or disavows links (APPROVAL_REQUIRED_ACTIONS), whatever
+ *      its risk level;
+ *   3. its risk level is above AUTO_EXECUTE_THRESHOLD (default `high`).
+ * Everything else auto-executes: the operator keeps daily backups, so the worst
+ * case is a rollback. A rollback cannot recall an email, which is why (2) exists.
  *
  * Budget is handled by the LLM port spend ceilings (ADR-0018) — this module only handles action approval.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import { and, eq } from "drizzle-orm";
+import { getConfig } from "./config.js";
 import { getDb, schema } from "./database/index.js";
 import { createModuleLogger } from "./logger.js";
 
@@ -79,7 +77,10 @@ export interface ExecutionDecision {
 // ═══════════════════════════════════════════════════════════════
 
 const ACTION_CLASSIFICATION: Record<string, { riskLevel: RiskLevel; reversible: boolean }> = {
-  // LOW RISK — always auto-execute
+  // Risk and reversibility only. APPROVAL_REQUIRED_ACTIONS below holds some of
+  // these for approval whatever their risk level.
+
+  // LOW RISK — auto-execute
   internal_link_adjustment: { riskLevel: "low", reversible: true },
   internal_link_add: { riskLevel: "low", reversible: true },
   meta_description_update: { riskLevel: "low", reversible: true },
@@ -137,31 +138,86 @@ const ACTION_CLASSIFICATION: Record<string, { riskLevel: RiskLevel; reversible: 
   hosting_migration: { riskLevel: "critical", reversible: false },
 };
 
+/**
+ * Actions a person approves at every risk level and every threshold, because a
+ * rollback does not undo them: the message was read, the content was public, or
+ * the page's standing or the link's credit is already lost.
+ */
+export const APPROVAL_REQUIRED_ACTIONS: ReadonlySet<string> = new Set([
+  // Reach a third party
+  "outreach_email_send",
+  "guest_post_pitch",
+  "haro_response",
+  "directory_submission",
+  "citation_submission",
+  "content_syndication",
+  "social_post_publish",
+  // Publish or rewrite public content
+  "blog_post_publish",
+  "blog_post_update",
+  "content_rewrite",
+  "page_content_rewrite",
+  "cta_copy_rewrite",
+  // Irreversible: removes or merges pages, or disowns links at the search engine
+  "page_deletion",
+  "service_page_merge",
+  "backlink_disavow",
+  "disavow_link",
+]);
+
 // ═══════════════════════════════════════════════════════════════
-// DECISION ENGINE — MAXIMUM AUTONOMY
+// DECISION ENGINE
 // ═══════════════════════════════════════════════════════════════
 
+/** Risk levels in ascending order. */
+const RISK_ORDER: readonly RiskLevel[] = ["low", "medium", "high", "critical"];
+
 /**
- * Determines whether an action should be auto-executed or queued for approval.
- *
- * MAXIMUM AUTONOMY POLICY:
- * - LOW:     Always execute. No exceptions.
- * - MEDIUM:  Always execute. No exceptions. (even irreversible — outreach, submissions)
- * - HIGH:    Always execute. (operator has daily backups — worst case is rollback)
- * - CRITICAL: Queue for approval. Always. (site redesign, strategy overhaul, bulk delete)
+ * Whether a risk level is at or below the threshold. A level outside the
+ * taxonomy (one a model wrote, for example) is not, so it needs approval.
+ */
+function withinThreshold(riskLevel: RiskLevel, threshold: RiskLevel): boolean {
+  const rank = RISK_ORDER.indexOf(riskLevel);
+  return rank !== -1 && rank <= RISK_ORDER.indexOf(threshold);
+}
+
+/**
+ * Determines whether an action should be auto-executed or queued for approval,
+ * by the three rules in this file's header.
  *
  * This is the only gate. Budget throttling is handled by the LLM port (ADR-0018).
  */
 export function evaluateExecution(proposal: ActionProposal): ExecutionDecision {
   const { riskLevel } = proposal;
 
-  // CRITICAL = the ONLY level that requires approval
+  // CRITICAL needs approval at every threshold.
   if (riskLevel === "critical") {
     return {
       execute: false,
       reason:
         `CRITICAL action requires operator approval: ${proposal.action}. ` +
         `This affects site structure at scale and cannot be safely rolled back.`,
+      requiresApproval: true,
+    };
+  }
+
+  if (APPROVAL_REQUIRED_ACTIONS.has(proposal.action)) {
+    return {
+      execute: false,
+      reason:
+        `Operator approval required: ${proposal.action} reaches a third party, ` +
+        `changes public content, or cannot be undone.`,
+      requiresApproval: true,
+    };
+  }
+
+  const threshold = getConfig().AUTO_EXECUTE_THRESHOLD;
+  if (!withinThreshold(riskLevel, threshold)) {
+    return {
+      execute: false,
+      reason:
+        `Operator approval required: [${riskLevel}] action ${proposal.action} ` +
+        `is not within AUTO_EXECUTE_THRESHOLD=${threshold}.`,
       requiresApproval: true,
     };
   }
@@ -344,8 +400,8 @@ export async function logAction(
 // ═══════════════════════════════════════════════════════════════
 
 /**
- * Get all pending approval items: CRITICAL actions, and the proposal-only records
- * of `serp:execute-surpass-plans` at any risk level.
+ * Get all pending approval items: every action `evaluateExecution` held, and the
+ * proposal-only records of `serp:execute-surpass-plans` at any risk level.
  */
 export async function getPendingApprovals(clientId?: string): Promise<unknown[]> {
   const db = getDb();

@@ -1,0 +1,17 @@
+{
+  "fixture": "tests/fixtures/discoverability/discoverability_check_contract.1.3.0.json",
+  "purpose": "Test fixture only. At runtime SEO-Bot loads the contract from DISCOVERABILITY_CONTRACT_SOURCE and never from this copy.",
+  "source_repository": "Quantum-L9/Website-Bot",
+  "source_path": "contracts/discoverability_check_contract.json",
+  "source_ref": "main (introduced by 9a7958e56793643ba903ebaa3fa9e4decf5baf6e, Campaign 15 L1)",
+  "source_head_commit": "68306e5ad3beb84cfb14ee58ee249c581cbba9d6",
+  "source_final": true,
+  "blob_sha": "2bf0909feab8d73f2a64afe42a1938078f1e2ce3",
+  "schema": "l9.discoverability-check-contract/v1",
+  "version": "1.3.0",
+  "vendored_at": "2026-12-23",
+  "blob_verified_at_heads": [
+    "9a7958e56793643ba903ebaa3fa9e4decf5baf6e",
+    "68306e5ad3beb84cfb14ee58ee249c581cbba9d6"
+  ]
+}

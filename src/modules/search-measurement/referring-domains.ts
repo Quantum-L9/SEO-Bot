@@ -12,46 +12,12 @@
  * called, so a retried or repeated job never pays twice for a week.
  */
 
-import { dataForSeoSpendGate } from "../../build-intelligence/provider-spend.js";
-import { isoWeekKey } from "../../build-intelligence/spend-ledger.js";
-import { type DataForSeoSpendGate, DataForSeoTaskError } from "../../services/dataforseo.js";
+import { DataForSeoTaskError } from "../../services/dataforseo.js";
 import { shiftDate } from "./search-console.js";
 import type { ReferringDomainStore } from "./store.js";
 
 /** One less than the weekly cadence, so a run a few minutes early still counts as the next week. */
 export const MIN_INTERVAL_DAYS = 6;
-
-/**
- * What a backlinks summary reserves only when the client's price table gives no
- * estimate: DataForSEO bills $0.024 per task plus $0.000036 per row, and the
- * endpoint returns one row per target, so this is an upper bound. The reported
- * cost replaces it afterwards.
- */
-export const SUMMARY_RESERVE_USD = 0.03;
-
-/**
- * The shared gate admits an unpriced call at $0, which lets it pass a ceiling
- * that has nothing left. Here every call reserves a positive amount. The run id
- * groups one job's spend by ISO week, the period of the weekly ceiling.
- */
-export function referringDomainSpendGate(input: {
-  clientId: string;
-  jobName: string;
-  dir?: string;
-  now?: () => Date;
-}): DataForSeoSpendGate {
-  const gate = dataForSeoSpendGate({
-    clientId: input.clientId,
-    buildId: `scheduled:${input.jobName}:${isoWeekKey((input.now ?? (() => new Date()))())}`,
-    dir: input.dir,
-    now: input.now,
-  });
-  return {
-    reserve: (endpoint, estimatedUsd) =>
-      gate.reserve(endpoint, estimatedUsd ?? SUMMARY_RESERVE_USD),
-    settle: (reservationId, reportedUsd) => gate.settle(reservationId, reportedUsd),
-  };
-}
 
 export interface BacklinkSource {
   getBacklinkProfile(domain: string): Promise<{

@@ -40,7 +40,7 @@ export interface LlmAdapterSettings {
   DEFAULT_CLIENT_WEEKLY_CEILING: number;
   GLOBAL_MONTHLY_HARD_CEILING: number;
   SURGE_THRESHOLD: number;
-  /** Hard daily cap in USD; absent or non-positive is disabled. */
+  /** Hard daily cap in USD; absent is no cap, 0 turns paid calls off. */
   DAILY_SPEND_CAP?: number;
 }
 
@@ -64,7 +64,13 @@ export function dailyCapGate(
   dailySpend: () => Promise<number>,
 ): (clientId: string) => Promise<void> {
   return async (clientId) => {
-    if (cap === undefined || !(cap > 0)) return;
+    if (cap === undefined) return;
+    if (cap <= 0) {
+      throw new LlmSpendRefusedError(
+        clientId,
+        "paid provider calls are off (DAILY_SPEND_CAP=0); not dispatched",
+      );
+    }
     let spent: number;
     try {
       spent = await dailySpend();

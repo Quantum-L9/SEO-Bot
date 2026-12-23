@@ -613,3 +613,88 @@ describe("DataForSeoClient partial task results (40106)", () => {
     ]);
   });
 });
+
+describe("DataForSeoClient.getBacklinkProfile", () => {
+  it("reads the documented `backlinks` total", async () => {
+    const result = [{ backlinks: 1840, referring_domains: 96, rank: 212 }];
+    post.mockResolvedValueOnce({
+      data: { status_code: 20000, tasks: [{ status_code: 20000, result }] },
+    });
+    await expect(new DataForSeoClient().getBacklinkProfile("example.test")).resolves.toEqual({
+      observed: true,
+      totalBacklinks: 1840,
+      referringDomains: 96,
+      domainRating: 212,
+    });
+  });
+
+  it.each([
+    ["a real zero", [{ referring_domains: 0, backlinks: 0 }], true],
+    ["an empty row", [{}], false],
+    ["no row", [], false],
+    ["no result", null, false],
+  ])("tells %s apart by `observed`", async (_label, result, observed) => {
+    post.mockResolvedValueOnce({
+      data: { status_code: 20000, tasks: [{ status_code: 20000, result }] },
+    });
+    const profile = await new DataForSeoClient().getBacklinkProfile("example.test");
+    expect(profile).toMatchObject({ observed, referringDomains: 0 });
+  });
+
+  it("throws on a failed task instead of reporting a site with no backlinks", async () => {
+    post.mockResolvedValueOnce({
+      data: {
+        status_code: 20000,
+        tasks: [{ status_code: 40501, status_message: "Invalid Field.", result: null }],
+      },
+    });
+    await expect(new DataForSeoClient().getBacklinkProfile("example.test")).rejects.toThrow(
+      DataForSeoTaskError,
+    );
+  });
+});
+
+describe('DataForSeoClient.getRankings: a failed task is not "not ranking"', () => {
+  const organic = (url: string) => ({ type: "organic", url, rank_absolute: 4 });
+  const answer = (task: Record<string, unknown>) =>
+    post.mockResolvedValueOnce({ data: { status_code: 20000, tasks: [task] } });
+  const rankings = () => new DataForSeoClient().getRankings("roofing", "client.example");
+
+  it.each([
+    ["a failed task", { status_code: 40501, status_message: "Invalid Field.", result: null }],
+    ["a missing result", { status_code: 20000, result: null }],
+    [
+      "a partial SERP that does not show the domain",
+      { status_code: 40106, result: [{ items: [organic("https://rival.example/")] }] },
+    ],
+  ])("throws on %s", async (_label, task) => {
+    answer(task);
+    await expect(rankings()).rejects.toBeInstanceOf(DataForSeoTaskError);
+  });
+
+  it("keeps a position a partial SERP does show", async () => {
+    answer({ status_code: 40106, result: [{ items: [organic("https://client.example/a")] }] });
+    await expect(rankings()).resolves.toMatchObject({ position: 4 });
+  });
+
+  it("reports null only for a SERP that was read and does not show the domain", async () => {
+    answer({ status_code: 20000, result: [{ items: [organic("https://rival.example/")] }] });
+    await expect(rankings()).resolves.toMatchObject({ position: null });
+  });
+});
+
+describe("DataForSeoClient.getDofollowBacklinks", () => {
+  it("makes one paid attempt and never retries", async () => {
+    post.mockRejectedValue(
+      Object.assign(new Error("reset"), { isAxiosError: true, code: "ECONNRESET" }),
+    );
+    await expect(
+      new DataForSeoClient(() => Promise.resolve()).getDofollowBacklinks({
+        domain: "rival.example",
+        minRank: 20,
+        limit: 50,
+      }),
+    ).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+});

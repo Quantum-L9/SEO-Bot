@@ -16,7 +16,7 @@ import { getConfig } from "../../core/config.js";
 import { getDb } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { bareHost } from "../../services/client-host.js";
-import { DataForSeoClient } from "../../services/dataforseo.js";
+import { scheduledDataForSeo } from "../../services/scheduled-dataforseo.js";
 import { capabilityGate } from "../web-vitals/discoverability-job.js";
 import {
   asDiscoverabilityCapability,
@@ -25,11 +25,7 @@ import {
   searchConsoleProperty,
 } from "./client-config.js";
 import { type HostClaim, verifyPropertyOwnership } from "./property-ownership.js";
-import {
-  type BacklinkSource,
-  referringDomainSpendGate,
-  snapshotReferringDomains,
-} from "./referring-domains.js";
+import { type BacklinkSource, snapshotReferringDomains } from "./referring-domains.js";
 import {
   SearchConsoleClient,
   SearchConsoleError,
@@ -87,13 +83,6 @@ export async function pullSearchConsole(
   logger.info({ clientId, property, ...result }, "Search Console performance synced");
 }
 
-/** Spend is recorded under the id builds use, so one client has one budget. */
-function ledgerClientId(clientId: string, clientConfig: unknown): string {
-  const canonical = (clientConfig as { canonicalClientId?: unknown } | null | undefined)
-    ?.canonicalClientId;
-  return typeof canonical === "string" && canonical.trim() ? canonical.trim() : clientId;
-}
-
 export async function snapshotClientReferringDomains(
   job: MeasurementJob,
   deps: {
@@ -103,7 +92,7 @@ export async function snapshotClientReferringDomains(
     now?: () => Date;
   } = {},
 ): Promise<void> {
-  const { clientId, clientDomain, clientConfig } = job.data;
+  const { clientId, clientDomain } = job.data;
   if (
     !clientId ||
     !capabilityGate(job.data, asDiscoverabilityCapability(REFERRING_DOMAINS_CAPABILITY), logger)
@@ -120,15 +109,7 @@ export async function snapshotClientReferringDomains(
     target,
     source:
       deps.source ??
-      new DataForSeoClient(
-        undefined,
-        referringDomainSpendGate({
-          clientId: ledgerClientId(clientId, clientConfig),
-          jobName: SNAPSHOT_REFERRING_DOMAINS_JOB,
-          dir: deps.spendDir,
-          now,
-        }),
-      ),
+      scheduledDataForSeo(job.data, SNAPSHOT_REFERRING_DOMAINS_JOB, { dir: deps.spendDir, now }),
     store: deps.store ?? new DrizzleReferringDomainStore(getDb()),
     now: now(),
   });

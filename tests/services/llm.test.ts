@@ -96,7 +96,7 @@ const config = vi.hoisted(() => ({
     SURGE_THRESHOLD: 0.9,
     PERPLEXITY_API_KEY: "pplx-key",
     OPENROUTER_API_KEY: "or-key",
-    DAILY_SPEND_CAP: 0, // disabled by default; individual tests raise it.
+    DAILY_SPEND_CAP: undefined, // no cap by default; individual tests set one.
   } as Record<string, unknown>,
 }));
 vi.mock("../../src/core/config.js", () => ({ getConfig: () => config.current }));
@@ -159,7 +159,7 @@ beforeEach(() => {
   hydrateMock.mockClear();
   hydrateMock.mockResolvedValue("\n\n[MEMORY-CONTEXT]");
   dailyTotal.value = 0;
-  config.current.DAILY_SPEND_CAP = 0;
+  config.current.DAILY_SPEND_CAP = undefined;
   callLog.entries.length = 0;
 });
 
@@ -208,6 +208,18 @@ describe("LlmService.execute — gate ordering + memory + usage (GAP-005)", () =
     );
     expect(initClientMock).toHaveBeenCalledWith("safehavenrr", undefined);
     expect(executeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses every call when DAILY_SPEND_CAP is 0", async () => {
+    config.current.DAILY_SPEND_CAP = 0;
+    await expect(
+      new LlmService().execute(
+        { clientId: "c1", type: TaskType.SCORING, complexity: TaskComplexity.LOW } as any,
+        "sys",
+        "user",
+      ),
+    ).rejects.toThrow(/Paid provider calls are off/);
+    expect(hydrateMock).not.toHaveBeenCalled();
   });
 
   it("enforces the daily cap BEFORE hydrating memory or calling the provider", async () => {

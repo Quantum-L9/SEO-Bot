@@ -129,6 +129,7 @@ vi.mock("../../src/core/config.js", () => ({
   getConfig: () => ({
     DEFAULT_CLIENT_MONTHLY_BUDGET: 200,
     DAILY_SPEND_CAP: 10,
+    AUTO_EXECUTE_THRESHOLD: "high",
     INTELLIGENCE_MIN_OPPORTUNITY_SCORE: 20,
     INTELLIGENCE_MAX_ACTIONS_PER_RUN: 3,
     INTELLIGENCE_SIGNAL_COOLDOWN_DAYS: 7,
@@ -378,13 +379,17 @@ describe("Stage E — full, dry-run", () => {
     expect(ledger.jobs).not.toContain(OUTREACH_JOB);
   });
 
-  it("queues outreach once the ladder AND the flag are both set", async () => {
+  it("holds outreach for approval even with the ladder AND the flag both set", async () => {
     const ledger = await runStage({
       mode: "full",
       llmPlanningEnabled: true,
       allowOutreachRouting: true,
     });
-    expect(ledger.jobs).toContain(OUTREACH_JOB);
+    // The execution policy requires a person's approval for outreach, so triage
+    // records it as pending. The flag governs the lifecycle sweep that queues it
+    // once approved.
+    expect(ledger.jobs).not.toContain(OUTREACH_JOB);
+    expect(ledger.actionLogStatuses).toContain("pending_approval");
     expect(ledger.jobs).toContain(SAFE_JOB);
   });
 

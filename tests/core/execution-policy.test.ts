@@ -41,12 +41,16 @@ vi.mock("../../src/core/database/index.js", () => ({
   },
 }));
 
+const config = vi.hoisted(() => ({ AUTO_EXECUTE_THRESHOLD: "high" as "low" | "medium" | "high" }));
+vi.mock("../../src/core/config.js", () => ({ getConfig: () => config }));
+
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 
 import {
   type ActionProposal,
+  APPROVAL_REQUIRED_ACTIONS,
   approveAction,
   classifyAction,
   classifyActionForOrigin,
@@ -74,6 +78,7 @@ function proposal(overrides: Partial<ActionProposal> = {}): ActionProposal {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  config.AUTO_EXECUTE_THRESHOLD = "high";
   insertReturningMock.mockResolvedValue([{ id: "action-uuid-1" }]);
   updateWhereMock.mockResolvedValue([]);
 });
@@ -97,13 +102,87 @@ describe("evaluateExecution — the approval boundary (GAP-001)", () => {
     },
   );
 
-  it("is the only gate: even irreversible high-risk still auto-executes", () => {
-    // page_deletion is high + irreversible; policy still auto-executes (backups).
+  it("even irreversible high-risk still auto-executes at the default threshold", () => {
+    // url_slug_change is high + irreversible and not in the approval-required set.
     const decision = evaluateExecution(
-      proposal({ riskLevel: "high", reversible: false, action: "page_deletion" }),
+      proposal({ riskLevel: "high", reversible: false, action: "url_slug_change" }),
     );
     expect(decision.execute).toBe(true);
     expect(decision.requiresApproval).toBe(false);
+  });
+});
+
+describe("evaluateExecution — outreach, publishing and irreversible removals need approval", () => {
+  const HELD = [
+    "outreach_email_send",
+    "guest_post_pitch",
+    "haro_response",
+    "directory_submission",
+    "citation_submission",
+    "content_syndication",
+    "social_post_publish",
+    "blog_post_publish",
+    "blog_post_update",
+    "content_rewrite",
+    "page_content_rewrite",
+    "cta_copy_rewrite",
+    "page_deletion",
+    "service_page_merge",
+    "backlink_disavow",
+    "disavow_link",
+  ];
+
+  it.each(HELD)("holds %s for approval and logs it as pending", async (action) => {
+    const held = createProposal({
+      clientId: "c1",
+      module: "link-building",
+      action,
+      description: "d",
+      rationale: "r",
+      triggeredBy: "cron:x",
+    });
+    // The recorded risk stays the authored one; only the approval changes.
+    expect(held.riskLevel).not.toBe("critical");
+    const decision = evaluateExecution(held);
+    expect(decision).toMatchObject({ execute: false, requiresApproval: true });
+    await logAction(held, decision);
+    expect(insertValuesMock.mock.calls[0]?.[0]).toMatchObject({ status: "pending_approval" });
+  });
+
+  it("covers exactly the listed actions", () => {
+    expect([...APPROVAL_REQUIRED_ACTIONS].sort()).toEqual([...HELD].sort());
+  });
+
+  it.each([
+    "blog_post_draft",
+    "meta_title_update",
+    "faq_content_add",
+    "schema_markup_injection",
+    "page_speed_optimization",
+    "url_redirect",
+  ])("leaves the unrelated class %s on auto-execute", (action) => {
+    const p = proposal({ ...classifyAction(action), action });
+    expect(evaluateExecution(p)).toMatchObject({ execute: true, requiresApproval: false });
+  });
+});
+
+describe("evaluateExecution — AUTO_EXECUTE_THRESHOLD only tightens", () => {
+  const executed = (threshold: "low" | "medium" | "high") => {
+    config.AUTO_EXECUTE_THRESHOLD = threshold;
+    return (["low", "medium", "high", "critical"] as const).filter(
+      (riskLevel) => evaluateExecution(proposal({ riskLevel })).execute,
+    );
+  };
+
+  it("runs without approval only up to the configured level, and never critical", () => {
+    expect(executed("low")).toEqual(["low"]);
+    expect(executed("medium")).toEqual(["low", "medium"]);
+    expect(executed("high")).toEqual(["low", "medium", "high"]);
+  });
+
+  it("holds a risk level the taxonomy does not know", () => {
+    const p = proposal({ riskLevel: "severe" as RiskLevel });
+    expect(evaluateExecution(p)).toMatchObject({ execute: false, requiresApproval: true });
   });
 });
 

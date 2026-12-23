@@ -282,6 +282,34 @@ describe("change-only submission with durable receipts", () => {
     expect(adapter.submit.mock.calls[1]?.[0]).toMatchObject({ urls: [`${ORIGIN}/about/`] });
   });
 
+  it("writes to a Search Console property only when it is the client's own", async () => {
+    const submitWith = async (property: string | undefined) => {
+      const google = {
+        ...fakeAdapter(),
+        mechanism: "google_search_console_sitemaps" as const,
+      };
+      const other = fakeAdapter();
+      const config = clientConfigWith({ submit: true });
+      const target = job("client-1", {
+        ...config,
+        discoverability: {
+          ...config.discoverability,
+          ...(property ? { search_console_property: property } : {}),
+        },
+      });
+      await submitVerifiedSite(
+        target,
+        deps(new InMemorySubmissionReceiptStore(), [google, other], goodSite()),
+      );
+      expect(other.submit).toHaveBeenCalledTimes(1);
+      return google.submit.mock.calls.map(([request]) => request.searchConsoleProperty);
+    };
+    expect(await submitWith(undefined)).toEqual([`${ORIGIN}/`]);
+    expect(await submitWith("sc-domain:site.example")).toEqual(["sc-domain:site.example"]);
+    expect(await submitWith("sc-domain:rival.example")).toEqual([]);
+    expect(await submitWith("sc-domain:notsite.example")).toEqual([]);
+  });
+
   it("a failed verification blocks submission and writes no receipt", async () => {
     const store = new InMemorySubmissionReceiptStore();
     const adapter = fakeAdapter();

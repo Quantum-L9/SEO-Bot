@@ -245,10 +245,15 @@ describe("Router adapter: daily cap and cancellation", () => {
     await expect(gate("client-1")).rejects.toMatchObject({ code: "LLM_SPEND_REFUSED" });
   });
 
-  it("passes with the cap disabled or not reached", async () => {
+  it("passes with no cap or one not reached", async () => {
     await expect(dailyCapGate(undefined, async () => 1e9)("c")).resolves.toBeUndefined();
-    await expect(dailyCapGate(0, async () => 1e9)("c")).resolves.toBeUndefined();
     await expect(dailyCapGate(5, async () => 4.99)("c")).resolves.toBeUndefined();
+  });
+
+  it("refuses everything at a cap of 0, without reading today's spend", async () => {
+    const spend = vi.fn(async () => 0);
+    await expect(dailyCapGate(0, spend)("c")).rejects.toMatchObject({ code: "LLM_SPEND_REFUSED" });
+    expect(spend).not.toHaveBeenCalled();
   });
 
   it("forwards the caller's abort signal to the router", async () => {
