@@ -15,6 +15,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "@quantum-l9/bot-interop";
 import { z } from "zod";
+import { bareHost, FORMER_ADDRESSES_KEY, formerHosts } from "../../services/client-host.js";
 
 export const SITE_SPEC_SCHEMA_ID = "l9.discoverability-site-spec/v1";
 
@@ -137,7 +138,9 @@ export function siteSpecFromClient(clientConfig: unknown): SiteSpec {
 /**
  * Production origin and declared host aliases for monitoring. Falls back to
  * https://<domain> with no aliases when no valid site spec is declared, since
- * rank and citation monitoring need only the origin.
+ * rank and citation monitoring need only the origin. A spec still written for
+ * the provisional address a site has moved away from names no production origin
+ * either; its aliases stand.
  */
 export function monitoringTargetFromClient(
   clientDomain: string,
@@ -145,8 +148,11 @@ export function monitoringTargetFromClient(
 ): { productionOrigin: string; hostAliases: string[] } {
   try {
     const spec = siteSpecFromClient(clientConfig);
+    const { origin } = new URL(spec.origin);
+    const former = (clientConfig as Record<string, unknown>)[FORMER_ADDRESSES_KEY];
+    const moved = formerHosts(former).includes(bareHost(origin) ?? "");
     return {
-      productionOrigin: new URL(spec.origin).origin,
+      productionOrigin: moved ? `https://${clientDomain}` : origin,
       hostAliases: spec.aliases.map((h) => h.toLowerCase()),
     };
   } catch {

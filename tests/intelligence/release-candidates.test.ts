@@ -24,6 +24,7 @@ const row = (
 ): ProposalRow => ({
   id: "00000000-0000-4000-8000-000000000001",
   domain: "acme.example",
+  formerAddresses: null,
   action: "meta_title_update",
   module: "serp-intelligence",
   description: "Update the title",
@@ -105,6 +106,22 @@ describe("buildImprovementProposal", () => {
     );
     for (const own of ["https://www.acme.example/roofing", "HTTPS://ACME.example/roofing", "/r"]) {
       expect(at(own)).toBeNull();
+    }
+  });
+
+  it("accepts a page of the site's own former address, by its path", () => {
+    const formerAddresses = [{ host: "acme.vercel.app", movedAt: "x", contractId: "c" }];
+    const at = (clientUrl: string) => row({ formerAddresses }, { clientUrl });
+    const page = at("https://acme.vercel.app/roofing/");
+    expect(buildImprovementProposal(page, "acme")).toMatchObject({
+      site: "acme.example",
+      target: { page: "/roofing" },
+    });
+    expect(digestOf(page)).toBe(digestOf(at("https://acme.example/roofing")));
+    for (const foreign of ["https://rival.vercel.app/roofing", "https:///roofing"]) {
+      expect(unsealableReason(at(foreign), "acme")).toBe(
+        "its page is on another host than the site",
+      );
     }
   });
 

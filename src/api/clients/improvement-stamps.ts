@@ -290,7 +290,7 @@ export function judgeImprovement(
 export async function stampImprovements(
   tx: Pick<ReturnType<typeof getDb>, "select" | "update">,
   contract: WebsiteFactoryHandoffV3,
-  site: { readonly id: string; readonly domain: string },
+  site: Pick<ProposalRow, "domain" | "formerAddresses"> & { readonly id: string },
   comparison: PageComparison,
 ): Promise<ImprovementResult[]> {
   const { release, improvement_refs: refs = [] } = contract;
@@ -316,7 +316,12 @@ export async function stampImprovements(
     )
     .orderBy(asc(actionLog.id))
     .for("update");
-  const byId = new Map(rows.map((row) => [row.id, { ...row, domain: site.domain }]));
+  const byId = new Map(
+    rows.map((row) => [
+      row.id,
+      { ...row, domain: site.domain, formerAddresses: site.formerAddresses },
+    ]),
+  );
 
   const results: ImprovementResult[] = [];
   for (const ref of refs) {

@@ -216,6 +216,20 @@ describe("site spec — fails closed", () => {
       monitoringTargetFromClient("site.example", clientConfig({ aliases: ["Old.Example"] })),
     ).toEqual({ productionOrigin: ORIGIN, hostAliases: ["old.example"] });
   });
+
+  it("a spec written for the address the site has moved away from names no origin", () => {
+    const moved = (host: string) => ({
+      ...clientConfig({ aliases: ["Old.Example"] }),
+      former_addresses: [{ host, movedAt: "2026-12-20T12:00:00.000Z", contractId: "c" }],
+    });
+    expect(monitoringTargetFromClient("real.example", moved(new URL(ORIGIN).host))).toEqual({
+      productionOrigin: "https://real.example",
+      hostAliases: ["old.example"],
+    });
+    expect(
+      monitoringTargetFromClient("real.example", moved("other.vercel.app")).productionOrigin,
+    ).toBe(ORIGIN);
+  });
 });
 
 describe("QAP fixture — canonical origin serving a different site", () => {

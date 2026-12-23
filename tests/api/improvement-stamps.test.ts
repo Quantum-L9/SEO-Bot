@@ -36,6 +36,7 @@ if (!release) throw new Error("the golden handoff has no release");
 const row = (overrides: Partial<NamedProposalRow> = {}): NamedProposalRow => ({
   id: "00000000-0000-4000-8000-000000000001",
   domain: "example.com",
+  formerAddresses: null,
   action: "meta_title_update",
   module: "serp-intelligence",
   description: "d",

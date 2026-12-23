@@ -40,6 +40,15 @@ handoff stored switches `verify` off.
 Idempotency:
 
 - The client row is upserted on the normalized domain — one row per site.
+- A site first released on a `*.vercel.app` address keeps its row when its real domain is attached.
+  The first production handoff that names the real domain moves the row there, in one transaction
+  with everything a re-handoff stores, if no row has that domain, the handoff is not older than the
+  stored one, and exactly one active row has the same `client.id`, the same
+  `site.repository.full_name` and a `*.vercel.app` domain. It is a re-handoff of a known client, so
+  no paid baseline is queued. `clients.config.former_addresses` records
+  `{host, movedAt, contractId}`. Anything else gets a row of its own.
+- After that move, a handoff of the same client and repository that names the former address is
+  one for the moved row, which keeps its real domain.
 - `clients.config` is **merged** (`config || excluded.config`): handoff-owned keys are
   replaced, operator-set keys (`ownerEmail`, `aeoQueries`, …) survive a redeploy.
 - Re-handoff is ordered by `emitted_at` (stored as `website_factory_handoff.emittedAt`):
@@ -97,7 +106,7 @@ The first check that fails is the answer:
 |---|---|
 | `unknown` | no such proposal for the site being registered, or not a site change. A proposal of another client, or of another site of this client, answers the same |
 | `not_approved` | pending, rejected, or this release was withdrawn by the operator (`detail` says so) |
-| `changed_since_import` | the digest rebuilt from the row is not the one sent |
+| `changed_since_import` | the digest rebuilt from the row is not the one sent. The digest names the site, so an import made before the row moved to its real domain answers this too |
 | `not_production` | `release.target` is `preview` |
 | `accepted_after_release` | recorded or accepted after `ready_at` |
 | `already_stamped` / `released_elsewhere` | this contract, or another one, recorded it before |

@@ -70,6 +70,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
   let github: typeof fetch;
   let acme: string;
   let other: string;
+  let queued: Array<{ job: string; clientId: unknown; clientDomain: unknown }> = [];
 
   beforeAll(async () => {
     server = connect();
@@ -96,7 +97,9 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         SITE_CREDENTIAL_ENV_NAMES: "CLIENT_GITHUB_TOKEN",
         CLIENT_GITHUB_TOKEN: "token",
       } as NodeJS.ProcessEnv,
-      enqueueJob: async () => undefined,
+      enqueueJob: async (job, { clientId, clientDomain }) => {
+        queued.push({ job, clientId, clientDomain });
+      },
       now: () => NOW,
     });
     await app.ready();
@@ -206,6 +209,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     pages?: Record<string, string>;
     domain?: string;
     clientId?: string;
+    repo?: string;
     emittedAt?: string;
     analytics?: Record<string, unknown>;
   }
@@ -219,7 +223,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       industry: "roofing",
       state: "TX",
       keyword: "roof repair",
-      repo: REPO,
+      repo: release.repo ?? REPO,
       deploymentUrl: "https://acme.example",
       emittedAt: release.emittedAt ?? release.readyAt,
       extra: {
@@ -267,20 +271,23 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     });
   const experiments = () => getDb().select().from(intelligenceExperiments);
 
-  /** Runs `work` while this row is locked, and `change` once `work` waits for it. */
+  /** Runs `work` while this row is locked, and `change` once `work` waits for it (`waiters` statements). */
   async function whileWaiting<T>(
     lock: SQL,
     work: () => Promise<T>,
     change: (tx: Pick<ReturnType<typeof getDb>, "execute">) => Promise<unknown>,
+    waiters = 1,
   ): Promise<T> {
     const { promise } = await getDb().transaction(async (tx) => {
       await tx.execute(lock);
       const running = work();
       await vi.waitFor(async () => {
+        // Within a transaction the list of connections is read once otherwise.
+        await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
         const waiting = await tx.execute(sql`
           SELECT 1 FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock'`);
-        expect((waiting as unknown as { rows: unknown[] }).rows).toHaveLength(1);
+        expect((waiting as unknown as { rows: unknown[] }).rows).toHaveLength(waiters);
       });
       await change(tx);
       // Wrapped, or the transaction would wait for the work that waits for it.
@@ -831,6 +838,262 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       expect(row.config).not.toHaveProperty("last_production_release");
       expect(row.config).not.toHaveProperty("analytics_mapping");
       expect(row.posthogProjectId).toBeNull();
+    });
+  });
+
+  // ─── A site first released on a provisional address ────────────────────────
+
+  describe("a site that moves from its vercel.app address to its real one", () => {
+    const PROVISIONAL = "acme.vercel.app";
+    const REAL = "acme.example";
+    const first = () => handoff({ build: "b0", readyAt: T1, domain: PROVISIONAL });
+    const real = (release: Partial<Release> = {}) =>
+      handoff({ build: "b1", readyAt: T2, domain: REAL, ...release });
+    const rows = async () => {
+      const found = await getDb().select().from(clients).orderBy(clients.domain);
+      return found
+        .filter((row) => row.id !== other)
+        .map((row) => ({ ...row, config: row.config as Record<string, unknown> }));
+    };
+    const paid = () =>
+      queued.filter(({ job }) => job === "serp:check-rankings" || job === "aeo:check-citations");
+
+    let site: string;
+    beforeEach(async () => {
+      await getDb().delete(clients).where(eq(clients.id, acme));
+      queued = [];
+      expect((await register(first())).statusCode).toBe(201);
+      [{ id: site }] = await rows();
+      // The one paid baseline this site is ever meant to get.
+      expect(paid()).toHaveLength(2);
+      queued = [];
+    });
+
+    it("keeps its one row, with everything on it, and buys nothing again", async () => {
+      await getDb()
+        .update(clients)
+        .set({
+          posthogProjectId: "operator-project",
+          config: sql`${clients.config} || '{"ownerEmail": "owner@acme.example"}'::jsonb`,
+        })
+        .where(eq(clients.id, site));
+      const id = await propose({ clientId: site });
+
+      const res = await register(
+        real({
+          analytics: {
+            provider: "posthog",
+            project_id: "12345",
+            ingestion_host: "https://analytics.example",
+          },
+        }),
+      );
+      expect(res.statusCode).toBe(201);
+      const [row, ...more] = await rows();
+      expect(more).toEqual([]);
+      expect(row).toMatchObject({
+        id: site,
+        domain: REAL,
+        active: true,
+        posthogProjectId: "operator-project",
+        config: {
+          ownerEmail: "owner@acme.example",
+          analytics_mapping: { status: "conflict" },
+          maintenance_readiness: { ready: true },
+          website_factory_handoff: { emittedAt: T2 },
+          last_production_release: {
+            contractId: res.json().contract_id,
+            comparison: { unchanged: ["/", "/roofing"], known: ["/", "/roofing"] },
+          },
+          former_addresses: [
+            {
+              host: PROVISIONAL,
+              movedAt: NOW.toISOString(),
+              contractId: res.json().contract_id,
+            },
+          ],
+        },
+      });
+      expect((await rowOf(id)).clientId).toBe(site);
+      expect(paid()).toEqual([]);
+      expect(queued.map(({ job }) => job)).toEqual([
+        "vitals:check-all-sources",
+        "behavior:pull-engagement",
+      ]);
+      for (const job of queued) expect(job).toMatchObject({ clientId: site, clientDomain: REAL });
+
+      // An ordinary release after it, and a repeat, change nothing about that.
+      expect((await register(real({ build: "b2", readyAt: T3 }))).statusCode).toBe(201);
+      expect((await register(real({ build: "b2", readyAt: T3 }))).statusCode).toBe(201);
+      const [after, ...others] = await rows();
+      expect(others).toEqual([]);
+      expect(after.config.former_addresses).toEqual(row.config.former_addresses);
+      expect(paid()).toEqual([]);
+    });
+
+    it("moves while maintenance is not ready too", async () => {
+      github = githubFetch(REPO, { repoStatus: 404 });
+      expect((await register(real())).statusCode).toBe(202);
+      expect(await rows()).toMatchObject([{ id: site, domain: REAL }]);
+      expect(paid()).toEqual([]);
+    });
+
+    it("stamps no proposal imported for the old address, and lists it again for the new one", async () => {
+      const wanted = await propose(
+        { clientId: site },
+        { clientUrl: `https://${PROVISIONAL}/roofing/` },
+      );
+      const refs = await importRefs([wanted]);
+      const pages = { ...PAGES, "/roofing": digest("c") };
+      expect(outcomes(await register(real({ refs, pages })))).toEqual(["changed_since_import"]);
+      expect((await rowOf(wanted)).metadata).not.toHaveProperty("release");
+
+      const [listed] = (await list("client_id=acme")).json().proposals as ImprovementProposalV1[];
+      expect(listed).toMatchObject({
+        proposal_id: wanted,
+        site: REAL,
+        target: { page: "/roofing" },
+      });
+      const page = await app.inject({
+        method: "GET",
+        url: "/dashboard/approvals",
+        headers: { authorization: "Bearer operator-key" },
+      });
+      expect(page.body).toContain(wanted);
+      expect(page.body).not.toContain("its page is on another host");
+
+      const next = real({
+        build: "b2",
+        readyAt: T3,
+        refs: await importRefs([wanted]),
+        pages: { ...PAGES, "/roofing": digest("d") },
+      });
+      expect(outcomes(await register(next))).toEqual(["stamped"]);
+    });
+
+    it("answers a handoff that still names the old address from the moved row", async () => {
+      expect((await register(real())).statusCode).toBe(201);
+      queued = [];
+      const repeat = await register(first());
+      expect(repeat.statusCode).toBe(409);
+      expect(repeat.json()).toMatchObject({ superseded: true, clientId: site });
+      expect(queued).toEqual([]);
+
+      const later = await register(handoff({ build: "b2", readyAt: T3, domain: PROVISIONAL }));
+      expect(later.statusCode).toBe(201);
+      expect(await rows()).toMatchObject([
+        { id: site, domain: REAL, config: { website_factory_handoff: { emittedAt: T3 } } },
+      ]);
+      expect(paid()).toEqual([]);
+      for (const job of queued) expect(job).toMatchObject({ clientId: site, clientDomain: REAL });
+
+      // Another client's site can get an address this one gave up.
+      const foreign = handoff({
+        build: "b3",
+        readyAt: T3,
+        domain: PROVISIONAL,
+        clientId: "newcomer",
+      });
+      expect((await register(foreign)).statusCode).toBe(201);
+      expect((await rows()).map((row) => row.domain)).toEqual([REAL, PROVISIONAL]);
+    });
+
+    describe("registers a separate row, as before, for", () => {
+      const cases: Array<[string, Partial<Release>, (() => Promise<unknown>)?]> = [
+        ["a preview", { target: "preview" }],
+        ["a site of another repository", { repo: "Quantum-L9/second-site" }],
+        ["another vercel.app address", { domain: "acme-two.vercel.app" }],
+        ["another client", { clientId: "newcomer" }],
+        ["a release older than the stored one", { readyAt: "2026-12-11T10:00:00.000Z" }],
+        [
+          "a client whose vercel.app row is inactive",
+          {},
+          () => getDb().update(clients).set({ active: false }).where(eq(clients.id, site)),
+        ],
+        [
+          "a client with two vercel.app rows of that repository",
+          {},
+          () =>
+            addClient("acme-b.vercel.app", "acme", { site_deployment: { websiteBotRepo: REPO } }),
+        ],
+        [
+          "a client whose stored site is not on vercel.app",
+          {},
+          () =>
+            getDb().update(clients).set({ domain: "acme-one.example" }).where(eq(clients.id, site)),
+        ],
+      ];
+      it.each(cases)("%s", async (_name, release, prepare) => {
+        await prepare?.();
+        const before = await rows();
+        expect([201, 202]).toContain((await register(real(release))).statusCode);
+        const after = await rows();
+        expect(after).toHaveLength(before.length + 1);
+        for (const row of before) expect(after).toContainEqual(row);
+        expect(paid()).toHaveLength(2);
+        expect(paid().map(({ clientId }) => clientId)).not.toContain(site);
+      });
+
+      it("a real address that already has a row: both stay where they are", async () => {
+        const existing = await addClient(REAL, "acme");
+        const before = await rows();
+        expect((await register(real())).statusCode).toBe(201);
+        const after = await rows();
+        expect(after.map((row) => row.id)).toEqual([existing, site]);
+        expect(after[1]).toEqual(before[1]);
+        expect(paid()).toEqual([]);
+      });
+    });
+
+    it("moves once when the same handoff arrives twice at the same moment", async () => {
+      const id = await propose({ clientId: site });
+      const [ref] = await importRefs([id]);
+      const payload = real({ refs: [ref] });
+      const answers = await whileWaiting(
+        sql`SELECT 1 FROM clients WHERE id = ${site}::uuid FOR UPDATE`,
+        () => Promise.all([register(payload), register(payload)]),
+        async () => undefined,
+        2,
+      );
+      expect(answers.map((res) => res.statusCode)).toEqual([201, 201]);
+      const [row, ...more] = await rows();
+      expect(more).toEqual([]);
+      expect(row).toMatchObject({ id: site, domain: REAL });
+      expect(row.config.former_addresses).toHaveLength(1);
+      expect(paid()).toEqual([]);
+    });
+
+    it("updates the row another writer gave the real address meanwhile", async () => {
+      const res = await whileWaiting(
+        sql`INSERT INTO clients (name, domain, industry) VALUES ('Acme', ${REAL}, 'roofing')`,
+        () => register(real()),
+        async () => undefined,
+      );
+      expect(res.statusCode).toBe(201);
+      const [added, provisional, ...more] = await rows();
+      expect(more).toEqual([]);
+      expect(added).toMatchObject({ domain: REAL, config: { canonicalClientId: "acme" } });
+      expect(provisional).toMatchObject({ id: site, domain: PROVISIONAL });
+      expect(provisional.config).not.toHaveProperty("former_addresses");
+    });
+
+    it("adds no row for a release to the old address that was in flight during the move", async () => {
+      const inner = github;
+      let moved = 0;
+      github = async (input, init) => {
+        if (moved === 0) {
+          moved = 1;
+          moved = (await register(real())).statusCode;
+        }
+        return inner(input, init);
+      };
+      const late = await register(
+        handoff({ build: "b0b", readyAt: "2026-12-12T20:00:00.000Z", domain: PROVISIONAL }),
+      );
+      expect(moved).toBe(201);
+      expect(late.statusCode).toBe(409);
+      expect(await rows()).toMatchObject([{ id: site, domain: REAL }]);
+      expect(paid()).toEqual([]);
     });
   });
 

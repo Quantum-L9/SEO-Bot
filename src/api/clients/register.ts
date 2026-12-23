@@ -27,6 +27,13 @@ import {
   validateHandoffSiteSpec,
 } from "../../modules/web-vitals/discoverability-site-spec.js";
 import {
+  bareHost,
+  FORMER_ADDRESSES_KEY,
+  formerHosts,
+  isProvisionalHost,
+  withFormerAddress,
+} from "../../services/client-host.js";
+import {
   type MaintenanceProbe,
   type MaintenanceReadinessDeps,
   MaintenanceReadinessError,
@@ -275,30 +282,107 @@ function ackProbes(probes: MaintenanceProbe[]): SeoBotProbe[] {
 
 interface ExistingClient {
   id: string;
+  domain: string;
   active: boolean;
   config: Record<string, unknown>;
   posthogProjectId?: string | null;
 }
 
-/** The client row stored for a domain, if any. */
-async function existingClient(domain: string): Promise<ExistingClient | undefined> {
+/** Columns a registration is decided on. */
+const existingColumns = () => ({
+  id: schema.clients.id,
+  domain: schema.clients.domain,
+  active: schema.clients.active,
+  config: schema.clients.config,
+  posthogProjectId: schema.clients.posthogProjectId,
+});
+
+const asExisting = (
+  row: Pick<
+    typeof schema.clients.$inferSelect,
+    "id" | "domain" | "active" | "config" | "posthogProjectId"
+  >,
+): ExistingClient => ({
+  id: row.id,
+  domain: row.domain,
+  active: row.active === true,
+  config: asRecord(row.config) ?? {},
+  posthogProjectId: row.posthogProjectId,
+});
+
+/** The row a handoff registers. */
+interface Site {
+  /** The site's row; absent when this handoff adds one. */
+  existing?: ExistingClient;
+  /** The row's address once this handoff is stored. */
+  domain: string;
+  /** The provisional address this handoff moves the row away from. */
+  movedFrom?: string;
+}
+
+/** What a write is guarded by: which row, at which address, recording what. */
+const rowDecidedOn = ({ existing }: Site) =>
+  existing && [existing.id, existing.domain, ...decidedAgainst(existing.config)];
+
+/**
+ * Which row a handoff that names `named` is for.
+ *
+ * Rows are keyed on the domain, and a site can be released on a `*.vercel.app`
+ * address before its real domain is attached. A second row for it would be
+ * monitored, by paid jobs, beside the first, with the site's history left on the
+ * old one. So the first production release that names the real domain moves the
+ * row there, when exactly one active row can be that site: the same client, the
+ * same repository, and still on a `*.vercel.app` address.
+ *
+ * After the move a handoff may still name the old address: a late retry, or a
+ * sender not told about the domain. It is a handoff for the moved row, which
+ * keeps its real address; a new row would be the same duplicate the other way
+ * round.
+ */
+async function siteFor(contract: WebsiteFactoryHandoffV3, named: string): Promise<Site> {
   const [row] = await getDb()
-    .select({
-      id: schema.clients.id,
-      active: schema.clients.active,
-      config: schema.clients.config,
-      posthogProjectId: schema.clients.posthogProjectId,
-    })
+    .select(existingColumns())
     .from(schema.clients)
-    .where(eq(schema.clients.domain, domain))
+    .where(eq(schema.clients.domain, named))
     .limit(1);
-  if (!row) return undefined;
-  return {
-    id: row.id,
-    active: row.active === true,
-    config: asRecord(row.config) ?? {},
-    posthogProjectId: row.posthogProjectId,
-  };
+  if (row) return { existing: asExisting(row), domain: named };
+
+  const provisional = isProvisionalHost(named);
+  if (!provisional && contract.release?.target !== "production") return { domain: named };
+
+  const rows = await getDb()
+    .select(existingColumns())
+    .from(schema.clients)
+    .where(sql`${schema.clients.config} ->> 'canonicalClientId' = ${contract.client.id}`);
+  const repository = contract.site.repository.full_name.toLowerCase();
+  const ofRepository = rows.map(asExisting).filter(({ config }) => {
+    const stored = asRecord(config.site_deployment)?.websiteBotRepo;
+    return typeof stored === "string" && stored.toLowerCase() === repository;
+  });
+
+  if (provisional) {
+    const host = bareHost(named);
+    const [moved, ...others] = ofRepository.filter(
+      ({ config }) => host !== null && formerHosts(config[FORMER_ADDRESSES_KEY]).includes(host),
+    );
+    return moved && others.length === 0
+      ? { existing: moved, domain: moved.domain }
+      : { domain: named };
+  }
+  const [site, ...others] = ofRepository.filter(
+    ({ active, domain }) => active && isProvisionalHost(domain),
+  );
+  if (!site || others.length > 0 || handoffRecency(contract, site.config) === "older") {
+    return { domain: named };
+  }
+  return { existing: site, domain: named, movedFrom: site.domain };
+}
+
+/** Whether an error, or what the query builder wrapped, is a unique-key violation. */
+function isUniqueViolation(error: unknown): boolean {
+  return [error, (error as { cause?: unknown } | null)?.cause].some(
+    (item) => (item as { code?: unknown } | null | undefined)?.code === "23505",
+  );
 }
 
 /** The verified registration a client row records: its handoff digest and when it was verified. */
@@ -579,8 +663,10 @@ interface StoredRegistration {
 }
 
 /**
- * Upserts one registration, decided against `existing`. Returns undefined, with
- * nothing written, when the row no longer records what `existing` does.
+ * Stores one registration, decided against `site`: an upsert on the domain, or,
+ * for a site that moves to its real address, an update of its row. Returns
+ * undefined, with nothing written, when the row no longer records what
+ * `site.existing` does, or no longer has its address.
  *
  * A handoff that names proposals stores the client row and their release stamps in
  * one transaction: a site registered without its stamps, or a stamp without its
@@ -588,8 +674,7 @@ interface StoredRegistration {
  */
 async function storeRegistration(
   contract: WebsiteFactoryHandoffV3,
-  domain: string,
-  existing: ExistingClient | undefined,
+  { domain, existing, movedFrom }: Site,
   outcome: MaintenanceOutcome,
   now: Date,
 ): Promise<StoredRegistration | undefined> {
@@ -630,6 +715,15 @@ async function storeRegistration(
   const attempt = {
     maintenance_readiness: maintenanceRecord(contract, outcome, now),
     ...enrollmentRecord(plan),
+    ...(movedFrom
+      ? {
+          [FORMER_ADDRESSES_KEY]: withFormerAddress(existing?.config[FORMER_ADDRESSES_KEY], {
+            host: bareHost(movedFrom) ?? movedFrom,
+            movedAt: now.toISOString(),
+            contractId: contract.contract_id,
+          }),
+        }
+      : {}),
   };
   const release = productionRelease(contract, existing?.config);
   const analytics = analyticsMapping(contract, existing?.posthogProjectId);
@@ -648,10 +742,39 @@ async function storeRegistration(
 
   const projectId = contract.analytics?.project_id;
 
+  const changes = {
+    ...(keepVerified ? {} : identity),
+    ...(projectId && !keepVerified
+      ? {
+          posthogProjectId: sql`coalesce(nullif(btrim(${schema.clients.posthogProjectId}), ''), ${projectId})`,
+        }
+      : {}),
+    active: true,
+    updatedAt: new Date(),
+  };
+  const mergedWith = (entries: Record<string, unknown>) =>
+    sql`${schema.clients.config} || ${JSON.stringify(entries)}::jsonb`;
+
+  const move = (db: Pick<ReturnType<typeof getDb>, "update">, id: string, from: string) =>
+    db
+      .update(schema.clients)
+      .set({ ...changes, domain, config: mergedWith(keepVerified ? attempt : config) })
+      .where(
+        and(
+          eq(schema.clients.id, id),
+          eq(schema.clients.domain, from),
+          eq(schema.clients.active, true),
+          storedDecisionIs(existing?.config),
+        ),
+      )
+      .returning();
   const upsert = (db: Pick<ReturnType<typeof getDb>, "insert">) =>
     db
       .insert(schema.clients)
       .values({
+        // The row's own id: if the row has moved to another address since it was
+        // read, the insert fails on the key instead of adding the site again.
+        ...(existing ? { id: existing.id } : {}),
         ...identity,
         domain,
         config,
@@ -660,42 +783,46 @@ async function storeRegistration(
       })
       .onConflictDoUpdate({
         target: schema.clients.domain,
-        set: {
-          ...(keepVerified ? {} : identity),
-          ...(projectId && !keepVerified
-            ? {
-                posthogProjectId: sql`coalesce(nullif(btrim(${schema.clients.posthogProjectId}), ''), ${projectId})`,
-              }
-            : {}),
-          config: keepVerified
-            ? sql`${schema.clients.config} || ${JSON.stringify(attempt)}::jsonb`
-            : mergedConfig(),
-          active: true,
-          updatedAt: new Date(),
-        },
+        set: { ...changes, config: keepVerified ? mergedWith(attempt) : mergedConfig() },
         setWhere: storedDecisionIs(existing?.config),
       })
       .returning();
+  const write = (db: Pick<ReturnType<typeof getDb>, "insert" | "update">) =>
+    existing && movedFrom ? move(db, existing.id, movedFrom) : upsert(db);
 
   // A different handoff with the stored one's `emitted_at` has no order against
   // it, so nothing says which of the two is live: it stamps nothing.
   const names = contract.improvement_refs !== undefined && recency !== "equal";
-  const { client, improvements } = names
-    ? await getDb().transaction(async (tx) => {
-        const [row] = await upsert(tx);
-        if (!row?.id) return { client: undefined, improvements: undefined };
-        return {
-          client: row,
-          improvements: await stampImprovements(
-            tx,
-            contract,
-            { id: row.id, domain },
-            release.comparison,
-          ),
-        };
-      })
-    : { client: (await upsert(getDb()))[0], improvements: undefined };
+  const store = async () => {
+    if (!names) return { client: (await write(getDb()))[0], improvements: undefined };
+    return getDb().transaction(async (tx) => {
+      const [row] = await write(tx);
+      if (!row?.id) return { client: undefined, improvements: undefined };
+      const formerAddresses = asRecord(row.config)?.[FORMER_ADDRESSES_KEY];
+      return {
+        client: row,
+        improvements: await stampImprovements(
+          tx,
+          contract,
+          { id: row.id, domain, formerAddresses },
+          release.comparison,
+        ),
+      };
+    });
+  };
+  const { client, improvements } = await store().catch((error: unknown) => {
+    // Another registration took the address, or moved this row, in the meantime.
+    if (existing && isUniqueViolation(error)) return { client: undefined, improvements: undefined };
+    throw error;
+  });
   if (!client?.id) return undefined;
+
+  if (movedFrom) {
+    logger.info(
+      { clientId: client.id, from: movedFrom, to: domain, contractId: contract.contract_id },
+      "Site moved from its provisional address to its real one; its row and history are kept",
+    );
+  }
 
   if (analytics === "conflict" && !keepVerified) {
     logger.warn(
@@ -723,7 +850,6 @@ async function storeRegistration(
  */
 async function repairStamps(
   contract: WebsiteFactoryHandoffV3,
-  domain: string,
   existing: ExistingClient,
 ): Promise<ImprovementResult[] | undefined> {
   const { comparison } = productionRelease(contract, existing.config);
@@ -734,7 +860,16 @@ async function repairStamps(
       .where(and(eq(schema.clients.id, existing.id), storedDecisionIs(existing.config)))
       .for("no key update");
     return current
-      ? stampImprovements(tx, contract, { id: existing.id, domain }, comparison)
+      ? stampImprovements(
+          tx,
+          contract,
+          {
+            id: existing.id,
+            domain: existing.domain,
+            formerAddresses: existing.config[FORMER_ADDRESSES_KEY],
+          },
+          comparison,
+        )
       : undefined;
   });
 }
@@ -847,7 +982,7 @@ export async function registerClientRoutes(
           .send({ registered: false, error: "idempotency_key_contract_mismatch" });
       }
 
-      const domain = normalizeDomain(contract.client.domain);
+      const named = normalizeDomain(contract.client.domain);
       // Validated before any read or write: an invalid site spec refuses the whole registration.
       const invalid = invalidSiteSpec(contract);
       if (invalid !== undefined) {
@@ -859,24 +994,26 @@ export async function registerClientRoutes(
       }
 
       const enqueue = deps.enqueueJob ?? defaultEnqueue;
-      let existing = await existingClient(domain);
+      let site = await siteFor(contract, named);
       let outcome: MaintenanceOutcome | undefined;
       let stored: StoredRegistration | undefined;
       for (let attempt = 1; ; attempt += 1) {
-        const answer = answerFromRecord(contract, domain, existing);
+        const { existing, domain } = site;
+        // A row that has yet to move cannot answer for the address it moves to.
+        const answer = site.movedFrom ? undefined : answerFromRecord(contract, domain, existing);
         if (answer) {
           if (answer.status === 409 || !existing) {
             return reply.status(answer.status).send(answer.body);
           }
           let ack = answer.body;
           if (contract.improvement_refs) {
-            const improvements = await repairStamps(contract, domain, existing);
+            const improvements = await repairStamps(contract, existing);
             if (!improvements) {
               // Another handoff was stored since the row was read: decide again.
               if (attempt >= MAX_WRITE_ATTEMPTS) {
                 throw new Error("client registration kept changing while a repeat was answered");
               }
-              existing = await existingClient(domain);
+              site = await siteFor(contract, named);
               continue;
             }
             logImprovements(existing.id, contract, improvements);
@@ -902,22 +1039,23 @@ export async function registerClientRoutes(
           return reply.status(answer.status).send(ack);
         }
         outcome ??= await probeMaintenance(contract, deps);
-        stored = await storeRegistration(contract, domain, existing, outcome, now());
+        stored = await storeRegistration(contract, site, outcome, now());
         if (stored) break;
 
         // Nothing was written. If another handoff or a withdrawal changed the row
-        // since it was read, decide again against what it stored; otherwise the database did
-        // not return the row, and nothing may claim an active client.
-        const current = await existingClient(domain);
-        const lostRace =
-          current !== undefined &&
-          !isDeepStrictEqual(decidedAgainst(current.config), decidedAgainst(existing?.config));
-        if (!lostRace) throw new Error("client registration upsert returned no row");
+        // since it was read, or which row this handoff is for, decide again against
+        // what is stored now; otherwise the database did not return the row, and
+        // nothing may claim an active client.
+        const current = await siteFor(contract, named);
+        if (isDeepStrictEqual(rowDecidedOn(current), rowDecidedOn(site))) {
+          throw new Error("client registration upsert returned no row");
+        }
         if (attempt >= MAX_WRITE_ATTEMPTS) {
           throw new Error("client registration lost every write to concurrent handoffs");
         }
-        existing = current;
+        site = current;
       }
+      const { domain } = site;
       const { clientId, improvements } = stored;
       logImprovements(clientId, contract, improvements);
       const { readiness, failure } = outcome;

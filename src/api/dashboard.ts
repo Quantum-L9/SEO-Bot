@@ -32,6 +32,7 @@ import { type PlanTemplate, planTemplateFor } from "../intelligence/action-plann
 import {
   type ProposalRow,
   proposalColumns,
+  proposalSiteColumns,
   releaseCandidateSql,
   unreleasedSql,
   unsealableReason,
@@ -491,7 +492,7 @@ async function loadWaiting(): Promise<WaitingRow[]> {
   return getDb()
     .select({
       ...proposalColumns(),
-      domain: schema.clients.domain,
+      ...proposalSiteColumns(),
       canonicalId: sql<string | null>`${schema.clients.config} ->> 'canonicalClientId'`,
     })
     .from(schema.actionLog)

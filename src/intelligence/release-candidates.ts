@@ -35,7 +35,7 @@ import {
 } from "@quantum-l9/bot-interop";
 import { type AnyColumn, and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
-import { bareHost } from "../services/client-host.js";
+import { bareHost, FORMER_ADDRESSES_KEY, formerHosts } from "../services/client-host.js";
 import { proposalOnlySql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { normalizePageKey } from "./types.js";
 
@@ -73,6 +73,8 @@ export function unreleasedSql(metadata: AnyColumn): SQL {
 export interface ProposalRow {
   /** `clients.domain` of the row's client: the site the proposal is for. */
   readonly domain: string;
+  /** `clients.config.former_addresses` of that row: where the same site was before. */
+  readonly formerAddresses: unknown;
   readonly id: string;
   readonly action: string;
   readonly module: string;
@@ -101,6 +103,15 @@ export const proposalColumns = () => {
     approvedAt: actionLog.approvedAt,
     metadata: actionLog.metadata,
     createdAt: actionLog.createdAt,
+  };
+};
+
+/** The `clients` part of a `ProposalRow`. */
+export const proposalSiteColumns = () => {
+  const { clients } = schema;
+  return {
+    domain: clients.domain,
+    formerAddresses: sql<unknown>`${clients.config} -> ${sql.raw(`'${FORMER_ADDRESSES_KEY}'`)}`,
   };
 };
 
@@ -180,8 +191,12 @@ export function buildImprovementProposal(
 
   const page = text(metadata.clientUrl) ?? text(metadata.target_url);
   // Only the path travels, so a page of another host would be read as this site's.
-  if (page && /^[a-z][a-z0-9+.-]*:\/\//i.test(page) && bareHost(page) !== site) {
-    throw new Error("its page is on another host than the site");
+  // A page seen at the site's own former address is this site's.
+  if (page && /^[a-z][a-z0-9+.-]*:\/\//i.test(page)) {
+    const host = bareHost(page);
+    if (host !== site && !(host && formerHosts(row.formerAddresses).includes(host))) {
+      throw new Error("its page is on another host than the site");
+    }
   }
   const keyword = text(
     boundedUntrustedText(
@@ -263,7 +278,7 @@ export async function listReleaseCandidates(
   const { actionLog, clients } = schema;
   const approvedAt = sql`date_trunc('milliseconds', coalesce(${actionLog.approvedAt}, ${actionLog.createdAt}))`;
   return getDb()
-    .select({ ...proposalColumns(), domain: clients.domain })
+    .select({ ...proposalColumns(), ...proposalSiteColumns() })
     .from(actionLog)
     .innerJoin(clients, eq(clients.id, actionLog.clientId))
     .where(
