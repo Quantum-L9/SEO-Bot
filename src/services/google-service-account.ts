@@ -113,8 +113,9 @@ export async function googleAuthorizationHeader(input: {
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new GoogleTokenExchangeError(res.status);
-  const token = (await res.json()) as { access_token?: unknown };
-  if (typeof token.access_token !== "string")
+  // A JSON parse error quotes the body it could not read, so it is not passed on.
+  const token = (await res.json().catch(() => null)) as { access_token?: unknown } | null;
+  if (typeof token?.access_token !== "string")
     throw new Error("token exchange returned no access_token");
   return { authorization: `Bearer ${token.access_token}` };
 }
