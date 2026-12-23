@@ -297,10 +297,10 @@ describe("change-only submission with durable receipts", () => {
           ...(property ? { search_console_property: property } : {}),
         },
       });
-      await submitVerifiedSite(
-        target,
-        deps(new InMemorySubmissionReceiptStore(), [google, other], goodSite()),
-      );
+      await submitVerifiedSite(target, {
+        ...deps(new InMemorySubmissionReceiptStore(), [google, other], goodSite()),
+        ownedByAnother: async () => false,
+      });
       expect(other.submit).toHaveBeenCalledTimes(1);
       return google.submit.mock.calls.map(([request]) => request.searchConsoleProperty);
     };

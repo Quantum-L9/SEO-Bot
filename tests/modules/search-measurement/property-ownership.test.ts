@@ -28,7 +28,6 @@ vi.mock("../../../src/core/database/index.js", async () => {
 
 import { pullSearchConsole } from "../../../src/modules/search-measurement/index.js";
 import {
-  anotherClientOwnsHost,
   propertyOwnership,
   verifyPropertyOwnership,
 } from "../../../src/modules/search-measurement/property-ownership.js";
@@ -48,9 +47,11 @@ describe("propertyOwnership", () => {
     ["https://site.example/", "domain"],
     ["https://www.site.example/", "domain"],
     ["http://WWW.Site.example/blog/", "domain"],
+    ["https://blog.site.example/", "subdomain"],
+    ["sc-domain:blog.site.example", "subdomain"],
     ["https://shop.example/", "alias"],
     ["sc-domain:shop.example", "alias"],
-    ["https://old.site.example/", "alias"],
+    ["https://old.site.example/", "subdomain"],
   ])("accepts %s by %s", (property, via) => {
     expect(propertyOwnership(property, client)).toMatchObject({ owned: true, via });
   });
@@ -66,8 +67,7 @@ describe("propertyOwnership", () => {
     "https://evil.test/site.example/",
     "https://evil.test/?https://site.example/",
     "https://site.example:8443/",
-    // Another host, though related: a subdomain, a parent, an alias's subdomain.
-    "https://blog.site.example/",
+    // Another host, though related: a parent, an alias's subdomain.
     "sc-domain:example",
     "sc-domain:www.shop.example",
     // Not a property.
@@ -100,28 +100,65 @@ describe("propertyOwnership", () => {
 });
 
 describe("verifyPropertyOwnership", () => {
+  type Owner = { id: string; domain: string; config: unknown };
+  const SELF = ["c-1", "www.site.example", { canonicalClientId: "site" }];
+  const owned = async (property: string, others: unknown[][], as: Owner = client) => {
+    database.rows = [SELF, ...others];
+    return (await verifyPropertyOwnership(property, as)).owned;
+  };
+  const other = (domain: string, canonicalClientId = "other") => [
+    ["c-2", domain, { canonicalClientId }],
+  ];
+
   it("refuses an alias that is another client's domain", async () => {
-    database.rows = [["c-2"]];
+    database.rows = [SELF, ...other("shop.example")];
     expect(await verifyPropertyOwnership("https://shop.example/", client)).toEqual({
       owned: false,
       reason: "the alias shop.example belongs to another registered client",
     });
-    database.rows = [];
-    expect((await verifyPropertyOwnership("https://shop.example/", client)).owned).toBe(true);
+    expect(await owned("https://shop.example/", other("unrelated.example"))).toBe(true);
   });
 
-  it("asks about other clients only, and about hosts below a domain property", async () => {
-    await anotherClientOwnsHost({ clientId: "c-1", host: "shop.example", coversSubdomains: false });
-    await anotherClientOwnsHost({ clientId: "c-1", host: "shop.example", coversSubdomains: true });
-    expect(database.statements[0]?.text).toContain('"clients"."id" <> $1');
-    expect(database.statements.map((s) => s.values)).toEqual([
-      ["c-1", "shop.example", "www.shop.example", 1],
-      ["c-1", "shop.example", "www.shop.example", "%.shop.example", 1],
-    ]);
+  it.each([
+    "https://shop.example",
+    "Shop.Example.",
+    "shop.example/",
+    "shop.example:443",
+    "www.shop.example",
+  ])("recognises another client however its domain was stored (%s)", async (stored) => {
+    expect(await owned("https://shop.example/", other(stored))).toBe(false);
   });
 
-  it("needs no lookup for the client's own domain", async () => {
-    await verifyPropertyOwnership("sc-domain:site.example", client);
+  it("refuses a host below another client's domain", async () => {
+    const as = { ...client, config: clientConfig({ aliases: ["blog.victim.example"] }) };
+    for (const property of ["https://blog.victim.example/", "sc-domain:blog.victim.example"]) {
+      expect(await owned(property, other("victim.example"), as)).toBe(false);
+      expect(await owned(property, other("notvictim.example"), as)).toBe(true);
+    }
+  });
+
+  it("refuses a domain property that would cover another client's subdomain", async () => {
+    const tenant = other("tenant.site.example");
+    expect(await owned("sc-domain:site.example", tenant)).toBe(false);
+    expect(await owned("https://site.example/", tenant)).toBe(true);
+    expect(await owned("https://tenant.site.example/", tenant)).toBe(false);
+    expect(await owned("https://blog.site.example/", tenant)).toBe(true);
+  });
+
+  it("lets a client on an agency's subdomain use its own part, and not the agency's", async () => {
+    const as = { id: "c-1", domain: "tenant.agency.example", config: {} };
+    const agency = other("agency.example");
+    expect(await owned("sc-domain:tenant.agency.example", agency, as)).toBe(true);
+    expect(await owned("https://shop.tenant.agency.example/", agency, as)).toBe(true);
+    expect(await owned("sc-domain:agency.example", agency, as)).toBe(false);
+  });
+
+  it("treats rows with the same canonical client id as one client", async () => {
+    expect(await owned("sc-domain:site.example", other("shop.site.example", "site"))).toBe(true);
+  });
+
+  it("needs no lookup for the client's exact host", async () => {
+    await verifyPropertyOwnership("https://site.example/", client);
     expect(database.statements).toEqual([]);
   });
 });

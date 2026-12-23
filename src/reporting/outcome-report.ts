@@ -505,7 +505,8 @@ function leadsSection(input: OutcomeReportInput): OutcomeReport["leads"] {
     status: "ok",
     note:
       "Counts submit attempts seen in the browser on the client's own host. It does not confirm that a " +
-      "form was accepted, delivered or a genuine enquiry, and visitors who block analytics are not counted.",
+      "form was accepted, delivered or a genuine enquiry, and visitors who block analytics are not counted. " +
+      "A site whose pages do not send the form event also reads as 0.",
     data: {
       formSubmitAttempts: reading.attempts,
       pageviews: reading.pageviews,
