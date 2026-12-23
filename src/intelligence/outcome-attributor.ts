@@ -171,6 +171,11 @@ async function compareMetric(
 ): Promise<MetricComparison> {
   const db = getDb();
 
+  // Exit rates were once read from an event property PostHog does not send, and
+  // stored as 0 for every page. Such rows look like a page nobody leaves, so they
+  // must not be anyone's baseline. That reader could never store more than 0, and
+  // every day with traffic has a page people leave from, so a client's first rate
+  // above 0 marks where its real readings begin; a 0 after it is a real 0.
   const expression = {
     serp_position: sql`
       SELECT
@@ -191,6 +196,10 @@ async function compareMetric(
         count(*)       FILTER (WHERE computed_at >= ${windows.measurementStart} AND computed_at <= ${windows.measurementEnd}) AS measured_samples
       FROM page_engagement
       WHERE client_id = ${clientId}::uuid AND page_path = ${entityId} AND exit_rate IS NOT NULL
+        AND computed_at >= (
+          SELECT min(computed_at) FROM page_engagement
+          WHERE client_id = ${clientId}::uuid AND exit_rate > 0
+        )
     `,
     aeo_citation_rate: sql`
       SELECT
@@ -462,13 +471,22 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         comparison,
       });
 
-      await db
+      // Only while the window is still open: an operator may have withdrawn the
+      // release since it was read, and that closes the window without a verdict.
+      const recorded = await db
         .update(schema.intelligenceExperiments)
         .set({
           status: verdict === "inconclusive" ? "inconclusive" : "measured",
           result: { ...releaseOf(experiment.result), verdict, comparison, learnings },
         })
-        .where(eq(schema.intelligenceExperiments.id, experiment.id));
+        .where(
+          and(
+            eq(schema.intelligenceExperiments.id, experiment.id),
+            eq(schema.intelligenceExperiments.status, "measuring"),
+          ),
+        )
+        .returning({ id: schema.intelligenceExperiments.id });
+      if (recorded.length === 0) continue;
 
       // Feed the existing outcome row so the existing memory promoter picks it
       // up. Only a decisive verdict is promoted: `success` is a claim, and an
@@ -525,7 +543,12 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       await db
         .update(schema.intelligenceExperiments)
         .set({ status: "error", result: { ...releaseOf(experiment.result), error: message } })
-        .where(eq(schema.intelligenceExperiments.id, experiment.id))
+        .where(
+          and(
+            eq(schema.intelligenceExperiments.id, experiment.id),
+            sql`${schema.intelligenceExperiments.result} -> 'withdrawn' IS NULL`,
+          ),
+        )
         .catch(() => undefined);
     }
   }

@@ -8,9 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const dbResults = vi.hoisted(() => ({
   queue: [] as unknown[],
   updates: [] as Record<string, unknown>[],
+  /** Rows the next update matches; none stands for a row that is no longer pending. */
+  updated: [{ id: "row" }] as unknown[],
 }));
 
-vi.mock("../../src/core/database/index.js", () => {
+vi.mock("../../src/core/database/index.js", async (importOriginal) => {
+  const { schema } = await importOriginal<typeof import("../../src/core/database/index.js")>();
   // A chainable, thenable query builder. Every `db.select(...)` dequeues the next
   // result; the handler awaits each query fully before the next, so FIFO order
   // matches the route's query sequence.
@@ -18,7 +21,7 @@ vi.mock("../../src/core/database/index.js", () => {
   // without defining a `then` property (noThenProperty).
   const makeBuilder = (result: unknown) => {
     const p = Promise.resolve(result) as Promise<unknown> & Record<string, () => unknown>;
-    for (const m of ["from", "where", "orderBy", "limit"]) {
+    for (const m of ["from", "where", "orderBy", "limit", "innerJoin", "leftJoin"]) {
       p[m] = () => p;
     }
     return p;
@@ -28,21 +31,11 @@ vi.mock("../../src/core/database/index.js", () => {
     update: () => ({
       set: (values: Record<string, unknown>) => {
         dbResults.updates.push(values);
-        return { where: async () => [] };
+        return { where: () => ({ returning: async () => dbResults.updated }) };
       },
     }),
   };
-  return {
-    getDb: () => db,
-    schema: {
-      clients: {},
-      serpRankings: {},
-      actionLog: {},
-      pageEngagement: {},
-      webVitals: {},
-      llmUsage: {},
-    },
-  };
+  return { getDb: () => db, schema };
 });
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
@@ -238,16 +231,19 @@ describe("approvals page — proposal-only records", () => {
     return res.body;
   }
 
-  it("shows the target and value, and a control that says it only records", async () => {
+  it("shows the target and value, and what accepting it does", async () => {
     const html = await render(proposalRow());
 
     expect(html).toContain("Quantum-L9/acme-site @ release");
     expect(html).toContain("src/pages/services/index.astro");
     expect(html).toContain("Best Roofer Austin TX");
-    expect(html).toContain("Proposal only.");
-    expect(html).toContain("SEO-Bot changes nothing on the site");
+    expect(html).toContain(
+      "Website-Bot can import accepted proposals. Nothing changes on the site until you edit the " +
+        "site specification and release it. SEO-Bot measures the result after a production " +
+        "release that names this proposal.",
+    );
     expect(html.match(/action="\/dashboard\/approve\/p1"/g)).toHaveLength(1);
-    expect(html).toContain("Acknowledge (record only)");
+    expect(html).toContain(">Accept for the next release</button>");
     expect(html).toContain('action="/dashboard/reject/p1"');
   });
 
@@ -285,9 +281,9 @@ describe("approvals page — proposal-only records", () => {
     expect(html).toContain("none stated");
   });
 
-  it("offers no acknowledge control on a row that is not proposal-only", async () => {
+  it("offers no accept control on a row that is not proposal-only", async () => {
     const html = await render(proposalRow({ metadata: { keyword: "roofing" } }));
-    expect(html).not.toContain("Acknowledge");
+    expect(html).not.toContain("Accept for the next release");
   });
 
   it("offers one plain approve control on a held action that carries no options", async () => {
@@ -316,7 +312,7 @@ describe("approvals page — proposal-only records", () => {
     ["keyword_recovery", "serp:competitor-analysis", true],
     ["page_experience_repair", "vitals:check-all-sources", false],
   ])(
-    "an intelligence proposal (%s) names the job acknowledging lets it queue",
+    "an intelligence proposal (%s) names the job accepting lets it queue",
     async (type, job, paid) => {
       const html = await render(
         proposalRow({ triggeredBy: `intelligence:${type}:fp1`, metadata: { proposalOnly: true } }),
@@ -324,8 +320,7 @@ describe("approvals page — proposal-only records", () => {
       expect(html).toContain(`<code>${job}</code>`);
       expect(html).toContain("when the intelligence rollout settings allow it");
       expect(html.includes("it can use paid providers")).toBe(paid);
-      expect(html).toContain(">Acknowledge</button>");
-      expect(html).not.toContain("record only");
+      expect(html).toContain(">Accept for the next release</button>");
     },
   );
 
@@ -341,7 +336,7 @@ describe("approvals page — proposal-only records", () => {
     expect(html).toContain("It drafts pitches and sends none; it can use paid providers.");
   });
 
-  it("is a record only again once the follow-up job was already queued", async () => {
+  it("says when the follow-up job was already queued", async () => {
     const html = await render(
       proposalRow({
         triggeredBy: "intelligence:keyword_recovery:fp1",
@@ -349,10 +344,9 @@ describe("approvals page — proposal-only records", () => {
       }),
     );
     expect(html).toContain("was already queued when this was proposed");
-    expect(html).toContain("Acknowledge (record only)");
   });
 
-  it("records the acknowledgement when the form is posted", async () => {
+  it("records the acceptance when the form is posted", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/dashboard/approve/p1",
@@ -363,6 +357,69 @@ describe("approvals page — proposal-only records", () => {
     expect(dbResults.updates).toEqual([
       expect.objectContaining({ status: "approved", selectedOption: null }),
     ]);
+  });
+
+  it.each(["approve", "reject"])("says so when %s finds the row already decided", async (verb) => {
+    dbResults.updated = [];
+    try {
+      const res = await app.inject({ method: "POST", url: `/dashboard/${verb}/p1` });
+      expect(res.statusCode).toBe(409);
+      expect(res.body).toContain("no longer pending");
+    } finally {
+      dbResults.updated = [{ id: "row" }];
+    }
+  });
+
+  it("lists accepted and released proposals, escapes them, and says why one cannot be sent", async () => {
+    const XSS = "<script>alert(1)</script>";
+    const accepted = {
+      id: "00000000-0000-4000-8000-000000000001",
+      module: "serp-intelligence",
+      action: XSS,
+      description: XSS,
+      rationale: XSS,
+      options: null,
+      selectedOption: null,
+      approvedBy: "operator-dashboard",
+      approvedAt: new Date("2026-12-20T10:00:00Z"),
+      createdAt: new Date("2026-12-19T10:00:00Z"),
+      metadata: { proposalOnly: true, clientUrl: `/a b${XSS}`, keyword: XSS },
+      clientDomain: XSS,
+      canonicalId: "acme",
+    };
+    const released = {
+      id: "p2",
+      clientDomain: XSS,
+      action: XSS,
+      description: XSS,
+      metadata: {
+        release: { contractId: XSS, releasedAt: XSS },
+        release_label: XSS,
+        clientUrl: XSS,
+      },
+      executedAt: new Date("2026-12-20T10:00:00Z"),
+      experimentStatus: "measuring",
+      measurementEnd: new Date("2027-01-17T10:00:00Z"),
+    };
+    const sameRelease = {
+      ...released,
+      id: "p3",
+      metadata: { ...released.metadata, release_label: "no_baseline" },
+    };
+    dbResults.queue = [[], [accepted], [released, sameRelease]];
+    const res = await app.inject({ method: "GET", url: "/dashboard/approvals" });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain(XSS);
+    expect(res.body).toContain("All clear");
+    expect(res.body).toContain("Accepted, waiting for release (1)");
+    expect(res.body).toContain(`action="/dashboard/withdraw-acceptance/${accepted.id}"`);
+    expect(res.body).toContain("Website-Bot cannot import this: its page is not a page path.");
+    expect(res.body).toContain("Released, being measured (2)");
+    expect(res.body).toContain("until 2027-01-17 10:00");
+    expect(res.body).toContain("No earlier release to compare the page with");
+    // One release, one button.
+    expect(res.body.match(/\/dashboard\/withdraw-release\//g)).toHaveLength(1);
   });
 });
 
