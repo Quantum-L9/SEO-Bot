@@ -40,6 +40,7 @@ import {
   runInvariants,
 } from "../../scripts/intelligence/verify-invariants.js";
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
+import { RELEASED_AT_PATTERN } from "../../src/intelligence/release-stamp.js";
 
 const MIGRATIONS = readdirSync(join(process.cwd(), "drizzle"))
   .filter((name) => name.endsWith(".sql"))
@@ -204,6 +205,15 @@ describe("INTEL-06 matches the proposal-only job", () => {
     expect(intel06?.sql).toContain("triggered_by LIKE 'gap-analysis:%'");
     expect(recorder).toContain("triggeredBy: `gap-analysis:${gap.keyword}`");
     expect(recorder).toContain('module: "serp-intelligence"');
+  });
+
+  it("exempts an executed row only for a confirmed release, by the sweep's own rules", () => {
+    // What the SQL accepts is checked row by row in tests/live/release-gate.live.test.ts.
+    const sql = INVARIANTS.find((invariant) => invariant.id === "INTEL-06")?.sql ?? "";
+    expect(sql).toMatch(/status = 'auto_executed'\s+OR \(executed_at IS NOT NULL AND NOT \(CASE/);
+    expect(sql).toContain(`~ '${RELEASED_AT_PATTERN}'`);
+    // Both bounds: not before the proposal existed, not after today.
+    expect(sql).toMatch(/BETWEEN \(date_trunc\('milliseconds', created_at\).*AND now\(\)/);
   });
 });
 

@@ -5,136 +5,543 @@
  */
 
 /**
- * The release stamp is validated twice: once in TypeScript when a row is used,
- * once in SQL so that waiting rows never take a sweep's LIMIT. Unit tests can
- * only show that each half is written down. This runs both over the same values
- * on real Postgres, because the ways they drift apart are Postgres's own: a cast
- * that raises, an AND evaluated out of order, a NULL that is neither true nor
- * false.
+ * The release gate on real Postgres.
  *
- * Reads and writes only the tenant it seeds. It does not call the sweep itself,
- * which works across every tenant in the database.
+ * What it promises rests on Postgres and not on TypeScript: a cast that must not
+ * raise, a row lock, a transaction that takes a claim back, an advisory lock
+ * between two sweeps. A fake can only repeat what its author believes about those.
+ *
+ * The sweep and the attribution pass work across every tenant, so this file does
+ * not run them on the database it is pointed at, which may be a shared one. It
+ * creates a database of its own on the same server, migrates it, and drops it.
  */
 
-import { and, eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { actionLog } from "../../src/core/database/schema-extensions.js";
+import { eq, sql } from "drizzle-orm";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { INVARIANTS } from "../../scripts/intelligence/verify-invariants.js";
+import { closeDb, getDb, schema } from "../../src/core/database/index.js";
 import { requiresSiteRelease } from "../../src/intelligence/action-effects.js";
+import { queueApprovedFollowUps, sweepApprovedActions } from "../../src/intelligence/lifecycle.js";
+import { measureDueExperiments } from "../../src/intelligence/outcome-attributor.js";
 import {
-  readReleaseStamp,
-  releaseStampedBy,
+  confirmedRelease,
+  releaseConfirmedSql,
   requiresSiteReleaseSql,
 } from "../../src/intelligence/release-stamp.js";
-import { connect, dropClient, liveServicesUnavailable, seedClient } from "./services.js";
+import { connect, DATABASE_URL, liveServicesUnavailable } from "./services.js";
 
 const skip = await liveServicesUnavailable();
 
-const NOW = new Date("2026-12-20T00:00:00Z");
-const stamp = (contractId: unknown, releasedAt: unknown) => ({
-  release: { contractId, releasedAt },
-});
+const { actionLog, actionOutcomes, intelligenceDecisions, intelligenceExperiments } = schema;
+const { intelligenceOpportunities, serpRankings } = schema;
 
-/** Metadata values and whether a sweep at NOW may treat them as released. */
-const STAMPS: readonly [label: string, metadata: unknown, ready: boolean][] = [
-  ["a UTC instant with milliseconds", stamp("rel-1", "2026-12-01T10:00:00.000Z"), true],
-  ["a UTC instant without a fraction", stamp("rel-1", "2026-12-01T10:00:00Z"), true],
-  ["a numeric offset", stamp("rel-1", "2026-12-01T10:00:00+02:00"), true],
-  ["a leap day that exists", stamp("rel-1", "2024-02-29T10:00:00Z"), true],
-  ["a release still in the future", stamp("rel-1", "2026-12-21T00:00:00Z"), false],
-  ["a leap day that does not exist", stamp("rel-1", "2026-02-29T10:00:00Z"), false],
-  ["a day that does not exist", stamp("rel-1", "2026-11-31T10:00:00Z"), false],
-  ["a date without a time", stamp("rel-1", "2026-12-01"), false],
-  ["an instant without a zone", stamp("rel-1", "2026-12-01T10:00:00"), false],
-  ["text that is not a date", stamp("rel-1", "yesterday"), false],
-  ["a numeric instant", stamp("rel-1", 1_764_583_200_000), false],
-  ["no instant", { release: { contractId: "rel-1" } }, false],
-  ["a blank contract id", stamp("  ", "2026-12-01T10:00:00Z"), false],
-  ["a numeric contract id", stamp(7, "2026-12-01T10:00:00Z"), false],
-  ["no contract id", { release: { releasedAt: "2026-12-01T10:00:00Z" } }, false],
-  ["a release that is a string", { release: "rel-1" }, false],
+const DAY = 86_400_000;
+const CREATED_AT = new Date("2024-01-01T00:00:00.000Z");
+const RELEASED_AT = new Date("2024-03-01T10:00:00.000Z");
+const NOW = new Date("2024-03-10T00:00:00.000Z");
+const release = (
+  contractId: unknown = "release-1",
+  releasedAt: unknown = RELEASED_AT.toISOString(),
+) => ({ release: { contractId, releasedAt } });
+
+/** Metadata on a proposal from CREATED_AT, and whether its release counts today. */
+const STAMPS: readonly [label: string, metadata: unknown, confirmed: boolean][] = [
+  ["a UTC instant with milliseconds", release("r", "2024-03-01T10:00:00.000Z"), true],
+  ["a UTC instant without a fraction", release("r", "2024-03-01T10:00:00Z"), true],
+  ["a numeric offset", release("r", "2024-03-01T10:00:00+02:00"), true],
+  ["a leap day that exists", release("r", "2024-02-29T10:00:00Z"), true],
+  ["the instant the proposal was recorded", release("r", CREATED_AT.toISOString()), true],
+  ["just before the proposal was recorded", release("r", "2023-12-31T23:59:59.999Z"), false],
+  ["before it, hidden by an offset", release("r", "2024-01-01T01:00:00+02:00"), false],
+  ["a release in the future", release("r", new Date(Date.now() + DAY).toISOString()), false],
+  ["a leap day that does not exist", release("r", "2025-02-29T10:00:00Z"), false],
+  ["a day that does not exist", release("r", "2024-11-31T10:00:00Z"), false],
+  ["a date without a time", release("r", "2024-03-01"), false],
+  ["an instant without a zone", release("r", "2024-03-01T10:00:00"), false],
+  ["text that is not a date", release("r", "yesterday"), false],
+  ["a numeric instant", release("r", 1_709_287_200_000), false],
+  ["no instant", { release: { contractId: "r" } }, false],
+  ["a blank contract id", release("  "), false],
+  ["a numeric contract id", release(7), false],
+  ["no contract id", { release: { releasedAt: RELEASED_AT.toISOString() } }, false],
+  ["a release that is a string", { release: "r" }, false],
   ["a release that is null", { release: null }, false],
   ["no release", { keyword: "roof repair" }, false],
   ["empty metadata", {}, false],
   ["null metadata", null, false],
 ];
 
-describe.skipIf(skip)("release stamp predicates on real Postgres", () => {
-  let ctx: ReturnType<typeof connect>;
+describe.skipIf(skip)("the release gate on real Postgres", () => {
+  const database = `release_gate_${Date.now()}`;
+  let server: ReturnType<typeof connect>;
   let clientId: string;
 
   beforeAll(async () => {
-    ctx = connect();
-    clientId = await seedClient(ctx.db, `live-release-${Date.now()}`);
+    server = connect();
+    await server.db.execute(sql.raw(`CREATE DATABASE ${database}`));
+    const url = new URL(DATABASE_URL);
+    url.pathname = `/${database}`;
+    // Read by getConfig() on the first getDb() call, which is below this line.
+    vi.stubEnv("DATABASE_URL", url.toString());
+    vi.stubEnv("L9_MEMORY_MODE", "disabled");
+    vi.stubEnv("INTELLIGENCE_MODE", "route_safe");
+    vi.stubEnv("INTELLIGENCE_ALLOW_OUTREACH_ROUTING", "false");
+    vi.stubEnv("INTELLIGENCE_BASELINE_DAYS", "14");
+    vi.stubEnv("INTELLIGENCE_MEASUREMENT_DAYS", "28");
+    await migrate(getDb(), { migrationsFolder: "./drizzle" });
+    // Declared in schema.ts before a migration created them. A no-op once one does.
+    await getDb().execute(sql`
+      ALTER TABLE action_outcomes
+        ADD COLUMN IF NOT EXISTS memory_record_id uuid,
+        ADD COLUMN IF NOT EXISTS memory_promoted_at timestamp,
+        ADD COLUMN IF NOT EXISTS memory_promotion_error text
+    `);
+    const [client] = await getDb()
+      .insert(schema.clients)
+      .values({
+        name: "Release gate",
+        domain: "release-gate.example",
+        industry: "roofing",
+        config: { canonicalClientId: "release-gate" },
+      })
+      .returning();
+    clientId = client.id;
   });
 
   afterAll(async () => {
-    await ctx.db.delete(actionLog).where(eq(actionLog.clientId, clientId));
-    await dropClient(ctx.db, clientId);
-    await ctx.pool.end();
+    await closeDb();
+    await server.db.execute(sql.raw(`DROP DATABASE IF EXISTS ${database}`));
+    await server.pool.end();
+    vi.unstubAllEnvs();
   });
 
-  async function insertRow(action: string, metadata: unknown): Promise<string> {
-    const [row] = await ctx.db
+  beforeEach(async () => {
+    const db = getDb();
+    await db.delete(intelligenceExperiments);
+    await db.delete(intelligenceDecisions);
+    await db.delete(intelligenceOpportunities);
+    await db.delete(actionOutcomes);
+    await db.delete(actionLog);
+    await db.delete(serpRankings);
+  });
+
+  type ActionValues = typeof actionLog.$inferInsert;
+
+  async function insertAction(values: Partial<ActionValues> = {}): Promise<string> {
+    const [row] = await getDb()
       .insert(actionLog)
       .values({
         clientId,
         module: "serp-intelligence",
-        action,
+        action: "meta_title_update",
         description: "d",
         rationale: "r",
-        triggeredBy: "live-test",
+        triggeredBy: "gap-analysis:roof repair",
         riskLevel: "low",
         reversible: true,
         status: "approved",
-        metadata,
+        createdAt: CREATED_AT,
+        ...values,
       })
       .returning({ id: actionLog.id });
     return row.id;
   }
 
-  it("agrees with the typed reader on every shape, and raises on none", async () => {
-    const labels = new Map<string, string>();
-    for (const [label, metadata] of STAMPS) {
-      labels.set(await insertRow("meta_title_update", metadata), label);
-    }
+  /** An action the plane proposed: opportunity, action row and the decision between. */
+  async function insertPlanned(values: Partial<ActionValues>, opportunityType: string) {
+    const [opportunity] = await getDb()
+      .insert(intelligenceOpportunities)
+      .values({
+        clientId,
+        opportunityType,
+        title: "t",
+        description: "d",
+        targetKeyword: "roof repair",
+        targetUrl: "/roofing",
+        score: "50",
+        status: "actioned",
+        fingerprint: `${opportunityType}-${Math.random()}`,
+      })
+      .returning();
+    const actionId = await insertAction(values);
+    const [decision] = await getDb()
+      .insert(intelligenceDecisions)
+      .values({
+        clientId,
+        opportunityId: opportunity.id,
+        decisionType: opportunityType,
+        decision: "propose_action",
+        rationale: "r",
+        actionLogId: actionId,
+      })
+      .returning();
+    return { actionId, decisionId: decision.id, opportunityId: opportunity.id };
+  }
 
-    // One statement over all of them: a cast that raised on one bad row would
-    // take the whole sweep down with it.
-    const rows = await ctx.db
-      .select({ id: actionLog.id, metadata: actionLog.metadata })
-      .from(actionLog)
-      .where(and(eq(actionLog.clientId, clientId), releaseStampedBy(actionLog.metadata, NOW)));
+  const surpass = (keyword: string, extra: object = release()) => ({
+    metadata: { proposalOnly: true, keyword, ...extra },
+  });
+  const actionRow = async (id: string) =>
+    (await getDb().select().from(actionLog).where(eq(actionLog.id, id)))[0];
+  const experiments = () => getDb().select().from(intelligenceExperiments);
+  const outcomes = () => getDb().select().from(actionOutcomes);
+  const opportunityStatus = async (id: string) =>
+    (
+      await getDb()
+        .select({ status: intelligenceOpportunities.status })
+        .from(intelligenceOpportunities)
+        .where(eq(intelligenceOpportunities.id, id))
+    )[0].status;
+  async function violations(id: string): Promise<string[]> {
+    const invariant = INVARIANTS.find((candidate) => candidate.id === id);
+    const result = await getDb().execute(sql.raw(invariant?.sql ?? ""));
+    return (result as unknown as { rows: { id: string }[] }).rows.map((row) => row.id);
+  }
 
-    const expected = STAMPS.filter(([, , ready]) => ready).map(([label]) => label);
-    expect(rows.map((row) => labels.get(row.id)).sort()).toEqual([...expected].sort());
+  /** Rankings that improve across the release: 9 before it, 3 after. */
+  async function seedImprovement(keyword: string): Promise<void> {
+    await getDb()
+      .insert(serpRankings)
+      .values(
+        [1, 2, 3, 4].flatMap((day) => [
+          {
+            clientId,
+            keyword,
+            position: 9,
+            checkedAt: new Date(RELEASED_AT.getTime() - day * DAY),
+          },
+          {
+            clientId,
+            keyword,
+            position: 3,
+            checkedAt: new Date(RELEASED_AT.getTime() + day * DAY),
+          },
+        ]),
+      );
+  }
+  const AFTER_WINDOW = new Date(RELEASED_AT.getTime() + 29 * DAY);
 
-    for (const [label, metadata, ready] of STAMPS) {
-      const read = readReleaseStamp(metadata);
-      expect(read !== null && new Date(read.releasedAt) <= NOW, label).toBe(ready);
-    }
+  describe("what counts as a release", () => {
+    it("is one answer in TypeScript, in the sweep's SQL and in INTEL-06", async () => {
+      const labels = new Map<string, string>();
+      for (const [label, metadata] of STAMPS) {
+        labels.set(await insertAction({ metadata, executedAt: RELEASED_AT }), label);
+      }
+      const now = new Date();
+      const expected = (confirmed: boolean) =>
+        STAMPS.filter((stamp) => stamp[2] === confirmed)
+          .map(([label]) => label)
+          .sort();
+
+      for (const [label, metadata, confirmed] of STAMPS) {
+        const read = confirmedRelease({ metadata, createdAt: CREATED_AT }, now);
+        expect(read !== null, label).toBe(confirmed);
+      }
+
+      // One statement over all of them: a cast that raised on one bad row would
+      // take the whole sweep down with it.
+      const accepted = await getDb()
+        .select({ id: actionLog.id })
+        .from(actionLog)
+        .where(releaseConfirmedSql(actionLog, now));
+      expect(accepted.map((row) => labels.get(row.id)).sort()).toEqual(expected(true));
+
+      const flagged = await violations("INTEL-06");
+      expect(flagged.map((id) => labels.get(id)).sort()).toEqual(expected(false));
+    });
+
+    it("never excuses a surpass row that was auto-executed", async () => {
+      const id = await insertAction({ metadata: release(), status: "auto_executed" });
+      expect(await violations("INTEL-06")).toEqual([id]);
+    });
+
+    it("classifies site changes in SQL exactly as the typed predicate does", async () => {
+      const cases: [string, unknown][] = [
+        ["meta_title_update", {}],
+        ["meta_title_update", null],
+        ["an_action_nobody_classified", {}],
+        ["outreach_email_send", {}],
+        ["outreach_email_send", null],
+        ["outreach_email_send", { proposalOnly: true }],
+        ["outreach_email_send", { proposalOnly: "true" }],
+      ];
+      for (const [action, metadata] of cases) {
+        const id = await insertAction({ action, metadata });
+        const [row] = await getDb()
+          .select({
+            siteChange: sql<boolean>`${requiresSiteReleaseSql(actionLog.action, actionLog.metadata)}`,
+          })
+          .from(actionLog)
+          .where(eq(actionLog.id, id));
+        expect(row.siteChange, `${action} ${JSON.stringify(metadata)}`).toBe(
+          requiresSiteRelease(action, metadata),
+        );
+      }
+    });
   });
 
-  it("classifies site changes in SQL exactly as the typed predicate does", async () => {
-    const cases: [string, unknown][] = [
-      ["meta_title_update", {}],
-      ["meta_title_update", null],
-      ["an_action_nobody_classified", {}],
-      ["outreach_email_send", {}],
-      ["outreach_email_send", null],
-      ["outreach_email_send", { proposalOnly: true }],
-      ["outreach_email_send", { proposalOnly: "true" }],
-    ];
-    for (const [action, metadata] of cases) {
-      const id = await insertRow(action, metadata);
-      const [row] = await ctx.db
-        .select({
-          needsRelease: sql<boolean>`${requiresSiteReleaseSql(actionLog.action, actionLog.metadata)}`,
-        })
-        .from(actionLog)
-        .where(eq(actionLog.id, id));
-      expect(row.needsRelease, `${action} ${JSON.stringify(metadata)}`).toBe(
-        requiresSiteRelease(action, metadata),
+  describe("sweeping releases", () => {
+    it("measures a release once, however many sweeps run at the same time", async () => {
+      const id = await insertAction(surpass("roof repair"));
+      await Promise.all(Array.from({ length: 4 }, () => sweepApprovedActions(NOW)));
+
+      expect(await outcomes()).toHaveLength(1);
+      expect(await experiments()).toHaveLength(1);
+      expect((await actionRow(id)).executedAt).toEqual(RELEASED_AT);
+      expect(await violations("INTEL-06")).toEqual([]);
+    });
+
+    it("opens one experiment for one release, even when two sweeps hold its rows", async () => {
+      for (let i = 0; i < 6; i += 1) await insertAction(surpass("roof repair"));
+      // The losers of a row's claim go on to the next row, so the sweeps spread out
+      // over the six and meet at the experiment.
+      await Promise.all([1, 2, 3].map(() => sweepApprovedActions(NOW)));
+
+      const recorded = await getDb().select().from(actionLog);
+      expect(recorded.map((row) => row.executedAt)).toEqual(Array(6).fill(RELEASED_AT));
+      expect(await outcomes()).toHaveLength(6);
+      expect(await experiments()).toHaveLength(1);
+    });
+
+    it("opens another one for another release or another entity", async () => {
+      await insertAction(surpass("roof repair"));
+      await insertAction(surpass("roof repair", release("release-2", "2024-03-02T10:00:00Z")));
+      await insertAction(surpass("roof cleaning"));
+      // The same instant under another contract reads the same numbers.
+      await insertAction(surpass("roof repair", release("release-3")));
+      await sweepApprovedActions(NOW);
+      expect(await experiments()).toHaveLength(3);
+      expect(await outcomes()).toHaveLength(4);
+    });
+
+    it("gives the shared verdict to every opportunity, and one outcome to memory", async () => {
+      await seedImprovement("roof repair");
+      const { metadata } = surpass("roof repair");
+      await insertAction({ metadata });
+      const first = await insertPlanned({ metadata }, "keyword_recovery");
+      const second = await insertPlanned({ metadata }, "keyword_drop_plus_page_experience");
+      await sweepApprovedActions(NOW);
+      const measured = await measureDueExperiments(AFTER_WINDOW);
+
+      expect(measured.map((experiment) => experiment.verdict)).toEqual(["improved"]);
+      expect(await opportunityStatus(first.opportunityId)).toBe("resolved");
+      expect(await opportunityStatus(second.opportunityId)).toBe("resolved");
+      expect(await violations("INTEL-11")).toEqual([]);
+      // Only this row reaches the memory promoter, so it has nothing to match with.
+      const recorded = await outcomes();
+      expect(recorded).toHaveLength(3);
+      expect(recorded.filter((outcome) => outcome.success === true)).toHaveLength(1);
+    });
+
+    it("lets a row stamped after the measurement join it, verdict included", async () => {
+      await seedImprovement("roof repair");
+      await insertAction(surpass("roof repair"));
+      await sweepApprovedActions(NOW);
+      await measureDueExperiments(AFTER_WINDOW);
+
+      // Another instant, so only the contract id says it is the same release.
+      const late = await insertPlanned(
+        surpass("roof repair", release("release-1", "2024-03-01T11:00:00Z")),
+        "keyword_recovery",
       );
+      await sweepApprovedActions(AFTER_WINDOW);
+      expect(await experiments()).toHaveLength(1);
+      expect(await opportunityStatus(late.opportunityId)).toBe("resolved");
+    });
+
+    it("takes the claim and the outcome back when the experiment cannot be written", async () => {
+      await getDb().execute(sql`
+        ALTER TABLE intelligence_experiments
+          ADD CONSTRAINT refuse_doomed CHECK (entity_id NOT LIKE 'doomed%')
+      `);
+      try {
+        // Older than the ready row, and as many as the limit: read in a fixed order
+        // they would fill every sweep and the ready row would never be measured.
+        const doomed = [
+          await insertAction(surpass("doomed 1")),
+          await insertAction(surpass("doomed 2")),
+        ];
+        const ready = await insertAction({
+          ...surpass("roof repair"),
+          createdAt: new Date(CREATED_AT.getTime() + DAY),
+        });
+
+        expect(await sweepApprovedActions(NOW, 2)).toEqual([]);
+        expect(await outcomes()).toHaveLength(0);
+        for (const id of doomed) expect((await actionRow(id)).executedAt).toBeNull();
+
+        const pickups = await sweepApprovedActions(NOW, 2);
+        expect(pickups.map((pickup) => pickup.actionLogId)).toEqual([ready]);
+      } finally {
+        await getDb().execute(
+          sql`ALTER TABLE intelligence_experiments DROP CONSTRAINT refuse_doomed`,
+        );
+      }
+      // Still there, stamp intact, once the cause is gone.
+      expect(await sweepApprovedActions(NOW)).toHaveLength(2);
+    });
+
+    it("is not starved by changes waiting for a release", async () => {
+      for (let i = 0; i < 5; i += 1) await insertAction(surpass(`waiting ${i}`, {}));
+      const ready = await insertAction({
+        ...surpass("roof repair"),
+        createdAt: new Date(CREATED_AT.getTime() + DAY),
+      });
+      const pickups = await sweepApprovedActions(NOW, 2);
+      expect(pickups.map((pickup) => pickup.actionLogId)).toEqual([ready]);
+    });
+
+    it("leaves approved outreach alone, with or without a stamp", async () => {
+      const outreach = { action: "outreach_email_send" };
+      await insertPlanned({ ...outreach, metadata: {} }, "link_outreach_batch");
+      await insertPlanned({ ...outreach, metadata: release() }, "link_outreach_batch");
+      expect(await sweepApprovedActions(NOW)).toEqual([]);
+      expect(await outcomes()).toHaveLength(0);
+    });
+  });
+
+  describe("windows opened before anything had happened", () => {
+    /** What the old code left behind: an executed-looking row and an open window. */
+    async function legacyWindow(values: Partial<ActionValues>, type = "keyword_recovery") {
+      const planned = await insertPlanned(values, type);
+      const [window] = await getDb()
+        .insert(intelligenceExperiments)
+        .values({
+          clientId,
+          decisionId: planned.decisionId,
+          hypothesis: "h",
+          targetMetric: "serp_position",
+          entityType: "keyword",
+          entityId: "roof repair",
+          baselineStart: new Date(CREATED_AT.getTime() - 14 * DAY),
+          baselineEnd: CREATED_AT,
+          measurementStart: CREATED_AT,
+          measurementEnd: new Date(CREATED_AT.getTime() + 28 * DAY),
+        })
+        .returning();
+      return { ...planned, windowId: window.id };
     }
+    const windowStatus = async (id: string) =>
+      (await experiments()).find((experiment) => experiment.id === id)?.status;
+
+    it("close, and the action can still be approved, released and measured", async () => {
+      await seedImprovement("roof repair");
+      const legacy = await legacyWindow({
+        status: "auto_executed",
+        triggeredBy: "intelligence:keyword_recovery:fp",
+        metadata: { target_keyword: "roof repair", target_url: "/roofing" },
+      });
+
+      expect(await measureDueExperiments(NOW)).toEqual([]);
+      expect(await windowStatus(legacy.windowId)).toBe("inconclusive");
+      const returned = await actionRow(legacy.actionId);
+      expect(returned.status).toBe("pending_approval");
+      expect(returned.executedAt).toBeNull();
+      // Without proposalOnly the approvals page offers no way to approve it.
+      expect(returned.metadata).toEqual({
+        proposalOnly: true,
+        keyword: "roof repair",
+        clientUrl: "/roofing",
+        target_keyword: "roof repair",
+        target_url: "/roofing",
+      });
+      expect(await opportunityStatus(legacy.opportunityId)).toBe("actioned");
+
+      await getDb()
+        .update(actionLog)
+        .set({
+          status: "approved",
+          metadata: sql`${actionLog.metadata} || ${JSON.stringify(release())}::jsonb`,
+        })
+        .where(eq(actionLog.id, legacy.actionId));
+      expect(await sweepApprovedActions(NOW)).toHaveLength(1);
+      const measured = await measureDueExperiments(AFTER_WINDOW);
+      expect(measured.map((experiment) => experiment.verdict)).toEqual(["improved"]);
+      expect(await opportunityStatus(legacy.opportunityId)).toBe("resolved");
+    });
+
+    it("keep an approval that was given, and free the row for its release", async () => {
+      const legacy = await legacyWindow({ status: "approved", executedAt: NOW, metadata: {} });
+      await measureDueExperiments(NOW);
+      const returned = await actionRow(legacy.actionId);
+      expect(returned.status).toBe("approved");
+      expect(returned.executedAt).toBeNull();
+    });
+
+    it("close for outreach too, because nobody sent it", async () => {
+      const legacy = await legacyWindow(
+        { status: "auto_executed", action: "outreach_email_send", metadata: release() },
+        "link_outreach_batch",
+      );
+      await measureDueExperiments(NOW);
+      expect(await windowStatus(legacy.windowId)).toBe("inconclusive");
+      const returned = await actionRow(legacy.actionId);
+      expect(returned.status).toBe("pending_approval");
+      // Not a site change: it must not say Website-Bot will make it.
+      expect(returned.metadata).toEqual(release());
+    });
+
+    it("stay open for a released change, and nothing else is touched", async () => {
+      const released = await insertPlanned(surpass("roof repair"), "keyword_recovery");
+      const unrelated = await insertAction({ status: "auto_executed", metadata: {} });
+      await sweepApprovedActions(NOW);
+      const before = await actionRow(released.actionId);
+
+      await measureDueExperiments(NOW);
+      expect((await experiments()).map((experiment) => experiment.status)).toEqual(["measuring"]);
+      expect(await actionRow(released.actionId)).toEqual(before);
+      expect((await actionRow(unrelated)).status).toBe("auto_executed");
+    });
+  });
+
+  describe("follow-up jobs", () => {
+    const addJob = vi.fn(async (_name: string, _data: object, _opts: { jobId: string }) => {});
+    const scheduler = { addJob } as never;
+    beforeEach(() => {
+      addJob.mockClear();
+    });
+
+    it("are queued on approval, before any release, and once", async () => {
+      const { actionId } = await insertPlanned({ metadata: { keep: 1 } }, "keyword_recovery");
+      await insertPlanned({ status: "pending_approval" }, "keyword_recovery");
+      await insertPlanned({ metadata: { follow_up_queued: true } }, "keyword_recovery");
+
+      expect(await queueApprovedFollowUps(scheduler)).toBe(1);
+      expect(addJob.mock.calls[0].slice(0, 2)).toEqual([
+        "serp:competitor-analysis",
+        {
+          clientId,
+          clientDomain: "release-gate.example",
+          clientConfig: { canonicalClientId: "release-gate" },
+        },
+      ]);
+      const row = await actionRow(actionId);
+      expect(row.executedAt).toBeNull();
+      expect(row.metadata).toEqual({ keep: 1, follow_up_queued: true });
+
+      expect(await queueApprovedFollowUps(scheduler)).toBe(0);
+    });
+
+    it("are not starved by jobs that are blocked or that the queue refuses", async () => {
+      // Outreach routing is off here, so its rows are never read.
+      for (let i = 0; i < 3; i += 1) {
+        await insertPlanned({ action: "outreach_email_send" }, "link_outreach_batch");
+      }
+      const refused = await insertPlanned({}, "keyword_recovery");
+      const next = await insertPlanned(
+        { createdAt: new Date(CREATED_AT.getTime() + DAY) },
+        "keyword_recovery",
+      );
+      addJob.mockRejectedValueOnce(new Error("Redis connection lost"));
+
+      expect(await queueApprovedFollowUps(scheduler, 1)).toBe(0);
+      expect(await queueApprovedFollowUps(scheduler, 1)).toBe(1);
+      expect(await queueApprovedFollowUps(scheduler, 1)).toBe(1);
+      const ids = addJob.mock.calls.map((call) => call[2].jobId);
+      expect(ids[0]).toContain(refused.actionId);
+      expect(ids[1]).toContain(next.actionId);
+      expect(ids[2]).toBe(ids[0]);
+    });
   });
 });

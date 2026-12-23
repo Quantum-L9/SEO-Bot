@@ -182,8 +182,7 @@ vi.mock("../../src/intelligence/opportunity-scorer.js", async (importOriginal) =
 });
 
 import { isBullMqSafeJobId } from "../../src/core/job-id.js";
-import { attributionEntity, runClientTriage } from "../../src/intelligence/runner.js";
-import type { ScoredOpportunity } from "../../src/intelligence/types.js";
+import { runClientTriage } from "../../src/intelligence/runner.js";
 
 const addJob = vi.fn().mockResolvedValue(undefined);
 const scheduler = { addJob } as unknown as never;
@@ -253,12 +252,7 @@ function seedCompoundCase(): void {
   ];
 }
 
-/**
- * A keyword-targeted outreach batch with outreach routing on: the one template
- * action SEO-Bot carries out itself, so the one triage may measure immediately.
- * The compound case is relabelled because a real prospect batch targets no
- * keyword and so has nothing to measure.
- */
+/** Outreach with its routing switched on: the most a mode and its flag can grant. */
 function seedOutreachCase(): void {
   rollout.mode = "full";
   rollout.allowOutreachRouting = true;
@@ -298,15 +292,21 @@ describe("runClientTriage — a site change is not done when it is proposed", ()
     expect(summary.jobsQueued).toBe(1);
   });
 
-  it("measures an action SEO-Bot carries out itself, as before", async () => {
+  it("records outreach as a proposal too, because nothing here sends it", async () => {
+    // Holds whether the execution policy allows outreach or requires approval:
+    // `links:process-outreach` drafts pitches, so neither makes it executed.
     seedOutreachCase();
     const summary = await runClientTriage(CLIENT, "cron", scheduler);
 
-    expect(summary.autoExecuted).toBe(1);
-    expect(rowsFor("action_log")[0].status).toBe("auto_executed");
-    expect(rowsFor("action_outcomes")).toHaveLength(1);
-    expect(rowsFor("experiments")).toHaveLength(1);
-    expect(addJob.mock.calls[0][0]).toBe("links:process-outreach");
+    expect(summary.proposals).toBe(1);
+    expect(summary.autoExecuted).toBe(0);
+    const [logged] = rowsFor("action_log");
+    expect(logged.action).toBe("outreach_email_send");
+    expect(logged.status).toBe("pending_approval");
+    // Not a site change, so it does not claim Website-Bot will make it.
+    expect(logged.metadata).not.toHaveProperty("proposalOnly");
+    expect(rowsFor("action_outcomes")).toHaveLength(0);
+    expect(rowsFor("experiments")).toHaveLength(0);
   });
 });
 
@@ -358,26 +358,6 @@ describe("runClientTriage — the durable record", () => {
     const decisions = rowsFor("decisions");
     expect(decisions).toHaveLength(1);
     expect(decisions[0].opportunityId).toBe("opportunity-row-1");
-  });
-
-  it("links the experiment to the decision that opened it", async () => {
-    seedOutreachCase();
-    await runClientTriage(CLIENT, "cron", scheduler);
-
-    const experiments = rowsFor("experiments");
-    expect(experiments).toHaveLength(1);
-    // The id the decisions insert returned — not null, which is what an
-    // unlinked experiment would silently record.
-    expect(experiments[0].decisionId).toMatch(/^decisions-id-\d+$/);
-  });
-
-  it("links the experiment to the action outcome the memory promoter reads", async () => {
-    seedOutreachCase();
-    await runClientTriage(CLIENT, "cron", scheduler);
-
-    const experiments = rowsFor("experiments");
-    expect(experiments[0].actionOutcomeId).toBeTruthy();
-    expect(rowsFor("action_outcomes")).toHaveLength(1);
   });
 
   it("records the run's counters without duplicating its own identity", async () => {
@@ -498,64 +478,6 @@ describe("runClientTriage — the boundary it must not cross", () => {
     seedCompoundCase();
     await runClientTriage(CLIENT, "cron", scheduler);
     expect(rowsFor("runs")[0].llmUsed).toBe(false);
-  });
-});
-
-describe("attributionEntity", () => {
-  function opportunity(overrides: Partial<ScoredOpportunity> = {}): ScoredOpportunity {
-    return {
-      clientId: CLIENT,
-      opportunityType: "answer_engine_gap",
-      title: "t",
-      description: "d",
-      targetUrl: "/pricing",
-      targetKeyword: "roofing austin",
-      expectedImpact: 6,
-      effort: 4,
-      risk: 1,
-      urgency: 0.75,
-      confidence: 0.8,
-      score: 40,
-      fingerprint: "fp",
-      signals: [],
-      evidence: {},
-      ...overrides,
-    };
-  }
-
-  it("measures a ranking change against the keyword", () => {
-    expect(attributionEntity("serp_position", opportunity())).toBe("roofing austin");
-  });
-
-  it("measures an engagement change against the page", () => {
-    expect(attributionEntity("page_exit_rate", opportunity())).toBe("/pricing");
-  });
-
-  it("measures a citation change against the platform named on the signal", () => {
-    const withPlatform = opportunity({
-      signals: [
-        {
-          clientId: CLIENT,
-          entityType: "platform",
-          entityId: "perplexity",
-          signalType: "citation_rate_down",
-          severity: "high",
-          confidence: 0.8,
-          evidence: { platform: "perplexity" },
-          fingerprint: "f",
-          groupKey: "platform:perplexity",
-        },
-      ],
-    });
-    expect(attributionEntity("aeo_citation_rate", withPlatform)).toBe("perplexity");
-  });
-
-  it("returns null rather than measuring against a target it does not have", () => {
-    // No entity means no window opens — better than measuring the wrong thing
-    // and recording the result as a learning.
-    expect(attributionEntity("serp_position", opportunity({ targetKeyword: null }))).toBeNull();
-    expect(attributionEntity("page_exit_rate", opportunity({ targetUrl: null }))).toBeNull();
-    expect(attributionEntity("aeo_citation_rate", opportunity())).toBeNull();
   });
 });
 

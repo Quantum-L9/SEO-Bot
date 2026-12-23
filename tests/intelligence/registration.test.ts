@@ -31,6 +31,7 @@ const hooks = vi.hoisted(() => ({
   triageCalls: [] as unknown[],
   policyRefreshCount: 0,
   approvedPickups: [] as unknown[],
+  sweepSteps: [] as string[],
   expiredCount: 0,
   lifecycleConfigChecked: [] as unknown[],
   portfolioRuns: 0,
@@ -100,7 +101,14 @@ vi.mock("../../src/intelligence/lifecycle.js", () => ({
   }) => {
     hooks.lifecycleConfigChecked.push(config);
   },
-  sweepApprovedActions: async () => hooks.approvedPickups,
+  queueApprovedFollowUps: async () => {
+    hooks.sweepSteps.push("follow-ups");
+    return 1;
+  },
+  sweepApprovedActions: async () => {
+    hooks.sweepSteps.push("releases");
+    return hooks.approvedPickups;
+  },
   expireStaleOpportunities: async () => hooks.expiredCount,
 }));
 
@@ -136,6 +144,7 @@ beforeEach(() => {
   hooks.triageCalls = [];
   hooks.policyRefreshCount = 0;
   hooks.approvedPickups = [];
+  hooks.sweepSteps = [];
   hooks.expiredCount = 0;
   hooks.lifecycleConfigChecked = [];
   hooks.portfolioRuns = 0;
@@ -273,6 +282,8 @@ describe("handlers", () => {
     hooks.expiredCount = 2;
     const handler = scheduler.handlers.get(INTELLIGENCE_JOBS.lifecycleSweep);
     await expect(handler?.({} as Job)).resolves.toBeUndefined();
+    // Preparation is wanted on approval, measurement on release: both run.
+    expect(hooks.sweepSteps).toEqual(["follow-ups", "releases"]);
   });
 
   it("passes the configured batch size to the synthesis sweep", async () => {

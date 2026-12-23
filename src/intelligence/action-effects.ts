@@ -8,28 +8,31 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  * L9 SEO Bot - Who Makes an Action Take Effect (ADR-0016, ADR-0021)
  *
- * THE one place that answers "is this action done when SEO-Bot says so?".
+ * THE one place that answers "what has to happen before this action is done?".
  *
- * SEO-Bot changes no site: Website-Bot alone compiles and releases one. A title
- * rewrite, an FAQ block or a schema injection is therefore a PROPOSAL here, and
- * its effect starts when Website-Bot ships a release that contains it — not when
- * the execution policy allowed it and not when an operator approved it. Measuring
- * from either of those instants compares noise with noise and then promotes the
- * verdict into governed memory.
+ * SEO-Bot plans actions; it carries none of them out. There are two kinds:
  *
- * The other class is what SEO-Bot carries out itself, off the client's site:
- * mail, submissions, syndication, disavow files. Those are done when they run.
+ *   - A SITE CHANGE (a title, an FAQ block, a schema injection) takes effect when
+ *     Website-Bot ships a release that contains it — not when the execution
+ *     policy allowed it and not when an operator approved it. Measuring from
+ *     either of those instants compares noise with noise and then promotes the
+ *     verdict into governed memory.
+ *   - An OFF-SITE action (mail, submissions, syndication, disavow files) never
+ *     passes through a site release, and no code here performs one either:
+ *     `links:process-outreach` drafts pitches and sends none. Nothing records it
+ *     as done, so it stays approved and unmeasured. Code that really performs one
+ *     must record that itself before a row may read as executed.
  *
  * The names are keys of the execution policy's taxonomy
- * (`src/core/execution-policy.ts`). Only the self-performed ones are listed:
- * everything else — including an action nobody has classified yet — counts as a
- * site change. That is the safe default, because the cost of a wrong guess is a
- * missing measurement rather than a false one.
+ * (`src/core/execution-policy.ts`). Only the off-site ones are listed: everything
+ * else — including an action nobody has classified yet — counts as a site change.
+ * Either way an action without a confirmed release is never measured, so a wrong
+ * guess costs a missing measurement and not a false one.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 /** Actions whose effect does not pass through a release of the client's site. */
-export const SELF_PERFORMED_ACTIONS: ReadonlySet<string> = new Set([
+export const OFF_SITE_ACTIONS: ReadonlySet<string> = new Set([
   "outreach_email_send",
   "guest_post_pitch",
   "haro_response",
@@ -50,7 +53,7 @@ export function isProposalOnly(metadata: unknown): boolean {
   return (metadata as { proposalOnly?: unknown } | null | undefined)?.proposalOnly === true;
 }
 
-/** Whether an action has no effect until Website-Bot releases the site. */
+/** Whether an action takes effect through a release of the client's site. */
 export function requiresSiteRelease(action: string, metadata?: unknown): boolean {
-  return isProposalOnly(metadata) || !SELF_PERFORMED_ACTIONS.has(action);
+  return isProposalOnly(metadata) || !OFF_SITE_ACTIONS.has(action);
 }

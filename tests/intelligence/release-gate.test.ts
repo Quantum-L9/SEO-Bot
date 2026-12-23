@@ -22,14 +22,17 @@ import { classifyActionForOrigin } from "../../src/core/execution-policy.js";
 
 interface StoredAction {
   actionLogId: string;
+  createdAt: Date;
   executedAt: Date | null;
   [column: string]: unknown;
 }
 
 const store = vi.hoisted(() => ({
   actions: [] as StoredAction[],
-  inserts: [] as { table: string; values: Record<string, unknown> }[],
+  /** `inTransaction` is false for a write that would survive a rollback. */
+  inserts: [] as { table: string; values: Record<string, unknown>; inTransaction: boolean }[],
   wheres: [] as { kind: string; table: string; where: unknown }[],
+  orders: [] as { table: string; terms: unknown[] }[],
   failInsertsInto: null as string | null,
 }));
 
@@ -43,7 +46,12 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
         table = getTableName(target);
         return query;
       },
+      innerJoin: () => query,
       leftJoin: () => query,
+      orderBy: (...terms: unknown[]) => {
+        store.orders.push({ table, terms });
+        return query;
+      },
       where: (where: unknown) => {
         store.wheres.push({ kind: "select", table, where });
         return query;
@@ -56,45 +64,54 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
     return query;
   };
 
-  const db = {
+  const handle = (inTransaction: boolean) => ({
     select,
+    execute: async () => ({ rows: [] }),
     insert: (target: Table) => ({
       values: (values: Record<string, unknown>) => ({
         returning: async () => {
           const table = getTableName(target);
           if (store.failInsertsInto === table) throw new Error(`insert into ${table} failed`);
-          store.inserts.push({ table, values });
+          store.inserts.push({ table, values, inTransaction });
           return [{ id: `${table}-${store.inserts.length}` }];
         },
       }),
     }),
     update: (target: Table) => ({
-      set: (values: { executedAt?: Date }) => ({
+      set: (values: Record<string, unknown>) => ({
         where: (where: unknown) => {
           const table = getTableName(target);
           store.wheres.push({ kind: "update", table, where });
-          return {
-            returning: async () => {
-              if (table !== "action_log") return [];
-              const row = store.actions.find((candidate) => candidate.executedAt === null);
-              if (!row) return [];
-              row.executedAt = values.executedAt ?? null;
-              return [{ id: row.actionLogId }];
-            },
+          const settled = Promise.resolve([] as unknown[]) as Promise<unknown[]> & {
+            returning: () => Promise<unknown[]>;
           };
+          settled.returning = async () => {
+            if (table !== "action_log" || !(values.executedAt instanceof Date)) return [];
+            const row = store.actions.find((candidate) => candidate.executedAt === null);
+            if (!row) return [];
+            row.executedAt = values.executedAt;
+            return [{ id: row.actionLogId }];
+          };
+          return settled;
         },
       }),
     }),
+  });
+
+  const db = {
+    ...handle(false),
     transaction: async <T>(work: (tx: unknown) => Promise<T>): Promise<T> => {
       const claims = store.actions.map((row) => row.executedAt);
       const inserted = store.inserts.length;
       try {
-        return await work(db);
+        return await work(handle(true));
       } catch (error) {
         store.actions.forEach((row, index) => {
           row.executedAt = claims[index];
         });
+        const kept = store.inserts.slice(inserted).filter((insert) => !insert.inTransaction);
         store.inserts.length = inserted;
+        store.inserts.push(...kept);
         throw error;
       }
     },
@@ -102,13 +119,15 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
   return { getDb: () => db, schema };
 });
 
+const rollout = vi.hoisted(() => ({ mode: "route_safe", outreach: false }));
+
 vi.mock("../../src/core/config.js", () => ({
   getConfig: () => ({
     INTELLIGENCE_BASELINE_DAYS: 14,
     INTELLIGENCE_MEASUREMENT_DAYS: 28,
-    INTELLIGENCE_MODE: "route_safe",
+    INTELLIGENCE_MODE: rollout.mode,
     INTELLIGENCE_LLM_PLANNING_ENABLED: false,
-    INTELLIGENCE_ALLOW_OUTREACH_ROUTING: false,
+    INTELLIGENCE_ALLOW_OUTREACH_ROUTING: rollout.outreach,
     INTELLIGENCE_ALLOW_SITE_MUTATION: false,
   }),
 }));
@@ -117,14 +136,10 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 
-import {
-  requiresSiteRelease,
-  SELF_PERFORMED_ACTIONS,
-} from "../../src/intelligence/action-effects.js";
+import { OFF_SITE_ACTIONS, requiresSiteRelease } from "../../src/intelligence/action-effects.js";
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
-import { sweepApprovedActions } from "../../src/intelligence/lifecycle.js";
-import { measureDueExperiments } from "../../src/intelligence/outcome-attributor.js";
-import { readReleaseStamp } from "../../src/intelligence/release-stamp.js";
+import { queueApprovedFollowUps, sweepApprovedActions } from "../../src/intelligence/lifecycle.js";
+import { confirmedRelease, readReleaseStamp } from "../../src/intelligence/release-stamp.js";
 
 const NOW = new Date("2026-08-25T00:00:00Z");
 const RELEASE = { contractId: "release-1", releasedAt: "2026-08-20T15:00:00.000Z" };
@@ -136,7 +151,7 @@ function releasedProposal(): StoredAction {
     action: "meta_title_update",
     module: "serp-intelligence",
     metadata: { proposalOnly: true, keyword: "roof repair", release: RELEASE },
-    approvedAt: new Date("2026-08-10T00:00:00Z"),
+    createdAt: new Date("2026-08-10T00:00:00Z"),
     executedAt: null,
     decisionId: null,
     opportunityId: null,
@@ -159,15 +174,18 @@ beforeEach(() => {
   store.actions = [];
   store.inserts = [];
   store.wheres = [];
+  store.orders = [];
   store.failInsertsInto = null;
+  rollout.mode = "route_safe";
+  rollout.outreach = false;
 });
 
 describe("two sweeps at once", () => {
   it("open one experiment for one release", async () => {
     store.actions = [releasedProposal()];
     const [first, second] = await Promise.all([
-      sweepApprovedActions(undefined, NOW),
-      sweepApprovedActions(undefined, NOW),
+      sweepApprovedActions(NOW),
+      sweepApprovedActions(NOW),
     ]);
 
     expect(first.length + second.length).toBe(1);
@@ -177,57 +195,97 @@ describe("two sweeps at once", () => {
 });
 
 describe("a measurement that cannot be opened", () => {
-  it("gives the claim back, so the next sweep measures the release", async () => {
+  it("gives the claim back, so a later sweep measures the release", async () => {
     store.actions = [releasedProposal()];
     store.failInsertsInto = "intelligence_experiments";
-    await expect(sweepApprovedActions(undefined, NOW)).resolves.toEqual([]);
+    await expect(sweepApprovedActions(NOW)).resolves.toEqual([]);
     expect(store.actions[0].executedAt).toBeNull();
+    // Empty only because the outcome was written in the same transaction.
     expect(inserted("action_outcomes")).toHaveLength(0);
 
     store.failInsertsInto = null;
-    await expect(sweepApprovedActions(undefined, NOW)).resolves.toHaveLength(1);
+    await expect(sweepApprovedActions(NOW)).resolves.toHaveLength(1);
     expect(store.actions[0].executedAt).toEqual(new Date(RELEASE.releasedAt));
+  });
+
+  it("writes the outcome and the experiment inside the claim's transaction", async () => {
+    store.actions = [releasedProposal()];
+    await sweepApprovedActions(NOW);
+    expect(store.inserts.map((insert) => [insert.table, insert.inTransaction])).toEqual([
+      ["action_outcomes", true],
+      ["intelligence_experiments", true],
+    ]);
   });
 });
 
 describe("which rows the sweep asks for", () => {
-  it("filters unreleased site changes in SQL, so they cannot use up the LIMIT", async () => {
-    await sweepApprovedActions(undefined, NOW);
+  it("filters unreleased and off-site actions in SQL, so they cannot use up the LIMIT", async () => {
+    await sweepApprovedActions(NOW);
     const { sql, params } = rendered("select", "action_log");
 
     expect(sql).toContain(`"action_log"."executed_at" is null`);
     expect(sql).toContain(`"action_log"."action" NOT IN (`);
     expect(sql).toContain(`#>> '{release,releasedAt}'`);
+    expect(sql).toContain(`"action_log"."created_at"`);
     expect(params).toContain("approved");
     expect(params).toContain(NOW.toISOString());
-    for (const action of SELF_PERFORMED_ACTIONS) expect(params).toContain(action);
+    for (const action of OFF_SITE_ACTIONS) expect(params).toContain(action);
   });
 
   it("reaches proposal-only rows without a decision, and no other module's", async () => {
-    await sweepApprovedActions(undefined, NOW);
+    await sweepApprovedActions(NOW);
     const { sql } = rendered("select", "action_log");
     expect(sql).toMatch(
       /"intelligence_decisions"\."id" is not null or coalesce\("action_log"\."metadata" @> '\{"proposalOnly": true\}'/,
     );
   });
+
+  it("claims only a row nobody claimed", async () => {
+    store.actions = [releasedProposal()];
+    await sweepApprovedActions(NOW);
+    expect(rendered("update", "action_log").sql).toContain(`"action_log"."executed_at" is null`);
+  });
+
+  it("puts rows that failed before behind every row that did not", async () => {
+    await sweepApprovedActions(NOW);
+    await queueApprovedFollowUps({ addJob: vi.fn() } as never);
+    const first = store.orders.map((order) => new PgDialect().sqlToQuery(order.terms[0] as SQL));
+    expect(first.map((term) => term.params)).toEqual([
+      ["measurement_deferred_at"],
+      ["follow_up_deferred_at"],
+    ]);
+    for (const term of first) expect(term.sql).toContain("NULLS FIRST");
+  });
 });
 
-describe("windows opened before site changes waited for a release", () => {
-  it("are closed without a verdict before anything is measured", async () => {
-    await measureDueExperiments(NOW);
-    const [first] = store.wheres;
-    expect(first).toMatchObject({ kind: "update", table: "intelligence_experiments" });
-    const { sql } = rendered("update", "intelligence_experiments");
-    expect(sql).toContain("EXISTS");
-    expect(sql).toContain("AND NOT (CASE");
+describe("which approvals get their follow-up job", () => {
+  it("asks only for types the rollout gate routes, and only once per row", async () => {
+    await queueApprovedFollowUps({ addJob: vi.fn() } as never);
+    const { sql, params } = rendered("select", "action_log");
+    // route_safe without the outreach flag. A blocked row must not be read at all:
+    // it would wait in the LIMIT for as long as the operator keeps the flag off.
+    expect(params).toContain("keyword_recovery");
+    expect(params).not.toContain("link_outreach_batch");
+    expect(sql).toContain(`->> 'follow_up_queued' IS DISTINCT FROM 'true'`);
+  });
+
+  it("includes approved outreach once its flag is on, and nothing below the routing rung", async () => {
+    rollout.outreach = true;
+    await queueApprovedFollowUps({ addJob: vi.fn() } as never);
+    expect(rendered("select", "action_log").params).toContain("link_outreach_batch");
+
+    store.wheres = [];
+    rollout.mode = "recommend";
+    await expect(queueApprovedFollowUps({ addJob: vi.fn() } as never)).resolves.toBe(0);
+    expect(store.wheres).toEqual([]);
   });
 });
 
 describe("the classification", () => {
   it("names only actions the execution policy knows", () => {
     // From a composed origin an unknown action fails closed to critical, and no
-    // self-performed action is critical — so this catches a misspelt name.
-    for (const action of SELF_PERFORMED_ACTIONS) {
+    // off-site action is critical — so this catches a misspelt name.
+    for (const action of OFF_SITE_ACTIONS) {
       expect(classifyActionForOrigin("intelligence:test", action).riskLevel, action).not.toBe(
         "critical",
       );
@@ -244,6 +302,24 @@ describe("the classification", () => {
     expect(requiresSiteRelease("an_action_nobody_classified")).toBe(true);
     expect(requiresSiteRelease("outreach_email_send", {})).toBe(false);
     expect(requiresSiteRelease("outreach_email_send", { proposalOnly: true })).toBe(true);
+  });
+});
+
+describe("confirmedRelease", () => {
+  const metadata = { release: RELEASE };
+  const releasedAt = new Date(RELEASE.releasedAt);
+  const ms = (offset: number) => new Date(releasedAt.getTime() + offset);
+
+  it("accepts a release from the instant the proposal existed up to now", () => {
+    expect(confirmedRelease({ metadata, createdAt: releasedAt }, releasedAt)).toEqual(RELEASE);
+  });
+
+  it("rejects a release from before the proposal was recorded", () => {
+    expect(confirmedRelease({ metadata, createdAt: ms(1) }, NOW)).toBeNull();
+  });
+
+  it("rejects a release that has not happened yet", () => {
+    expect(confirmedRelease({ metadata, createdAt: ms(-1000) }, ms(-1))).toBeNull();
   });
 });
 

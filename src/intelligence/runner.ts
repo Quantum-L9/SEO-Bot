@@ -16,8 +16,8 @@
  *   Plan       → policy gate, then the existing execution policy
  *   Act        → a proposal on the existing action log, a job on the existing
  *                allow-list. Never a site write from here.
- *   Measure    → an attribution window opened for what the bot itself carried out.
- *                A site change is measured later, from the release that ships it
+ *   Measure    → not here. Nothing has happened yet when a proposal is written; a
+ *                site change is measured from the release that ships it
  *                (`lifecycle.ts`)
  *
  * Every step is durable: the run, its signals, its opportunities, and its
@@ -48,10 +48,9 @@ import {
   resolveCapabilities,
 } from "./mode.js";
 import { buildOpportunities } from "./opportunity-scorer.js";
-import { openExperiment } from "./outcome-attributor.js";
 import { refreshPolicyState } from "./policy-state.js";
 import { allExtractors, applySuppression, extractSignals } from "./signal-extractor.js";
-import type { ScoredOpportunity, SignalCandidate } from "./types.js";
+import type { SignalCandidate } from "./types.js";
 
 const logger = createModuleLogger("intelligence:runner");
 
@@ -71,6 +70,7 @@ export interface RunSummary {
   readonly opportunities: number;
   readonly ungroupedSignals: number;
   readonly proposals: number;
+  /** Always 0: SEO-Bot plans actions and carries none of them out. */
   readonly autoExecuted: number;
   readonly queuedForApproval: number;
   readonly jobsQueued: number;
@@ -310,7 +310,6 @@ async function executeCycle(
 
   let actionsTaken = 0;
   let proposals = 0;
-  let autoExecuted = 0;
   let queuedForApproval = 0;
   let jobsQueued = 0;
 
@@ -330,11 +329,11 @@ async function executeCycle(
     // from a performed one — the same class of healthy-looking-but-false state
     // the lifecycle contract (C3) exists to prevent.
     const allowed = gateExecution(planned, capabilities);
-    const execution = holdForRelease(planned, allowed);
+    const execution = recordOnly(planned, allowed);
 
-    // The follow-up job is the bot's own analysis, so it runs as soon as policy
-    // and rollout allow the remedy — for a site change, that is what prepares it.
-    // Recorded on the row so the sweep does not queue it a second time.
+    // The follow-up job is the bot's own analysis and prepares the remedy, so it
+    // runs as soon as policy and rollout allow that remedy. When they do not, the
+    // sweep queues it on approval; the flag tells it which rows are already done.
     const followUpJob = allowed?.execute ? (planned.template?.followUpJob ?? null) : null;
     const followUpQueued = Boolean(followUpJob && scheduler && clientJobPayload(client));
 
@@ -360,7 +359,7 @@ async function executeCycle(
       market: client.state,
     });
 
-    const [decisionRow] = await db
+    await db
       .insert(schema.intelligenceDecisions)
       .values({
         runId,
@@ -390,22 +389,14 @@ async function executeCycle(
     actionsTaken += 1;
 
     // A proposal exists for this opportunity, so it is no longer merely `open`.
-    // The transition happens whether the bot carried the action out or recorded
-    // it for approval: in both cases the bot has committed a remedy and
-    // must not re-propose the same one next cycle. What separates them is
-    // measurement, below — and, for the approval path, the lifecycle sweep.
+    // The bot has committed a remedy and must not re-propose the same one next
+    // cycle.
     const opportunityId = opportunityIds.get(opportunity.fingerprint);
     if (opportunityId) await markOpportunityActioned(opportunityId);
 
-    if (execution?.execute) {
-      autoExecuted += 1;
-      await onExecutedProposal(planned, opportunity, config, decisionRow?.id ?? null);
-    } else {
-      // Recorded, not done. No outcome row and no experiment window: measuring
-      // from a moment nothing happened would attribute the world's noise to the
-      // bot. The lifecycle sweep opens both once the change has really happened.
-      queuedForApproval += 1;
-    }
+    // Recorded, not done. No outcome row and no experiment window: measuring from
+    // a moment nothing happened would attribute the world's noise to the bot.
+    queuedForApproval += 1;
 
     // Keyed on the OPPORTUNITY's fingerprint, not on any row this run wrote. It
     // is stable across runs by construction (client + type + target), so a BullMQ
@@ -439,7 +430,7 @@ async function executeCycle(
     opportunities: opportunities.length,
     ungroupedSignals: ungrouped.length,
     proposals,
-    autoExecuted,
+    autoExecuted: 0,
     queuedForApproval,
     jobsQueued,
     extractorFailures: failures.length,
@@ -498,25 +489,25 @@ function gateExecution(
 }
 
 /**
- * Record a site change as a proposal, whatever the policy allowed.
+ * Record an action as a proposal, whatever the policy allowed.
  *
- * The policy answers "may this run without approval". For a site change nothing
- * here can run at all: Website-Bot makes the change and releases it (ADR-0021).
- * Logging it `auto_executed` would tell the operator and the weekly report that
- * the site changed when it did not, so it is logged `pending_approval`, exactly
- * as `serp:execute-surpass-plans` logs its own proposals.
+ * The policy answers "may this run without approval". Nothing here can run at
+ * all: Website-Bot makes and releases a site change (ADR-0021), and no code sends
+ * the mail an outreach action names. Logging either `auto_executed` would tell
+ * the operator and the weekly report that something happened when it did not, so
+ * it is logged `pending_approval`, as `serp:execute-surpass-plans` logs its own.
  */
-function holdForRelease(
+function recordOnly(
   planned: PlannedDecision,
   allowed: ExecutionDecision | null,
 ): ExecutionDecision | null {
   if (!allowed?.execute || !planned.proposal) return allowed;
-  if (!requiresSiteRelease(planned.proposal.action, planned.proposal.metadata)) return allowed;
+  const why = requiresSiteRelease(planned.proposal.action, planned.proposal.metadata)
+    ? "SEO-Bot changes no site, so this takes effect when Website-Bot releases it"
+    : "nothing in SEO-Bot carries this action out";
   return {
     execute: false,
-    reason:
-      "Proposal only: SEO-Bot changes no site, so this takes effect when Website-Bot releases it. " +
-      `Policy would have executed: ${allowed.reason}`,
+    reason: `Proposal only: ${why}. Policy would have executed: ${allowed.reason}`,
     requiresApproval: true,
   };
 }
@@ -528,70 +519,6 @@ function siteTargetMetadata(planned: PlannedDecision, client: ClientRow): Record
   const own = siteConfigFromClient(client.config ?? undefined);
   const target = own.websiteBotRepo ? own : siteConfigFromEnv();
   return { targetRepo: target.websiteBotRepo || null, sourceBranch: target.sourceBranch };
-}
-
-/**
- * Record the outcome row and open the attribution window for an action SEO-Bot
- * carried out itself — in that order, so the experiment always references a real
- * outcome row. A site change never reaches this function.
- */
-async function onExecutedProposal(
-  planned: PlannedDecision,
-  opportunity: ScoredOpportunity,
-  config: ReturnType<typeof getConfig>,
-  decisionId: string | null,
-): Promise<void> {
-  const db = getDb();
-  const template = planned.template;
-  if (!template) return;
-
-  const executedAt = new Date();
-
-  const [outcome] = await db
-    .insert(schema.actionOutcomes)
-    .values({
-      clientId: opportunity.clientId,
-      module: template.module,
-      action: template.action,
-      executedAt,
-    })
-    .returning({ id: schema.actionOutcomes.id });
-
-  const entityId = attributionEntity(template.targetMetric, opportunity);
-  if (!entityId) {
-    logger.warn(
-      { opportunityType: opportunity.opportunityType, metric: template.targetMetric },
-      "No attribution entity for this opportunity — action recorded without a measurement window",
-    );
-    return;
-  }
-
-  await openExperiment({
-    clientId: opportunity.clientId,
-    decisionId,
-    actionOutcomeId: outcome.id,
-    hypothesis: template.hypothesis,
-    targetMetric: template.targetMetric,
-    entityType: template.targetMetric === "serp_position" ? "keyword" : "page",
-    entityId,
-    executedAt,
-    baselineDays: config.INTELLIGENCE_BASELINE_DAYS,
-    measurementDays: config.INTELLIGENCE_MEASUREMENT_DAYS,
-  });
-}
-
-/** Which entity a metric is measured against. Null when the opportunity has none. */
-export function attributionEntity(
-  metric: "serp_position" | "page_exit_rate" | "aeo_citation_rate",
-  opportunity: ScoredOpportunity,
-): string | null {
-  if (metric === "serp_position") return opportunity.targetKeyword;
-  if (metric === "page_exit_rate") return opportunity.targetUrl;
-  // Citation rate is measured per platform; the platform lives on the signal.
-  const platformSignal = opportunity.signals.find(
-    (signal) => signal.entityType === "platform" && typeof signal.evidence.platform === "string",
-  );
-  return platformSignal ? String(platformSignal.evidence.platform) : null;
 }
 
 /**

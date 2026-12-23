@@ -26,11 +26,11 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
-import { releaseStampedBy, requiresSiteReleaseSql } from "./release-stamp.js";
+import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
 
 const logger = createModuleLogger("intelligence:attribution");
@@ -210,8 +210,10 @@ export interface OpenExperimentInput {
   readonly targetMetric: TargetMetric;
   readonly entityType: string;
   readonly entityId: string;
-  /** When the action took effect: for a site change, the release instant. */
+  /** The release instant: when the action took effect. */
   readonly executedAt: Date;
+  /** The release that shipped it. Kept on the row: one release, one experiment. */
+  readonly releaseContractId: string;
   readonly baselineDays: number;
   readonly measurementDays: number;
 }
@@ -243,6 +245,7 @@ export async function openExperiment(
       measurementStart: windows.measurementStart,
       measurementEnd: windows.measurementEnd,
       status: "measuring",
+      result: { release_contract_id: input.releaseContractId },
     })
     .returning({ id: schema.intelligenceExperiments.id });
 
@@ -271,43 +274,123 @@ export interface MeasuredExperiment {
   readonly opportunityStatus: OpportunityStatus | null;
 }
 
+/** The release an experiment row belongs to, to carry over when `result` is rewritten. */
+function releaseOf(result: unknown): { release_contract_id?: string } {
+  const id = (result as { release_contract_id?: unknown } | null)?.release_contract_id;
+  return typeof id === "string" ? { release_contract_id: id } : {};
+}
+
 /**
- * Close, without a verdict, windows that were opened for a site change nobody
- * released.
+ * Apply a verdict to every opportunity the experiment speaks for.
  *
- * Nothing opens such a window any more, but windows opened before site changes
- * waited for a release are still counting down, and each would end in a verdict
- * on a change that never shipped — promoted to governed memory if the number
- * happened to move the right way.
+ * One release can ship several proposals that aim at the same metric and entity.
+ * They share one experiment, whose `decision_id` names only the proposal that
+ * opened it; the others point at it from `metadata.experiment_id`. Without them,
+ * a problem that was measured fixed would stay `actioned` until it expired.
  */
-async function voidUnreleasedExperiments(now: Date): Promise<void> {
-  const db = getDb();
-  const learnings =
-    "INCONCLUSIVE: the site change this window was opened for has no confirmed release. " +
-    "No learning recorded.";
-  const voided = await db
-    .update(schema.intelligenceExperiments)
-    .set({ status: "inconclusive", result: { verdict: "inconclusive", learnings } })
+async function applyVerdictToCovered(
+  experiment: { id: string; clientId: string; decisionId: string | null },
+  verdict: ExperimentVerdict,
+): Promise<{ opportunityId: string; status: OpportunityStatus } | null> {
+  const covered = await getDb()
+    .select({ id: schema.intelligenceDecisions.id })
+    .from(schema.intelligenceDecisions)
+    .innerJoin(schema.actionLog, eq(schema.actionLog.id, schema.intelligenceDecisions.actionLogId))
     .where(
       and(
-        eq(schema.intelligenceExperiments.status, "measuring"),
-        sql`EXISTS (
-          SELECT 1
-          FROM ${schema.intelligenceDecisions}
-          JOIN ${schema.actionLog}
-            ON ${schema.actionLog.id} = ${schema.intelligenceDecisions.actionLogId}
-          WHERE ${schema.intelligenceDecisions.id} = ${schema.intelligenceExperiments.decisionId}
-            AND ${requiresSiteReleaseSql(schema.actionLog.action, schema.actionLog.metadata)}
-            AND NOT ${releaseStampedBy(schema.actionLog.metadata, now)}
-        )`,
+        eq(schema.actionLog.clientId, experiment.clientId),
+        sql`${schema.actionLog.metadata} ->> 'experiment_id' = ${experiment.id}`,
       ),
-    )
-    .returning({ id: schema.intelligenceExperiments.id });
+    );
 
-  if (voided.length > 0) {
+  let first: { opportunityId: string; status: OpportunityStatus } | null = null;
+  for (const decisionId of new Set([experiment.decisionId, ...covered.map((row) => row.id)])) {
+    const transition = await applyVerdictToOpportunity(decisionId, verdict);
+    first ??= transition;
+  }
+  return first;
+}
+
+/**
+ * Close, without a verdict, windows opened for an action that never took effect,
+ * and put the action back where approval and release still work.
+ *
+ * Nothing opens such a window any more, but windows opened when a proposal was
+ * logged or approved are still counting down, and each would end in a verdict on
+ * a change nobody shipped or a mail nobody sent — promoted to governed memory if
+ * the number happened to move the right way.
+ *
+ * Their action rows read as executed, and the sweep reads only unclaimed approved
+ * rows, so closing the window alone would strand them: a release stamped later
+ * would never be measured. An `auto_executed` row goes back to the approval
+ * queue, because nobody ever approved it; an approved one keeps its approval.
+ * The opportunity stays `actioned`: its remedy is once more a live proposal.
+ */
+async function reopenUnreleasedActions(now: Date): Promise<void> {
+  const { actionLog, intelligenceDecisions, intelligenceExperiments } = schema;
+  const learnings =
+    "INCONCLUSIVE: the action this window was opened for never took effect. No learning recorded.";
+  const tookEffect = sql`(${requiresSiteReleaseSql(actionLog.action, actionLog.metadata)}
+    AND ${releaseConfirmedSql(actionLog, now)})`;
+
+  const closed = await getDb().transaction(async (tx) => {
+    const windows = await tx
+      .update(intelligenceExperiments)
+      .set({ status: "inconclusive", result: { verdict: "inconclusive", learnings } })
+      .where(
+        and(
+          eq(intelligenceExperiments.status, "measuring"),
+          sql`EXISTS (
+            SELECT 1
+            FROM ${intelligenceDecisions}
+            JOIN ${actionLog} ON ${actionLog.id} = ${intelligenceDecisions.actionLogId}
+            WHERE ${intelligenceDecisions.id} = ${intelligenceExperiments.decisionId}
+              AND NOT ${tookEffect}
+          )`,
+        ),
+      )
+      .returning({ decisionId: intelligenceExperiments.decisionId });
+
+    const decisionIds = windows.flatMap((row) => row.decisionId ?? []);
+    if (decisionIds.length === 0) return 0;
+
+    await tx
+      .update(actionLog)
+      .set({
+        status: sql`CASE WHEN ${actionLog.status} = 'auto_executed'
+          THEN 'pending_approval' ELSE ${actionLog.status} END`,
+        executedAt: null,
+        executionResult: null,
+        // The keys a site-change proposal carries today, for a row written before
+        // it carried them: the approvals page needs `proposalOnly` to offer an
+        // approval at all. What the row already says wins.
+        metadata: sql`CASE WHEN ${requiresSiteReleaseSql(actionLog.action, actionLog.metadata)}
+          THEN jsonb_build_object(
+            'proposalOnly', true,
+            'keyword', ${actionLog.metadata} -> 'target_keyword',
+            'clientUrl', ${actionLog.metadata} -> 'target_url'
+          ) || coalesce(${actionLog.metadata}, '{}'::jsonb)
+          ELSE ${actionLog.metadata} END`,
+      })
+      .where(
+        and(
+          sql`NOT ${tookEffect}`,
+          inArray(
+            actionLog.id,
+            tx
+              .select({ id: sql<string>`${intelligenceDecisions.actionLogId}` })
+              .from(intelligenceDecisions)
+              .where(inArray(intelligenceDecisions.id, decisionIds)),
+          ),
+        ),
+      );
+    return windows.length;
+  });
+
+  if (closed > 0) {
     logger.warn(
-      { voided: voided.length },
-      "Attribution windows closed: site change never released",
+      { closed },
+      "Attribution windows closed: action never took effect, returned for approval or release",
     );
   }
 }
@@ -320,7 +403,7 @@ async function voidUnreleasedExperiments(now: Date): Promise<void> {
  */
 export async function measureDueExperiments(now: Date = new Date()): Promise<MeasuredExperiment[]> {
   const db = getDb();
-  await voidUnreleasedExperiments(now);
+  await reopenUnreleasedActions(now);
 
   const due = await db
     .select()
@@ -361,7 +444,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         .update(schema.intelligenceExperiments)
         .set({
           status: verdict === "inconclusive" ? "inconclusive" : "measured",
-          result: { verdict, comparison, learnings },
+          result: { ...releaseOf(experiment.result), verdict, comparison, learnings },
         })
         .where(eq(schema.intelligenceExperiments.id, experiment.id));
 
@@ -390,7 +473,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       // allowed to see it again. A failure here is logged, not thrown: the
       // measurement is already recorded and losing the transition must not undo
       // it or abort the remaining experiments.
-      const transition = await applyVerdictToOpportunity(experiment.decisionId, verdict).catch(
+      const transition = await applyVerdictToCovered(experiment, verdict).catch(
         (error: unknown) => {
           logger.error(
             {
@@ -419,7 +502,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       logger.error({ experimentId: experiment.id, err: message }, "Experiment measurement failed");
       await db
         .update(schema.intelligenceExperiments)
-        .set({ status: "error", result: { error: message } })
+        .set({ status: "error", result: { ...releaseOf(experiment.result), error: message } })
         .where(eq(schema.intelligenceExperiments.id, experiment.id))
         .catch(() => undefined);
     }

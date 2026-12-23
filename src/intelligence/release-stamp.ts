@@ -18,16 +18,19 @@
  * It is written when Website-Bot registers a release that names the proposal,
  * and it is the only thing that lets a site change be measured. It is JSON on a
  * row other code also writes, so it is validated on every read: a stamp that
- * does not parse is no stamp, and the proposal stays unmeasured.
+ * does not parse is no stamp, and the proposal stays unmeasured. A writer must
+ * MERGE the key (`metadata || '{"release": …}'::jsonb`) and leave `status` and
+ * `executed_at` alone.
  *
- * The same check exists twice on purpose. `readReleaseStamp` is the authority.
- * `releaseStampedBy` states it in SQL so that a sweep with a LIMIT never spends
- * its slots on rows that are not ready. Both use one pattern, so they agree.
+ * The same check exists twice on purpose. `confirmedRelease` is the authority.
+ * `releaseConfirmedSql` states it in SQL so that a sweep with a LIMIT never
+ * spends its slots on rows that are not ready. Both use one pattern, so they
+ * agree. INTEL-06 in `scripts/intelligence/verify-invariants.ts` repeats the SQL.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import { type AnyColumn, type SQL, sql } from "drizzle-orm";
-import { SELF_PERFORMED_ACTIONS } from "./action-effects.js";
+import { OFF_SITE_ACTIONS } from "./action-effects.js";
 
 export interface ReleaseStamp {
   /** Id of the Website-Bot release contract that shipped the change. */
@@ -41,7 +44,7 @@ export interface ReleaseStamp {
  * lookarounds or non-capturing groups so JavaScript and Postgres read it alike,
  * and strict about day-of-month so the `::timestamptz` cast below cannot raise.
  */
-const RELEASED_AT_PATTERN =
+export const RELEASED_AT_PATTERN =
   "^(20([02468][048]|[13579][26])-02-29" +
   "|20[0-9][0-9]-(" +
   "(0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])" +
@@ -52,7 +55,10 @@ const RELEASED_AT_PATTERN =
 
 const RELEASED_AT = new RegExp(RELEASED_AT_PATTERN);
 
-/** The release stamp on an `action_log.metadata` value, or null when absent or malformed. */
+/**
+ * The release stamp on an `action_log.metadata` value, or null when absent or
+ * malformed. Shape only: use `confirmedRelease` to decide whether it counts.
+ */
 export function readReleaseStamp(metadata: unknown): ReleaseStamp | null {
   const release = (metadata as { release?: unknown } | null | undefined)?.release;
   if (typeof release !== "object" || release === null) return null;
@@ -64,22 +70,42 @@ export function readReleaseStamp(metadata: unknown): ReleaseStamp | null {
 }
 
 /**
- * SQL: the row carries a well-formed stamp whose release happened by `now`.
+ * The release that shipped a proposal, or null when none has yet.
  *
- * A stamp dated in the future names a release that has not happened, so the row
- * waits. The CASE is load-bearing: Postgres may evaluate AND operands in any
- * order, and casting a malformed string would fail the whole statement.
+ * Bounded on both sides. A release dated in the future has not happened, and one
+ * dated before the proposal was recorded cannot contain it.
  */
-export function releaseStampedBy(metadata: AnyColumn, now: Date): SQL {
-  const contractId = sql`${metadata} #> '{release,contractId}'`;
-  const releasedAt = sql`${metadata} #> '{release,releasedAt}'`;
-  const releasedAtText = sql`${metadata} #>> '{release,releasedAt}'`;
+export function confirmedRelease(
+  row: { metadata: unknown; createdAt: Date },
+  now: Date,
+): ReleaseStamp | null {
+  const release = readReleaseStamp(row.metadata);
+  if (!release) return null;
+  const releasedAt = new Date(release.releasedAt);
+  return releasedAt >= row.createdAt && releasedAt <= now ? release : null;
+}
+
+/**
+ * SQL: `confirmedRelease` is not null.
+ *
+ * The CASE is load-bearing: Postgres may evaluate AND operands in any order, and
+ * casting a malformed string would fail the whole statement. `created_at` holds
+ * UTC without a zone, and is cut to the milliseconds a JavaScript Date keeps.
+ */
+export function releaseConfirmedSql(
+  row: { metadata: AnyColumn; createdAt: AnyColumn },
+  now: Date,
+): SQL {
+  const { metadata, createdAt } = row;
+  const releasedAt = sql`${metadata} #>> '{release,releasedAt}'`;
   return sql`(CASE
-    WHEN jsonb_typeof(${contractId}) = 'string'
+    WHEN jsonb_typeof(${metadata} #> '{release,contractId}') = 'string'
       AND btrim(${metadata} #>> '{release,contractId}') <> ''
-      AND jsonb_typeof(${releasedAt}) = 'string'
-      AND ${releasedAtText} ~ ${RELEASED_AT_PATTERN}
-    THEN (${releasedAtText})::timestamptz <= ${now.toISOString()}::timestamptz
+      AND jsonb_typeof(${metadata} #> '{release,releasedAt}') = 'string'
+      AND ${releasedAt} ~ ${RELEASED_AT_PATTERN}
+    THEN (${releasedAt})::timestamptz
+      BETWEEN (date_trunc('milliseconds', ${createdAt}) AT TIME ZONE 'UTC')
+      AND ${now.toISOString()}::timestamptz
     ELSE false
   END)`;
 }
@@ -89,11 +115,20 @@ export function proposalOnlySql(metadata: AnyColumn): SQL {
   return sql`coalesce(${metadata} @> '{"proposalOnly": true}'::jsonb, false)`;
 }
 
-/** SQL: the action needs a site release to take effect. Mirrors `requiresSiteRelease`. */
+/** SQL: the action takes effect through a site release. Mirrors `requiresSiteRelease`. */
 export function requiresSiteReleaseSql(action: AnyColumn, metadata: AnyColumn): SQL {
-  const selfPerformed = sql.join(
-    [...SELF_PERFORMED_ACTIONS].map((name) => sql`${name}`),
+  const offSite = sql.join(
+    [...OFF_SITE_ACTIONS].map((name) => sql`${name}`),
     sql`, `,
   );
-  return sql`(${action} NOT IN (${selfPerformed}) OR ${proposalOnlySql(metadata)})`;
+  return sql`(${action} NOT IN (${offSite}) OR ${proposalOnlySql(metadata)})`;
+}
+
+/**
+ * SQL for an UPDATE: set these keys on `metadata` and keep every other one, as one
+ * atomic expression. Several writers share the column, so none may write back a
+ * copy it read earlier.
+ */
+export function mergeMetadataSql(metadata: AnyColumn, patch: Record<string, unknown>): SQL {
+  return sql`coalesce(${metadata}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
 }

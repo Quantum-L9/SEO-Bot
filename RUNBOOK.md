@@ -156,9 +156,17 @@ FROM intelligence_opportunities
 WHERE client_id = '<client-id>'
 GROUP BY status;
 
--- Approved CRITICAL actions still waiting for the lifecycle sweep to pick them
--- up. A row here for more than an hour means intel:lifecycle-sweep is not running.
-SELECT id, action, risk_level, approved_at
+-- Approved actions that have not taken effect. Waiting is normal here: a site
+-- change stays until Website-Bot releases it, which can take weeks, and outreach
+-- stays for good, because nothing in SEO-Bot sends it.
+-- Two things are NOT normal for longer than an hour, and either means
+-- intel:lifecycle-sweep is not running or is failing on the row (see its log):
+--   * a `release` that is filled in, dated between created_at and now;
+--   * `follow_up_queued` other than true, when INTELLIGENCE_MODE routes the job.
+SELECT id, action, risk_level, created_at, approved_at,
+       metadata -> 'release'                    AS release,
+       metadata ->> 'follow_up_queued'          AS follow_up_queued,
+       metadata ->> 'measurement_deferred_at'   AS last_failed_at
 FROM action_log
 WHERE client_id = '<client-id>'
   AND status = 'approved'
@@ -221,7 +229,7 @@ INTELLIGENCE_MODE=off
 | `off` | nothing — installed and inert | anything |
 | `observe` | record signals and opportunities | propose, queue, or spend |
 | `recommend` | write proposals and decisions | queue any job |
-| `route_safe` | queue non-outreach follow-up jobs; open measurement windows | reach a model; send outreach |
+| `route_safe` | queue non-outreach follow-up jobs | reach a model; send outreach |
 | `route_llm` | rank remedies a pack already permits | author an action; send outreach |
 | `full` | everything on the ladder | **still not** outreach or site mutation |
 
@@ -356,12 +364,14 @@ LIMIT 10;
 INTELLIGENCE_MODE=route_safe
 ```
 
-Auto-executed proposals now open measurement windows and queue their follow-up
-jobs. `links:process-outreach` is still blocked, and blocked visibly — a log
+Proposals now queue the follow-up jobs that prepare them. Every proposal is still
+recorded as awaiting approval: SEO-Bot changes no site, so nothing here executes
+one. `links:process-outreach` is still blocked, and blocked visibly — a log
 line naming the job and the flag, not a silent skip.
 
-Wait for at least one full measurement window (`INTELLIGENCE_MEASUREMENT_DAYS`,
-default 28) before going further. The point of this phase is to find out whether
+A measurement window opens when Website-Bot releases an approved proposal, dated
+from that release. Wait for at least one full window
+(`INTELLIGENCE_MEASUREMENT_DAYS`, default 28) before going further. The point of this phase is to find out whether
 the bot's remedies actually work, and that answer does not exist sooner:
 
 ```sql

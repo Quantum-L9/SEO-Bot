@@ -75,6 +75,33 @@ async function canonicalClientId(databaseClientId: string): Promise<string> {
   }
 }
 
+/**
+ * The outcomes in a matching group that are evidence independent of each other.
+ *
+ * Two outcomes corroborate only when they come from different observations. One
+ * release can carry several proposals for the same page or keyword, and releases
+ * close together are judged on largely the same days of data: their numbers agree
+ * because they are the same numbers. So an outcome counts only when it took effect
+ * a full measurement window after the last one counted.
+ */
+export function independentOutcomes<T extends { outcome: { executedAt: Date } }>(
+  group: readonly T[],
+  measurementDays: number,
+): T[] {
+  const windowMs = measurementDays * 86_400_000;
+  const independent: T[] = [];
+  let last = Number.NEGATIVE_INFINITY;
+  for (const item of [...group].sort(
+    (a, b) => a.outcome.executedAt.getTime() - b.outcome.executedAt.getTime(),
+  )) {
+    const at = item.outcome.executedAt.getTime();
+    if (at - last < windowMs) continue;
+    independent.push(item);
+    last = at;
+  }
+  return independent;
+}
+
 async function guarded<T>(
   operation: string,
   fn: (memory: GraphitiMemoryClient) => Promise<T>,
@@ -217,16 +244,17 @@ export async function promoteMeasuredOutcomes(): Promise<{
     // Promotion is evidence-bound: one observation is recorded but never
     // described as corroborated. Two independently measured matching outcomes
     // are the minimum support for an insight candidate.
-    if (group.length < 2) continue;
-    const [target, ...support] = group;
+    const independent = independentOutcomes(group, getConfig().INTELLIGENCE_MEASUREMENT_DAYS);
+    if (independent.length < 2) continue;
+    const [target, ...support] = independent;
     if (!target) continue;
     try {
       await memory.promoteLearning({
         recordId: target.recordId,
         targetClass: "insight",
-        reason: `Promote corroborated measured SEO outcome supported by ${group.length} matching measurements`,
+        reason: `Promote corroborated measured SEO outcome supported by ${independent.length} matching measurements from independent releases`,
         supportingRecordIds: support.map((item) => item.recordId),
-        testSuccessCount: group.length,
+        testSuccessCount: independent.length,
         explicitConfirmation: false,
       });
       const promotedAt = new Date();

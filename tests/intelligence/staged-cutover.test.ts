@@ -397,9 +397,6 @@ describe("Stage E — full, dry-run", () => {
     });
     expect(ledger.jobs).toContain(OUTREACH_JOB);
     expect(ledger.jobs).toContain(SAFE_JOB);
-    // Mail is SEO-Bot's own act, so it is the one that reads as executed.
-    expect([...ledger.actionLogStatuses].sort()).toEqual(["auto_executed", "pending_approval"]);
-    expect(ledger.outcomes).toBe(1);
   });
 
   it("reaches the live-site write job through no combination of flags", async () => {

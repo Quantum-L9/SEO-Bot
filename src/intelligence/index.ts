@@ -33,6 +33,7 @@ import { refreshMaterializedViews } from "../reporting/refresh.js";
 import {
   assertLifecycleConfig,
   expireStaleOpportunities,
+  queueApprovedFollowUps,
   sweepApprovedActions,
 } from "./lifecycle.js";
 import { resolveCapabilities } from "./mode.js";
@@ -124,10 +125,9 @@ export function registerIntelligenceHandlers(scheduler: Scheduler): void {
     enabled: capabilities.reason,
   });
 
-  // Hourly, not daily. An operator who approves a CRITICAL action at 09:00
-  // should not wait until the next overnight pass for its measurement window to
-  // open — the baseline is anchored to the approval instant either way, but the
-  // follow-up job that gathers the "after" data would sit unqueued all day.
+  // Hourly, not daily. An operator who approves an action at 09:00 should not
+  // wait until the next overnight pass for the job that prepares it. A release is
+  // measured from its own instant whenever the sweep notices it.
   scheduler.registerDefinition({
     name: INTELLIGENCE_JOBS.lifecycleSweep,
     module: "intelligence",
@@ -209,13 +209,19 @@ export function registerIntelligenceHandlers(scheduler: Scheduler): void {
   });
 
   scheduler.registerHandler(INTELLIGENCE_JOBS.lifecycleSweep, async () => {
-    const pickups = await sweepApprovedActions(scheduler);
+    // Preparation first: it is wanted on approval, measurement only on release.
+    const followUps = await queueApprovedFollowUps(scheduler);
+    const pickups = await sweepApprovedActions();
     // Expiry is a bounded, idempotent UPDATE, so running it beside the pickup
     // costs nothing and keeps the whole lifecycle in one place rather than
     // splitting it across two jobs with two failure modes.
     const expired = await expireStaleOpportunities();
     logger.info(
-      { approvedPickups: pickups.length, expiredOpportunities: expired },
+      {
+        followUpsQueued: followUps,
+        releasedPickups: pickups.length,
+        expiredOpportunities: expired,
+      },
       "Lifecycle sweep completed",
     );
   });

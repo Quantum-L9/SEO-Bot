@@ -75,7 +75,7 @@ outreach-remedy opportunity.
 | `off` | no | no | no | no |
 | `observe` | yes | no | no | no |
 | `recommend` | yes | yes (all `pending_approval`) | no | no |
-| `route_safe` | yes | yes (mixed) | non-outreach only | no |
+| `route_safe` | yes | yes (all `pending_approval`) | non-outreach only | no |
 | `route_llm` | yes | yes | non-outreach only | ranking only |
 | `full` | yes | yes | + outreach **only with its flag** | ranking only |
 
