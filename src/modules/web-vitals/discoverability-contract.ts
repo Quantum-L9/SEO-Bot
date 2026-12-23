@@ -16,9 +16,10 @@
  * version, schema-invalid, or missing a check this verifier implements) raises
  * `DiscoverabilityContractUnavailableError`: the verifier fails closed.
  *
- * Versions 1.1.0 and 1.2.0 are accepted, nothing else. 1.2.0 adds the seven
- * transport ids SEO-Bot's transport surveillance module (#213) evaluates, two
- * of them surveillance-mode, and a `transport` threshold block. Every check id
+ * Versions 1.1.0, 1.2.0 and 1.3.0 are accepted, nothing else. 1.2.0 adds the
+ * seven transport ids SEO-Bot's transport surveillance module (#213) evaluates,
+ * two of them surveillance-mode, and a `transport` threshold block. 1.3.0 makes
+ * `transport.hsts` required instead of record-only. Every check id
  * a contract declares must be one this verifier implements or maps to that
  * module; any other id fails closed with `DiscoverabilityContractUnmappedCheckError`,
  * never a silent not-run (campaign 10, contract 1.2.0 adoption).
@@ -39,10 +40,23 @@ export const CONTRACT_SCHEMA_ID = "l9.discoverability-check-contract/v1";
  * its `protected.kept` let noindex count as access protection, which operator
  * acceptance rejected; 1.1.0 splits it into `protected.access_denied` and
  * `protected.not_listed` and adds `noindex.respected`. 1.2.0 adds the transport
- * ids. Any other version (a later minor included) may change what an id means,
- * so the loader fails closed instead of reporting under criteria it never read.
+ * ids. 1.3.0 changes one criterion: `transport.hsts` fails without a max-age of
+ * at least one year. Any other version (a later minor included) may change what
+ * an id means, so the loader fails closed instead of reporting under criteria it
+ * never read.
  */
-export const SUPPORTED_CONTRACT_VERSIONS = ["1.1.0", "1.2.0"] as const;
+export const SUPPORTED_CONTRACT_VERSIONS = ["1.1.0", "1.2.0", "1.3.0"] as const;
+
+/**
+ * The shortest HSTS max-age, in seconds, `transport.hsts` accepts per contract
+ * version; null is record-only. The contract states the number only in the
+ * check's requirement prose, not in its `transport` block, so it is pinned here
+ * to the exact version that carries it. A new version must declare its own.
+ */
+const HSTS_MIN_MAX_AGE_SECONDS: Record<
+  (typeof SUPPORTED_CONTRACT_VERSIONS)[number],
+  number | null
+> = { "1.1.0": null, "1.2.0": null, "1.3.0": 31_536_000 };
 
 /** Transport ids a contract may declare: each maps to the transport surveillance module. */
 export const MAPPED_TRANSPORT_CHECK_IDS: readonly TransportCheckId[] =
@@ -177,6 +191,14 @@ export function contractTransportChecks(
   );
 }
 
+/** The HSTS max-age the contract requires, or null when it only records the header. */
+export function contractHstsMinMaxAge(
+  contract: Pick<DiscoverabilityContract, "version">,
+): number | null {
+  const byVersion: Record<string, number | null | undefined> = HSTS_MIN_MAX_AGE_SECONDS;
+  return byVersion[contract.version] ?? null;
+}
+
 export class DiscoverabilityContractUnavailableError extends Error {
   readonly code: string = "DISCOVERABILITY_CONTRACT_UNAVAILABLE";
 
@@ -210,7 +232,8 @@ export class DiscoverabilityContractUnmappedCheckError extends DiscoverabilityCo
  * Every structural rule a parsed contract must meet beyond its schema: no
  * unmapped id; a declared transport check has the transport block, with
  * redirect rules the transport module applies; a surveillance-mode id is one
- * the module evaluates with its history. Throws by name.
+ * the module evaluates with its history; a version that requires HSTS declares
+ * its check, or the report could pass while the transport run fails. Throws by name.
  */
 export function assertContractMappable(
   contract: DiscoverabilityContract,
@@ -219,6 +242,12 @@ export function assertContractMappable(
   const unmapped = unmappedChecks(contract);
   if (unmapped.length > 0) throw new DiscoverabilityContractUnmappedCheckError(source, unmapped);
   const transport = contractTransportChecks(contract);
+  if (contractHstsMinMaxAge(contract) !== null && !transport.has(TRANSPORT_CHECK_IDS.hsts)) {
+    throw new DiscoverabilityContractUnavailableError(
+      source,
+      `version ${contract.version} requires HSTS but declares no ${TRANSPORT_CHECK_IDS.hsts} check`,
+    );
+  }
   if (transport.size === 0) return;
   for (const [id, { surveillance }] of transport) {
     if (surveillance && !STATEFUL_TRANSPORT_IDS.has(id)) {
