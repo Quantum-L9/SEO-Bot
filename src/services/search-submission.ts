@@ -25,8 +25,12 @@
  * (ADR-0009). Nothing here logs a credential.
  */
 
-import { createSign } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import {
+  GOOGLE_TOKEN_URL,
+  googleAuthorizationHeader,
+  SEARCH_CONSOLE_API,
+  SEARCH_CONSOLE_SCOPE,
+} from "./google-service-account.js";
 import { guardedFetch, type HostLookup, hostSet } from "./outbound-guard.js";
 
 export type SubmissionMechanism = "indexnow" | "bing_webmaster" | "google_search_console_sitemaps";
@@ -77,9 +81,6 @@ export interface SubmissionDeps {
 }
 
 const BING_SUBMIT_URL = "https://ssl.bing.com/webmaster/api.svc/json/SubmitUrl";
-const GSC_API = "https://www.googleapis.com/webmasters/v3/sites";
-const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters";
 const INDEXNOW_KEY_PATTERN = /^[A-Za-z0-9-]{8,128}$/;
 
 function isDryRun(config: SubmissionConfig): boolean {
@@ -212,63 +213,19 @@ export class BingWebmasterAdapter extends BaseAdapter {
   }
 }
 
-interface ServiceAccount {
-  client_email: string;
-  private_key: string;
-}
-
-/** GOOGLE_SERVICE_ACCOUNT_JSON holds the key inline or names a file (see .env.example). */
-async function loadServiceAccount(
-  raw: string | undefined,
-  readFileImpl: (path: string) => Promise<string>,
-): Promise<ServiceAccount> {
-  if (!raw) throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON is not configured");
-  const text = raw.trim().startsWith("{") ? raw : await readFileImpl(raw);
-  let parsed: Partial<ServiceAccount>;
-  try {
-    parsed = JSON.parse(text) as Partial<ServiceAccount>;
-  } catch {
-    // never echo the credential: report only that it is unusable
-    throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON");
-  }
-  if (typeof parsed.client_email !== "string" || typeof parsed.private_key !== "string") {
-    throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON is not a service account key");
-  }
-  return { client_email: parsed.client_email, private_key: parsed.private_key };
-}
-
-const base64url = (value: string | Buffer) => Buffer.from(value).toString("base64url");
-
-/** Signs the RS256 service-account assertion (Google OAuth 2.0 for server-to-server). */
-export function signServiceAccountAssertion(account: ServiceAccount, nowSeconds: number): string {
-  const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claims = base64url(
-    JSON.stringify({
-      iss: account.client_email,
-      scope: GSC_SCOPE,
-      aud: GOOGLE_TOKEN_URL,
-      iat: nowSeconds,
-      exp: nowSeconds + 3600,
-    }),
-  );
-  const signer = createSign("RSA-SHA256");
-  signer.update(`${header}.${claims}`);
-  return `${header}.${claims}.${base64url(signer.sign(account.private_key))}`;
-}
-
 export class GoogleSearchConsoleSitemapAdapter extends BaseAdapter {
   readonly mechanism = "google_search_console_sitemaps" as const;
 
   protected destinationHosts(): string[] {
-    return [new URL(GSC_API).hostname, new URL(GOOGLE_TOKEN_URL).hostname];
+    return [new URL(SEARCH_CONSOLE_API).hostname, new URL(GOOGLE_TOKEN_URL).hostname];
   }
   private readonly now: () => Date;
-  private readonly readFileImpl: (path: string) => Promise<string>;
+  private readonly readFileImpl: ((path: string) => Promise<string>) | undefined;
 
   constructor(config: SubmissionConfig, deps: SubmissionDeps = {}) {
     super(config, deps);
     this.now = deps.now ?? (() => new Date());
-    this.readFileImpl = deps.readFileImpl ?? ((p: string) => readFile(p, "utf8"));
+    this.readFileImpl = deps.readFileImpl;
   }
 
   missingConfiguration(): string[] {
@@ -278,30 +235,18 @@ export class GoogleSearchConsoleSitemapAdapter extends BaseAdapter {
   protected plan(request: SubmissionRequest): PlannedCall[] {
     if (!request.sitemapUrl) return [];
     const property = request.searchConsoleProperty ?? `${new URL(request.siteUrl).origin}/`;
-    const url = `${GSC_API}/${encodeURIComponent(property)}/sitemaps/${encodeURIComponent(request.sitemapUrl)}`;
+    const url = `${SEARCH_CONSOLE_API}/${encodeURIComponent(property)}/sitemaps/${encodeURIComponent(request.sitemapUrl)}`;
     return [{ method: "PUT", url }];
   }
 
-  protected override async headers(): Promise<Record<string, string>> {
-    const account = await loadServiceAccount(
-      this.config.GOOGLE_SERVICE_ACCOUNT_JSON,
-      this.readFileImpl,
-    );
-    const assertion = signServiceAccountAssertion(account, Math.floor(this.now().getTime() / 1000));
-    const res = await this.send(GOOGLE_TOKEN_URL, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        assertion,
-      }).toString(),
-      signal: AbortSignal.timeout(30_000),
+  protected override headers(): Promise<Record<string, string>> {
+    return googleAuthorizationHeader({
+      serviceAccountJson: this.config.GOOGLE_SERVICE_ACCOUNT_JSON,
+      scope: SEARCH_CONSOLE_SCOPE,
+      now: this.now(),
+      send: (url, init) => this.send(url, init),
+      readFileImpl: this.readFileImpl,
     });
-    if (!res.ok) throw new Error(`token exchange returned HTTP ${res.status}`);
-    const token = (await res.json()) as { access_token?: unknown };
-    if (typeof token.access_token !== "string")
-      throw new Error("token exchange returned no access_token");
-    return { authorization: `Bearer ${token.access_token}` };
   }
 }
 
