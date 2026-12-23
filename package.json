@@ -82,6 +82,9 @@
     "node": ">=22.0.0"
   },
   "overrides": {
+    "@infisical/sdk": {
+      "zod": "$zod"
+    },
     "@quantum-l9/graphiti-memory-client": "file:packages/graphiti-memory-client",
     "@quantum-l9/infisical-config": "file:packages/infisical-config"
   }
