@@ -209,6 +209,9 @@ function buildClientConfig(
     ...(analytics
       ? { analytics_mapping: { status: analytics, contractId: contract.contract_id } }
       : {}),
+    // Kept once written. The insight report is paid, and a project that a release
+    // filled in must not start it (behavior-intelligence/index.ts).
+    ...(analytics === "stored" ? { posthog_project_from_handoff: true } : {}),
     canonicalClientId: contract.client.id,
     targetKeywords: contract.seo.target_keywords.map((item) => ({
       keyword: item.keyword,

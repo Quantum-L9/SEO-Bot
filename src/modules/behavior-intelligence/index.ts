@@ -189,17 +189,22 @@ async function generateInsights(job: Job): Promise<void> {
 
   const db = getDb();
 
-  // A paid call. Reading clients with the shared key gave many more of them the
-  // data this report needs, and that alone must not start buying it for them.
+  // A paid call. Reading clients with the shared key, and filling in a project id
+  // from a release, gave many more of them the data this report needs. Neither may
+  // start buying it: only a client an operator set up with both gets it by default.
   const [client] = await db
-    .select({ posthogApiKey: schema.clients.posthogApiKey })
+    .select({ posthogApiKey: schema.clients.posthogApiKey, config: schema.clients.config })
     .from(schema.clients)
     .where(eq(schema.clients.id, clientId))
     .limit(1);
-  if (!client?.posthogApiKey?.trim() && !getConfig().BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED) {
+  const filledIn =
+    (client?.config as { posthog_project_from_handoff?: unknown } | null | undefined)
+      ?.posthog_project_from_handoff === true;
+  const setUpByOperator = Boolean(client?.posthogApiKey?.trim()) && !filledIn;
+  if (!setUpByOperator && !getConfig().BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED) {
     logger.info(
       { clientId, clientDomain },
-      "Behavior insights skipped: the client has no PostHog key of its own and BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED is off",
+      "Behavior insights skipped: no operator set this client up with its own PostHog key and project, and BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED is off",
     );
     return;
   }

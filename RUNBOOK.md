@@ -603,7 +603,7 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `HUNTER_API_KEY` | No | Email extraction for link building |
 | `POSTHOG_API_URL` | Yes | Self-hosted PostHog base URL (Query API) |
 | `POSTHOG_PERSONAL_API_KEY` | Yes | Shared PostHog **personal** key (`phx_*`) for HogQL / Query API |
-| `BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED` | No | Default off (`true`/`1` to enable). **Paid when on:** one LLM call per client and week for the behavior report of clients without a PostHog key of their own. Their free data pull runs either way, and a client with its own key gets the report either way. A skipped report logs one line naming this setting. `DAILY_SPEND_CAP=0` stops all of them |
+| `BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED` | No | Default off (`true`/`1` to enable). **Paid when on:** one LLM call per client and week for the behavior report of clients without a PostHog key of their own. Their free data pull runs either way, and a client with its own key gets the report either way, unless a release and not an operator filled in its PostHog project id. A skipped report logs one line naming this setting. `DAILY_SPEND_CAP=0` stops all of them |
 | `NODE_AUTH_TOKEN` | Dev/agent | GitHub Packages token for `@quantum-l9/*` (see below) |
 | `SMTP_HOST` | No | Notification delivery |
 | `SMTP_USER` | No | Notification delivery |

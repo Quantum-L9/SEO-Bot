@@ -162,7 +162,8 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         metadata: {
           proposalOnly: true,
           keyword: "roof repair",
-          clientUrl: "https://acme.example/roofing/",
+          // A row of another site names its page by path: this URL is acme's.
+          clientUrl: values.clientId ? "/roofing/" : "https://acme.example/roofing/",
           proposedValue: "Best roofer",
           ...metadata,
         },
@@ -847,6 +848,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       let row = await configOf();
       expect(row.posthogProjectId).toBe("12345");
       expect(row.config.analytics_mapping).toMatchObject({ status: "stored" });
+      expect(row.config.posthog_project_from_handoff).toBe(true);
 
       await register(handoff({ build: "b2", readyAt: T2, analytics: analytics("12345") }));
       expect((await configOf()).config.analytics_mapping).toMatchObject({ status: "matches" });
@@ -856,6 +858,8 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       expect(row.posthogProjectId).toBe("12345");
       expect(row.config.analytics_mapping).toMatchObject({ status: "conflict" });
       expect(JSON.stringify(row.config)).not.toContain("evil.example");
+      // Later releases keep the note: the paid report still has no operator behind it.
+      expect(row.config.posthog_project_from_handoff).toBe(true);
       const page = await app.inject({
         method: "GET",
         url: `/dashboard/${acme}`,

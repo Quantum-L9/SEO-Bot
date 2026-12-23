@@ -88,10 +88,24 @@ describe("buildImprovementProposal", () => {
     const proposal = buildImprovementProposal(row({ domain: "https://WWW.Acme.example/" }), "acme");
     expect(proposal.site).toBe("acme.example");
     expect(proposal.integrity.payload_digest).toBe(digestOf(row()));
-    expect(digestOf(row({ domain: "acme-roofs.example" }))).not.toBe(digestOf(row()));
+    const byPath = { clientUrl: "/roofing" };
+    expect(digestOf(row({ domain: "acme-roofs.example" }, byPath))).not.toBe(
+      digestOf(row({}, byPath)),
+    );
     expect(unsealableReason(row({ domain: "localhost" }), "acme")).toBe(
       "its client's domain is not a host name",
     );
+  });
+
+  it("refuses a page of another host, because only its path would travel", () => {
+    const at = (clientUrl: string) => unsealableReason(row({}, { clientUrl }), "acme");
+    expect(at("https://rival.example/roofing")).toBe("its page is on another host than the site");
+    expect(at("https://blog.acme.example/roofing")).toBe(
+      "its page is on another host than the site",
+    );
+    for (const own of ["https://www.acme.example/roofing", "HTTPS://ACME.example/roofing", "/r"]) {
+      expect(at(own)).toBeNull();
+    }
   });
 
   it("binds the client", () => {

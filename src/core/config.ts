@@ -62,7 +62,8 @@ const envSchema = z.object({
   // Paid work: the weekly behavior report (one LLM call per client and week) for
   // clients without a PostHog key of their own, whose data is read with the shared
   // key. Their free data pull runs either way. A client with its own key gets the
-  // report whatever this says. Off unless "true" or "1".
+  // report whatever this says, unless a release filled in its project id. Off
+  // unless "true" or "1".
   BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED: z.preprocess(
     blankToUndefined,
     z

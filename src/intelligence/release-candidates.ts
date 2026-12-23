@@ -179,6 +179,10 @@ export function buildImprovementProposal(
   put("selected_option", selectedOptionText(row));
 
   const page = text(metadata.clientUrl) ?? text(metadata.target_url);
+  // Only the path travels, so a page of another host would be read as this site's.
+  if (page && /^[a-z][a-z0-9+.-]*:\/\//i.test(page) && bareHost(page) !== site) {
+    throw new Error("its page is on another host than the site");
+  }
   const keyword = text(
     boundedUntrustedText(
       text(metadata.keyword) ?? text(metadata.target_keyword) ?? "",

@@ -346,10 +346,22 @@ describe("approvals page — proposal-only records", () => {
     expect(html).toContain("was already queued when this was proposed");
   });
 
+  const ROW = "00000000-0000-4000-8000-000000000001";
+
+  it.each(["approve", "reject", "withdraw-acceptance", "withdraw-release"])(
+    "answers %s with a plain refusal when the id names no action",
+    async (verb) => {
+      const res = await app.inject({ method: "POST", url: `/dashboard/${verb}/not-an-id` });
+      expect(res.statusCode).toBe(409);
+      expect(res.body).toContain("Nothing was changed");
+      expect(dbResults.updates).toEqual([]);
+    },
+  );
+
   it("records the acceptance when the form is posted", async () => {
     const res = await app.inject({
       method: "POST",
-      url: "/dashboard/approve/p1",
+      url: `/dashboard/approve/${ROW}`,
       headers: { "content-type": "application/x-www-form-urlencoded" },
       payload: "",
     });
@@ -362,7 +374,7 @@ describe("approvals page — proposal-only records", () => {
   it.each(["approve", "reject"])("says so when %s finds the row already decided", async (verb) => {
     dbResults.updated = [];
     try {
-      const res = await app.inject({ method: "POST", url: `/dashboard/${verb}/p1` });
+      const res = await app.inject({ method: "POST", url: `/dashboard/${verb}/${ROW}` });
       expect(res.statusCode).toBe(409);
       expect(res.body).toContain("no longer pending");
     } finally {

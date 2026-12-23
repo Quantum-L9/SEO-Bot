@@ -117,6 +117,15 @@ describe("behavior:generate-insights", () => {
     expect(namesSetting()).toBe(0);
   });
 
+  it("buys nothing when a release, not an operator, filled in the project id", async () => {
+    state.client.posthogApiKey = "phc_own";
+    state.client.config = { posthog_project_from_handoff: true };
+    await week();
+    expect(state.engagement).toHaveLength(3);
+    expect(state.llmCalls).toBe(0);
+    expect(namesSetting()).toBe(1);
+  });
+
   it("runs for the others once the setting is on", async () => {
     state.config[SETTING] = true;
     await week();

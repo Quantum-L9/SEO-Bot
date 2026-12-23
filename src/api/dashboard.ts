@@ -378,6 +378,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       const db = getDb();
       const { id } = request.params;
       const { option } = request.body ?? {};
+      if (!UUID.test(id)) return refuse(reply, ALREADY_DECIDED);
 
       // Only a pending row: a decision already made, or a release already recorded
       // on it, must not be overwritten by a page somebody left open.
@@ -406,6 +407,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       const db = getDb();
       const { id } = request.params;
       const { reason } = request.body ?? {};
+      if (!UUID.test(id)) return refuse(reply, ALREADY_DECIDED);
 
       const decided = await db
         .update(schema.actionLog)
@@ -427,7 +429,8 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>(
     "/dashboard/withdraw-acceptance/:id",
     async (request, reply) => {
-      if (await withdrawAcceptance(request.params.id, OPERATOR)) {
+      const { id } = request.params;
+      if (UUID.test(id) && (await withdrawAcceptance(id, OPERATOR))) {
         return reply.redirect("/dashboard/approvals");
       }
       return refuse(
@@ -440,7 +443,10 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>(
     "/dashboard/withdraw-release/:id",
     async (request, reply) => {
-      const result = await withdrawRelease(request.params.id, OPERATOR);
+      const { id } = request.params;
+      const result = UUID.test(id)
+        ? await withdrawRelease(id, OPERATOR)
+        : ({ status: "not_released" } as const);
       if (result.status === "withdrawn") return reply.redirect("/dashboard/approvals");
       return refuse(
         reply,
@@ -451,6 +457,9 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
     },
   );
 }
+
+/** An id of any other shape names no action, and the database would answer it with an error. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Who the dashboard records: it has one shared operator login. */
 const OPERATOR = "operator-dashboard";
