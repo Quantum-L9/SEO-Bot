@@ -232,7 +232,8 @@ export class DiscoverabilityContractUnmappedCheckError extends DiscoverabilityCo
  * Every structural rule a parsed contract must meet beyond its schema: no
  * unmapped id; a declared transport check has the transport block, with
  * redirect rules the transport module applies; a surveillance-mode id is one
- * the module evaluates with its history. Throws by name.
+ * the module evaluates with its history; a version that requires HSTS declares
+ * its check, or the report could pass while the transport run fails. Throws by name.
  */
 export function assertContractMappable(
   contract: DiscoverabilityContract,
@@ -241,6 +242,12 @@ export function assertContractMappable(
   const unmapped = unmappedChecks(contract);
   if (unmapped.length > 0) throw new DiscoverabilityContractUnmappedCheckError(source, unmapped);
   const transport = contractTransportChecks(contract);
+  if (contractHstsMinMaxAge(contract) !== null && !transport.has(TRANSPORT_CHECK_IDS.hsts)) {
+    throw new DiscoverabilityContractUnavailableError(
+      source,
+      `version ${contract.version} requires HSTS but declares no ${TRANSPORT_CHECK_IDS.hsts} check`,
+    );
+  }
   if (transport.size === 0) return;
   for (const [id, { surveillance }] of transport) {
     if (surveillance && !STATEFUL_TRANSPORT_IDS.has(id)) {

@@ -18,14 +18,26 @@ import type { Server } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+const hoisted = vi.hoisted(() => ({
+  sendAlert: vi.fn(async (_alert: unknown) => undefined),
+  contractSource: "",
+}));
 vi.mock("../../../src/services/notifications.js", () => ({
-  getNotificationService: () => ({ sendAlert: vi.fn(async () => undefined) }),
+  getNotificationService: () => ({ sendAlert: hoisted.sendAlert }),
 }));
 vi.mock("../../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-vi.mock("../../../src/core/config.js", () => ({ getConfig: () => ({}) }));
+vi.mock("../../../src/core/config.js", () => ({
+  getConfig: () => ({
+    DISCOVERABILITY_CONTRACT_SOURCE: hoisted.contractSource,
+    SEARCH_SUBMISSION_DRY_RUN: true,
+    SEARCH_SUBMISSION_MAX_URLS: 100,
+  }),
+}));
 
+import type { Job } from "bullmq";
+import { submitVerifiedSite } from "../../../src/modules/serp-intelligence/discoverability-monitor.js";
 import {
   DiscoverabilityContractUnavailableError,
   loadDiscoverabilityContract,
@@ -36,6 +48,7 @@ import {
   verifyDiscoverability,
 } from "../../../src/modules/web-vitals/discoverability-verifier.js";
 import { TRANSPORT_CHECK_IDS } from "../../../src/modules/web-vitals/transport-checks.js";
+import { InMemorySubmissionReceiptStore } from "../../../src/services/submission-ledger.js";
 import { fakeFetch, goodSite, ORIGIN, page, type SiteMap, siteSpec } from "./fake-site.js";
 import { days, loopbackLookup, sniServer, type TestCa, TestPki } from "./test-pki.js";
 
@@ -85,14 +98,16 @@ function siteWithHsts(hsts: string | null): SiteMap {
   };
 }
 
+const verifierDeps = (hsts: string | null) => ({
+  fetchImpl: fakeFetch(siteWithHsts(hsts)),
+  lookup: loopbackLookup,
+  allowLoopback: true,
+  transport: { tlsPort: port, trustedCa: [ca.cert] },
+});
+
 async function verify(version: string, hsts: string | null): Promise<DiscoverabilityReport> {
   const contract = await loadDiscoverabilityContract(contractPath(version));
-  return verifyDiscoverability(contract, siteSpec({ aliases: [APEX] }), {
-    fetchImpl: fakeFetch(siteWithHsts(hsts)),
-    lookup: loopbackLookup,
-    allowLoopback: true,
-    transport: { tlsPort: port, trustedCa: [ca.cert] },
-  });
+  return verifyDiscoverability(contract, siteSpec({ aliases: [APEX] }), verifierDeps(hsts));
 }
 
 describe("vendored 1.3.0 contract fixture", () => {
@@ -138,6 +153,55 @@ describe("loader", () => {
       );
     });
   }
+
+  it("refuses a 1.3.0 document that does not declare the check it requires", () => {
+    const doc = contractDoc("1.3.0");
+    const checks = doc.checks.filter((c) => c.id !== TRANSPORT_CHECK_IDS.hsts);
+    expect(() => parseDiscoverabilityContract(JSON.stringify({ ...doc, checks }), "test")).toThrow(
+      /requires HSTS but declares no transport\.hsts check/,
+    );
+  });
+});
+
+describe("search submission under 1.3.0", () => {
+  async function submit(hsts: string | null) {
+    hoisted.sendAlert.mockClear();
+    hoisted.contractSource = contractPath("1.3.0");
+    const adapter = {
+      mechanism: "indexnow" as const,
+      missingConfiguration: () => [],
+      submit: vi.fn(async () => ({
+        mechanism: "indexnow" as const,
+        status: "submitted" as const,
+        responses: [200],
+      })),
+    };
+    const store = new InMemorySubmissionReceiptStore();
+    const discoverability = { ...siteSpec({ aliases: [APEX] }), capabilities: { submit: true } };
+    const data = { clientId: "c1", clientDomain: APEX, clientConfig: { discoverability } };
+    await submitVerifiedSite({ data } as unknown as Job, {
+      store,
+      adapters: [adapter],
+      verifier: verifierDeps(hsts),
+    });
+    return { adapter, store };
+  }
+
+  it("a site with valid HSTS is submitted", async () => {
+    const { adapter, store } = await submit(ONE_YEAR);
+    expect(adapter.submit).toHaveBeenCalledTimes(1);
+    expect(store.receipts).toHaveLength(1);
+    expect(hoisted.sendAlert).not.toHaveBeenCalled();
+  });
+
+  it("a site without HSTS is not submitted, and the operator is alerted", async () => {
+    const { adapter, store } = await submit(null);
+    expect(adapter.submit).not.toHaveBeenCalled();
+    expect(store.receipts).toHaveLength(0);
+    expect(hoisted.sendAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: "critical" }),
+    );
+  });
 });
 
 describe("transport.hsts is required under 1.3.0", () => {

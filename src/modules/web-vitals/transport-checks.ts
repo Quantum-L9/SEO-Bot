@@ -577,10 +577,11 @@ const HSTS_DIRECTIVE = /^([\w!#$%&'*+.^`|~-]+)(?:\s*=\s*(?:"([^"]*)"|([\w!#$%&'*
 
 /**
  * The max-age of a Strict-Transport-Security value, or null when the value
- * breaks the RFC 6797 §6.1 grammar, which a browser answers by ignoring the
- * header: directives separated by semicolons, each `name` or `name=value` with
+ * breaks the RFC 6797 §6.1 grammar: directives separated by semicolons, each `name` or `name=value` with
  * a token or quoted-string value, none repeated, max-age all digits. The same
- * reading as Website-Bot's validator, so both sides give one verdict.
+ * reading as Website-Bot's validator, so both sides give one verdict. Two header
+ * lines arrive joined with a comma and are refused too, although a browser
+ * processes the first (§8.1).
  */
 export function hstsMaxAge(value: string): number | null {
   const directives = new Map<string, string | undefined>();
@@ -600,7 +601,7 @@ function hstsDefect(value: string | null, minMaxAge: number): string | null {
   if (!value) return "HSTS absent: no Strict-Transport-Security header";
   const seconds = hstsMaxAge(value);
   if (seconds === null) {
-    return `Strict-Transport-Security has no single valid max-age; a browser ignores it: ${value}`;
+    return `Strict-Transport-Security has no single valid max-age: ${value}`;
   }
   if (seconds >= minMaxAge) return null;
   return `Strict-Transport-Security max-age ${seconds} is below ${minMaxAge}: ${value}`;
