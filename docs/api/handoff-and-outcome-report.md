@@ -111,5 +111,47 @@ reason.
 | `rankings` | `serp_rankings` | per keyword: latest position, start position (last check before the period, else first in it), `delta` (positive = up), status `ranking` / `not_in_results` / `no_data`; tracked keywords with no check are listed as `no_data` |
 | `coreWebVitals` | `web_vitals` | latest LCP/INP (ms) and CLS per URL × source × device, with the last pre-period measurement |
 | `aiCitations` | `aeo_citations` | checks, cited count, rate, per-platform split, per-query rows |
-| `leads` | — | always `no_data` today: SEO-Bot stores no form/lead events |
+| `searchConsole` | `search_console_daily` | clicks, impressions, CTR and impression-weighted position for the period and the equally long window before it, days covered, top 10 pages and queries |
+| `referringDomains` | `referring_domain_snapshots` | latest snapshot in the period, change since the last one before it (else the first in it), up to 26 snapshots of history |
+| `leads` | PostHog `lead_form_submitted`, read when the report is built | `formSubmitAttempts`, `pageviews`, `host`. Submit attempts seen in the browser, not leads received. `no_data` when no project is mapped, no query key is set, the query failed, or the host sent no event in the period |
 | `spend` | `llm_usage` | LLM USD by module; third-party API costs (DataForSEO, PageSpeed) are not metered per client |
+
+Lead form attempts count only the canonical event (the site also sends the legacy alias
+`form_submit` for the same submit) and only events whose `$host` is the client's domain or its
+`www.` form, so clients that share a PostHog project are never mixed.
+
+Apply migration 0007 before deploying this version: the report reads its tables.
+
+## 3. Search measurement jobs
+
+`src/modules/search-measurement/`. Both ship `enabled: false` in `src/core/scheduler.ts`, use no
+tokens, are not on the on-demand trigger list, and do nothing for a client whose switch in
+`clients.config.discoverability.capabilities` is not exactly `true`.
+
+| Job | Cron (UTC) | Capability | Cost | Stores |
+|---|---|---|---|---|
+| `serp:pull-search-console` | daily 11:00 | `search_performance` | free | `search_console_daily`: one row per client, property, day, dimension (`total`, `page`, `query`) and key |
+| `links:snapshot-referring-domains` | Sunday 12:00 | `referring_domains` | about $0.024 per client and week | `referring_domain_snapshots`: one row per client, domain and day |
+
+Search Console:
+
+- Auth is `GOOGLE_SERVICE_ACCOUNT_JSON` with the read-only scope. Add the service account's
+  e-mail as a user of the property (restricted is enough).
+- The property is `discoverability.search_console_property`, else the site spec's, else
+  `https://<origin>/`. For a domain property set `sc-domain:<domain>`.
+- Only finalized data is stored, 2-3 days late. Each run looks back 28 days and fetches only
+  the days not stored yet, so a late or failed day is picked up by a later run. A day without
+  data has no row; it is never stored as 0.
+- A refusal fails the job with a typed `SearchConsoleError` (`unauthorized`, `forbidden`,
+  `rate_limited`, …) that names the HTTP status and Google's reason, never the credential.
+
+Referring domains:
+
+- Every call is reserved in the spend ledger against the client's existing weekly and monthly
+  ceilings before it is sent. A refused reservation fails the job and sends nothing.
+- A snapshot less than 6 days old is not bought again, whatever retries or repeats the job.
+- A profile with every value 0 is not stored: the DataForSEO client reports a failed task the
+  same way. A missing backlink count is stored as null.
+
+To activate: apply migration 0007, set the capability on the client, then set `enabled: true` on
+the job in `src/core/scheduler.ts` and deploy.

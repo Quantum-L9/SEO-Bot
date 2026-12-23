@@ -20,6 +20,13 @@
  *     `null`, never 0.
  */
 
+import type { LeadAttemptsReading } from "../modules/behavior-intelligence/lead-attempts.js";
+import {
+  measurementEnabled,
+  REFERRING_DOMAINS_CAPABILITY,
+  SEARCH_PERFORMANCE_CAPABILITY,
+} from "../modules/search-measurement/client-config.js";
+
 export const OUTCOME_REPORT_SCHEMA = "l9.seo-bot.outcome-report.v1" as const;
 
 // ─── Input rows (shape of the stored observations) ───────────────────────────
@@ -64,6 +71,39 @@ export interface LlmUsageObservation {
   cost: number;
 }
 
+/** One stored Search Console day: the property's own total. */
+export interface SearchConsoleTotal {
+  /** Pacific Time day, YYYY-MM-DD. */
+  date: string;
+  clicks: number;
+  impressions: number;
+  position: number;
+}
+
+/** A page or query summed over the period's stored days. */
+export interface SearchConsoleKeyTotal {
+  key: string;
+  clicks: number;
+  impressions: number;
+  /** Impression-weighted. Null without an impression. */
+  position: number | null;
+}
+
+export interface SearchConsoleObservations {
+  property: string;
+  /** Days of the period and of the equally long window before it. */
+  totals: SearchConsoleTotal[];
+  topPages: SearchConsoleKeyTotal[];
+  topQueries: SearchConsoleKeyTotal[];
+}
+
+export interface ReferringDomainObservation {
+  /** UTC day, YYYY-MM-DD. */
+  snapshotDate: string;
+  referringDomains: number;
+  backlinks: number | null;
+}
+
 export interface OutcomeReportInput {
   client: ReportClient;
   period: { from: Date; to: Date };
@@ -76,6 +116,13 @@ export interface OutcomeReportInput {
   vitalsBefore: VitalsObservation[];
   citations: CitationObservation[];
   llmUsage: LlmUsageObservation[];
+  leadAttempts: LeadAttemptsReading;
+  searchConsole: SearchConsoleObservations;
+  referringDomains: {
+    target: string | null;
+    /** Up to the end of the period, earlier snapshots included. */
+    snapshots: ReferringDomainObservation[];
+  };
 }
 
 // ─── Output ──────────────────────────────────────────────────────────────────
@@ -144,6 +191,49 @@ export interface SpendOutcome {
   byModule: Array<{ module: string; usd: number; calls: number }>;
 }
 
+export interface SearchTraffic {
+  days: number;
+  clicks: number;
+  impressions: number;
+  /** clicks ÷ impressions. Null without an impression. */
+  ctrPct: number | null;
+  /** Impression-weighted. Null without an impression. */
+  averagePosition: number | null;
+}
+
+export interface SearchKeyTraffic extends Omit<SearchTraffic, "days"> {
+  key: string;
+}
+
+export interface SearchConsoleOutcome {
+  property: string;
+  daysInPeriod: number;
+  lastDate: string;
+  current: SearchTraffic;
+  /** The equally long window before the period; null when no day of it is stored. */
+  previous: SearchTraffic | null;
+  topPages: SearchKeyTraffic[];
+  topQueries: SearchKeyTraffic[];
+}
+
+export interface ReferringDomainsOutcome {
+  target: string;
+  referringDomains: number;
+  backlinks: number | null;
+  snapshotDate: string;
+  /** Last snapshot before the period, else the first in it; null when there is only one. */
+  start: ReferringDomainObservation | null;
+  /** referringDomains − start.referringDomains. */
+  change: number | null;
+  history: ReferringDomainObservation[];
+}
+
+export interface LeadAttemptsOutcome {
+  formSubmitAttempts: number;
+  pageviews: number;
+  host: string;
+}
+
 export interface OutcomeReport {
   schema: typeof OUTCOME_REPORT_SCHEMA;
   client: { id: string; canonicalClientId: string | null; name: string; domain: string };
@@ -163,7 +253,9 @@ export interface OutcomeReport {
   }>;
   coreWebVitals: ReportSection<{ measurements: VitalsOutcome[] }>;
   aiCitations: ReportSection<CitationOutcome>;
-  leads: ReportSection<{ leads: number }>;
+  searchConsole: ReportSection<SearchConsoleOutcome>;
+  referringDomains: ReportSection<ReferringDomainsOutcome>;
+  leads: ReportSection<LeadAttemptsOutcome>;
   spend: ReportSection<SpendOutcome>;
 }
 
@@ -373,14 +465,151 @@ function citationsSection(input: OutcomeReportInput): OutcomeReport["aiCitations
   };
 }
 
-function leadsSection(): OutcomeReport["leads"] {
+const LEAD_NO_DATA: Record<Extract<LeadAttemptsReading, { status: "no_data" }>["reason"], string> =
+  {
+    project_not_mapped: "no PostHog project is mapped to this client.",
+    query_key_missing: "no PostHog query key is configured, so the events cannot be read.",
+    host_unknown: "the client has no usable domain to filter its own events by.",
+    query_failed: "the PostHog query failed when this report was built.",
+    no_events:
+      "PostHog holds no pageview and no form event for this client's host in this period, so tracking is not confirmed.",
+  };
+
+function leadsSection(input: OutcomeReportInput): OutcomeReport["leads"] {
+  const source = "PostHog event lead_form_submitted, sent by the site when a form is submitted";
+  const reading = input.leadAttempts;
+  if (reading.status === "no_data") {
+    return {
+      source,
+      status: "no_data",
+      note: `No data yet: ${LEAD_NO_DATA[reading.reason]}`,
+      data: null,
+    };
+  }
   return {
-    source: "PostHog / site form submissions",
-    status: "no_data",
+    source,
+    status: "ok",
     note:
-      "No data yet: SEO-Bot does not ingest form-submission or lead events. PostHog data stored " +
-      "here (page_engagement) is traffic and engagement aggregates only, so no lead count is reported.",
-    data: null,
+      "Counts submit attempts seen in the browser on the client's own host. It does not confirm that a " +
+      "form was accepted, delivered or a genuine enquiry, and visitors who block analytics are not counted.",
+    data: {
+      formSubmitAttempts: reading.attempts,
+      pageviews: reading.pageviews,
+      host: reading.host,
+    },
+  };
+}
+
+const isoDay = (date: Date) => date.toISOString().slice(0, 10);
+
+/** The calendar days [from, to) touches, both ends inclusive. */
+export function reportDays(period: { from: Date; to: Date }): {
+  first: string;
+  last: string;
+  count: number;
+} {
+  const first = isoDay(period.from);
+  const last = isoDay(new Date(period.to.getTime() - 1));
+  return { first, last, count: (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1 };
+}
+
+function rates(clicks: number, impressions: number, position: number | null) {
+  return {
+    clicks,
+    impressions,
+    ctrPct: impressions > 0 ? round((clicks / impressions) * 100, 2) : null,
+    averagePosition: position === null ? null : round(position, 1),
+  };
+}
+
+function searchTraffic(rows: SearchConsoleTotal[]): SearchTraffic {
+  const clicks = rows.reduce((sum, r) => sum + r.clicks, 0);
+  const impressions = rows.reduce((sum, r) => sum + r.impressions, 0);
+  const weighted = rows.reduce((sum, r) => sum + r.position * r.impressions, 0);
+  return {
+    days: rows.length,
+    ...rates(clicks, impressions, impressions > 0 ? weighted / impressions : null),
+  };
+}
+
+const keyTraffic = (row: SearchConsoleKeyTotal): SearchKeyTraffic => ({
+  key: row.key,
+  ...rates(row.clicks, row.impressions, row.position),
+});
+
+function searchConsoleSection(input: OutcomeReportInput): OutcomeReport["searchConsole"] {
+  const source =
+    "search_console_daily (Google Search Console, web search, finalized data; job serp:pull-search-console)";
+  const { property, totals, topPages, topQueries } = input.searchConsole;
+  const days = reportDays(input.period);
+  const current = totals.filter((t) => t.date >= days.first && t.date <= days.last);
+  if (current.length === 0) {
+    const enabled = measurementEnabled(input.client.config, SEARCH_PERFORMANCE_CAPABILITY);
+    return {
+      source,
+      status: "no_data",
+      note: enabled
+        ? `No data yet: no finalized Search Console day is stored for ${property} in this period. Google finalizes data 2-3 days late.`
+        : "No data yet: Search Console collection is not switched on for this client.",
+      data: null,
+    };
+  }
+  const before = totals.filter((t) => t.date < days.first);
+  const lastDate = current.reduce((last, t) => (t.date > last ? t.date : last), days.first);
+  return {
+    source,
+    status: "ok",
+    note:
+      `Covers ${current.length} of ${days.count} days (last stored day ${lastDate}); Google finalizes data 2-3 days late and ` +
+      "omits days without data. Days are Pacific Time. Page and query rows need not add up to the totals.",
+    data: {
+      property,
+      daysInPeriod: days.count,
+      lastDate,
+      current: searchTraffic(current),
+      previous: before.length > 0 ? searchTraffic(before) : null,
+      topPages: topPages.map(keyTraffic),
+      topQueries: topQueries.map(keyTraffic),
+    },
+  };
+}
+
+function referringDomainsSection(input: OutcomeReportInput): OutcomeReport["referringDomains"] {
+  const source =
+    "referring_domain_snapshots (DataForSEO backlinks summary; job links:snapshot-referring-domains)";
+  const { target } = input.referringDomains;
+  const days = reportDays(input.period);
+  const history = [...input.referringDomains.snapshots]
+    .filter((s) => s.snapshotDate <= days.last)
+    .sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate));
+  const current = history.filter((s) => s.snapshotDate >= days.first);
+  const latest = current[current.length - 1];
+  if (!target || !latest) {
+    const enabled = measurementEnabled(input.client.config, REFERRING_DOMAINS_CAPABILITY);
+    const last = history[history.length - 1];
+    return {
+      source,
+      status: "no_data",
+      note: enabled
+        ? `No data yet: no referring-domain snapshot was stored in this period${last ? ` (last one ${last.snapshotDate})` : ""}.`
+        : "No data yet: referring-domain snapshots are not switched on for this client.",
+      data: null,
+    };
+  }
+  const before = history.filter((s) => s.snapshotDate < days.first);
+  const start = before[before.length - 1] ?? (current.length > 1 ? current[0] : null) ?? null;
+  return {
+    source,
+    status: "ok",
+    data: {
+      target,
+      referringDomains: latest.referringDomains,
+      backlinks: latest.backlinks,
+      snapshotDate: latest.snapshotDate,
+      start,
+      change: start ? latest.referringDomains - start.referringDomains : null,
+      history,
+    },
   };
 }
 
@@ -436,9 +665,56 @@ export function buildOutcomeReport(input: OutcomeReportInput): OutcomeReport {
     rankings: rankingsSection(input),
     coreWebVitals: vitalsSection(input),
     aiCitations: citationsSection(input),
-    leads: leadsSection(),
+    searchConsole: searchConsoleSection(input),
+    referringDomains: referringDomainsSection(input),
+    leads: leadsSection(input),
     spend: spendSection(input),
   };
+}
+
+function searchKeyTable(title: string, rows: SearchKeyTraffic[]): string[] {
+  if (rows.length === 0) return [];
+  return [
+    `| ${title} | Clicks | Impressions | CTR (%) | Position |`,
+    "|---|---|---|---|---|",
+    ...rows.map(
+      (r) =>
+        // A query is free text typed by a stranger: it may not open a new cell or row.
+        `| ${r.key.replace(/\s+/g, " ").replace(/\|/g, "\\|")} | ${r.clicks} | ${r.impressions} | ${cell(r.ctrPct)} | ${cell(r.averagePosition)} |`,
+    ),
+    "",
+  ];
+}
+
+function searchConsoleLines(data: SearchConsoleOutcome): string[] {
+  const line = (label: string, t: SearchTraffic) =>
+    `| ${label} | ${t.days} | ${t.clicks} | ${t.impressions} | ${cell(t.ctrPct)} | ${cell(t.averagePosition)} |`;
+  return [
+    "| Window | Days with data | Clicks | Impressions | CTR (%) | Position |",
+    "|---|---|---|---|---|---|",
+    line("This period", data.current),
+    ...(data.previous ? [line("Previous period", data.previous)] : []),
+    "",
+    ...searchKeyTable("Page", data.topPages),
+    ...searchKeyTable("Query", data.topQueries),
+  ];
+}
+
+function referringDomainLines(data: ReferringDomainsOutcome): string[] {
+  const change =
+    data.start === null || data.change === null
+      ? "no earlier snapshot"
+      : `${data.change >= 0 ? "+" : ""}${data.change} since ${data.start.snapshotDate}`;
+  return [
+    `${data.referringDomains} referring domains on ${data.snapshotDate} (${change}).`,
+    "",
+    "| Snapshot | Referring domains | Backlinks |",
+    "|---|---|---|",
+    ...data.history.map(
+      (s) => `| ${s.snapshotDate} | ${s.referringDomains} | ${cell(s.backlinks)} |`,
+    ),
+    "",
+  ];
 }
 
 function cell(value: number | string | null | undefined): string {
@@ -516,8 +792,16 @@ export function renderOutcomeReportMarkdown(report: OutcomeReport): string {
     lines.push("");
   }
 
-  lines.push(...sectionHeader("Leads", report.leads));
-  if (report.leads.data) lines.push(`${report.leads.data.leads} leads.`, "");
+  lines.push(...sectionHeader("Google Search performance", report.searchConsole));
+  if (report.searchConsole.data) lines.push(...searchConsoleLines(report.searchConsole.data));
+
+  lines.push(...sectionHeader("Referring domains", report.referringDomains));
+  if (report.referringDomains.data)
+    lines.push(...referringDomainLines(report.referringDomains.data));
+
+  lines.push(...sectionHeader("Lead form submit attempts", report.leads));
+  if (report.leads.data)
+    lines.push(`Lead form submit attempts: ${report.leads.data.formSubmitAttempts}.`, "");
 
   lines.push(...sectionHeader("SEO-Bot spend", report.spend));
   const sp = report.spend.data;

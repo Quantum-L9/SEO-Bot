@@ -6,8 +6,9 @@
  */
 
 /**
- * Database side of the client outcome report: read the period's observations
- * (read-only, client-scoped) and persist / fetch weekly snapshots.
+ * Data side of the client outcome report: read the period's observations
+ * (read-only, client-scoped; lead form attempts come live from PostHog, the
+ * rest from the database) and persist / fetch weekly snapshots.
  *
  * Snapshots are stored as `job_executions` rows (`job_name =
  * reports:outcome-snapshot`, report in `metadata`). That table is already
@@ -16,19 +17,122 @@
  * for the same week finds the existing row and writes nothing.
  */
 
-import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, lte, sql } from "drizzle-orm";
+import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
+import {
+  type LeadAttemptsReading,
+  readLeadFormAttempts,
+} from "../modules/behavior-intelligence/lead-attempts.js";
+import { searchConsoleProperty } from "../modules/search-measurement/client-config.js";
+import { bareHost } from "../services/client-host.js";
 import {
   buildOutcomeReport,
   type OutcomeReport,
   type OutcomeReportInput,
   renderOutcomeReportMarkdown,
+  reportDays,
+  type SearchConsoleObservations,
 } from "./outcome-report.js";
 
 export const OUTCOME_SNAPSHOT_JOB = "reports:outcome-snapshot";
 
 /** Bound on pre-period rows read to find each series' starting point. */
 const BEFORE_LIMIT = 1000;
+/** Pages and queries listed in the Search Console section. */
+const SEARCH_TOP_LIMIT = 10;
+/** Weekly snapshots listed as referring-domain history: half a year. */
+const REFERRING_DOMAIN_HISTORY = 26;
+
+async function loadSearchConsole(
+  clientId: string,
+  property: string,
+  period: { from: Date; to: Date },
+): Promise<SearchConsoleObservations> {
+  const db = getDb();
+  const table = schema.searchConsoleDaily;
+  const days = reportDays(period);
+  const previousFirst = new Date(Date.parse(days.first) - days.count * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const scope = (dimension: string, first: string) =>
+    and(
+      eq(table.clientId, clientId),
+      eq(table.property, property),
+      eq(table.dimension, dimension),
+      gte(table.date, first),
+      lte(table.date, days.last),
+    );
+  const clicks = sql<number>`sum(${table.clicks})::int`;
+  const impressions = sql<number>`sum(${table.impressions})::int`;
+  const top = (dimension: "page" | "query") =>
+    db
+      .select({
+        key: table.key,
+        clicks,
+        impressions,
+        position: sql<
+          number | null
+        >`sum(${table.position} * ${table.impressions}) / nullif(sum(${table.impressions}), 0)`,
+      })
+      .from(table)
+      .where(scope(dimension, days.first))
+      .groupBy(table.key)
+      .orderBy(desc(clicks), desc(impressions), table.key)
+      .limit(SEARCH_TOP_LIMIT);
+  const [totals, topPages, topQueries] = await Promise.all([
+    db
+      .select({
+        date: table.date,
+        clicks: table.clicks,
+        impressions: table.impressions,
+        position: table.position,
+      })
+      .from(table)
+      .where(scope("total", previousFirst)),
+    top("page"),
+    top("query"),
+  ]);
+  return { property, totals, topPages, topQueries };
+}
+
+async function loadReferringDomains(
+  clientId: string,
+  domain: string,
+  period: { from: Date; to: Date },
+): Promise<OutcomeReportInput["referringDomains"]> {
+  const target = bareHost(domain);
+  if (!target) return { target, snapshots: [] };
+  const table = schema.referringDomainSnapshots;
+  const snapshots = await getDb()
+    .select({
+      snapshotDate: table.snapshotDate,
+      referringDomains: table.referringDomains,
+      backlinks: table.backlinks,
+    })
+    .from(table)
+    .where(
+      and(
+        eq(table.clientId, clientId),
+        eq(table.target, target),
+        lte(table.snapshotDate, reportDays(period).last),
+      ),
+    )
+    .orderBy(desc(table.snapshotDate))
+    .limit(REFERRING_DOMAIN_HISTORY);
+  return { target, snapshots };
+}
+
+function loadLeadAttempts(
+  client: { domain: string; posthogProjectId: string | null; posthogApiKey: string | null },
+  period: { from: Date; to: Date },
+): Promise<LeadAttemptsReading> {
+  const config = getConfig();
+  return readLeadFormAttempts(
+    { ...client, period },
+    { baseUrl: config.POSTHOG_API_URL, personalApiKey: config.POSTHOG_PERSONAL_API_KEY },
+  );
+}
 
 export async function loadOutcomeReportInput(
   clientId: string,
@@ -36,17 +140,21 @@ export async function loadOutcomeReportInput(
   now: Date = new Date(),
 ): Promise<OutcomeReportInput | null> {
   const db = getDb();
-  const [client] = await db
+  const [row] = await db
     .select({
       id: schema.clients.id,
       name: schema.clients.name,
       domain: schema.clients.domain,
       config: schema.clients.config,
+      posthogProjectId: schema.clients.posthogProjectId,
+      posthogApiKey: schema.clients.posthogApiKey,
     })
     .from(schema.clients)
     .where(eq(schema.clients.id, clientId))
     .limit(1);
-  if (!client) return null;
+  if (!row) return null;
+  // The PostHog key stays here: the report input carries only what is reported.
+  const { posthogProjectId, posthogApiKey, ...client } = row;
 
   const { from, to } = period;
   const rankingColumns = {
@@ -67,7 +175,17 @@ export async function loadOutcomeReportInput(
     measuredAt: schema.webVitals.measuredAt,
   };
 
-  const [rankings, rankingsBefore, vitals, vitalsBefore, citations, llmUsage] = await Promise.all([
+  const [
+    rankings,
+    rankingsBefore,
+    vitals,
+    vitalsBefore,
+    citations,
+    llmUsage,
+    searchConsole,
+    referringDomains,
+    leadAttempts,
+  ] = await Promise.all([
     db
       .select(rankingColumns)
       .from(schema.serpRankings)
@@ -129,6 +247,9 @@ export async function loadOutcomeReportInput(
           lt(schema.llmUsage.timestamp, to),
         ),
       ),
+    loadSearchConsole(clientId, searchConsoleProperty(client.domain, client.config), period),
+    loadReferringDomains(clientId, client.domain, period),
+    loadLeadAttempts({ domain: client.domain, posthogProjectId, posthogApiKey }, period),
   ]);
 
   return {
@@ -141,6 +262,9 @@ export async function loadOutcomeReportInput(
     vitalsBefore,
     citations,
     llmUsage,
+    searchConsole,
+    referringDomains,
+    leadAttempts,
   };
 }
 
