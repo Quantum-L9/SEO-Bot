@@ -21,6 +21,11 @@ export interface ImprovementProposalV1 {
   proposal_id: string;
   /** The client id both bots use, not SEO-Bot's database id. */
   client_id: string;
+  /**
+   * Bare host of the site it is for, without `www.`. One client can have several
+   * sites; a release ships only the proposals of its own.
+   */
+  site: string;
   action: string;
   module: string;
   proposed_at: string;
@@ -54,6 +59,7 @@ export const IMPROVEMENT_TEXT_LIMITS = {
 
 const LIMITS = {
   client_id: 200,
+  site: 253,
   action: 100,
   module: 50,
   page: 2_048,
@@ -66,6 +72,8 @@ const LIMITS = {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+/** Lower case, punycode, at least two labels, no `www.` twin. */
+const SITE_HOST = /^(?!www\.)[a-z0-9_-]+(\.[a-z0-9_-]+)+$/;
 /**
  * What untrusted text may not hold: control characters except tab and newline
  * (they can drive a terminal), lone surrogates, and the bidirectional controls
@@ -155,6 +163,7 @@ export function assertImprovementProposalV1(
     "schema",
     "proposal_id",
     "client_id",
+    "site",
     "action",
     "module",
     "proposed_at",
@@ -169,6 +178,8 @@ export function assertImprovementProposalV1(
     fail(`schema must be ${IMPROVEMENT_PROPOSAL_SCHEMA}`);
   if (!UUID.test(String(proposal.proposal_id))) fail("proposal_id must be a lowercase UUID");
   requireText(proposal.client_id, "client_id", LIMITS.client_id);
+  requireText(proposal.site, "site", LIMITS.site);
+  if (!SITE_HOST.test(proposal.site)) fail("site must be a bare lowercase host without www.");
   requireText(proposal.action, "action", LIMITS.action);
   requireText(proposal.module, "module", LIMITS.module);
   requireInstant(proposal.proposed_at, "proposed_at");
