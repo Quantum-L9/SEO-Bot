@@ -292,16 +292,57 @@ describe.skipIf(skip)("the release gate on real Postgres", () => {
       expect(await violations("INTEL-06")).toEqual([]);
     });
 
-    it("opens one experiment for one release, even when two sweeps hold its rows", async () => {
+    it("opens one experiment for one release, however many proposals it ships", async () => {
       for (let i = 0; i < 6; i += 1) await insertAction(surpass("roof repair"));
-      // The losers of a row's claim go on to the next row, so the sweeps spread out
-      // over the six and meet at the experiment.
-      await Promise.all([1, 2, 3].map(() => sweepApprovedActions(NOW)));
+      await sweepApprovedActions(NOW);
 
       const recorded = await getDb().select().from(actionLog);
       expect(recorded.map((row) => row.executedAt)).toEqual(Array(6).fill(RELEASED_AT));
       expect(await outcomes()).toHaveLength(6);
       expect(await experiments()).toHaveLength(1);
+    });
+
+    it("opens one experiment when two sweeps hold two rows of the release", async () => {
+      // The first sweep is held inside its transaction, experiment written and not
+      // yet committed, while the second works on a row the first never read. Only a
+      // lock on the entity can tell the second one to wait.
+      await getDb().execute(sql`
+        CREATE FUNCTION slow_insert() RETURNS trigger LANGUAGE plpgsql AS
+          $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$
+      `);
+      await getDb().execute(sql`
+        CREATE TRIGGER slow_experiment BEFORE INSERT ON intelligence_experiments
+          FOR EACH ROW EXECUTE FUNCTION slow_insert()
+      `);
+      try {
+        // Deferred once, so the second sweep reads it after its own row.
+        await insertAction(
+          surpass("roof repair", {
+            ...release(),
+            measurement_deferred_at: "2024-03-09T00:00:00.000Z",
+          }),
+        );
+        const second = await insertAction({
+          ...surpass("roof repair"),
+          status: "pending_approval",
+        });
+        const firstSweep = sweepApprovedActions(NOW);
+        await vi.waitFor(async () => {
+          const sleeping = await getDb().execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event = 'PgSleep'
+          `);
+          expect((sleeping as unknown as { rows: unknown[] }).rows).toHaveLength(1);
+        });
+        await getDb().update(actionLog).set({ status: "approved" }).where(eq(actionLog.id, second));
+
+        const [a, b] = await Promise.all([firstSweep, sweepApprovedActions(NOW)]);
+        expect([a.length, b.length]).toEqual([1, 1]);
+        expect(await experiments()).toHaveLength(1);
+        expect(b[0].experimentId).toBe(a[0].experimentId);
+      } finally {
+        await getDb().execute(sql`DROP FUNCTION slow_insert() CASCADE`);
+      }
     });
 
     it("opens another one for another release or another entity", async () => {
