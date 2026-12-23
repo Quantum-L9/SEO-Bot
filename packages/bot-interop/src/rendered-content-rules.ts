@@ -290,6 +290,25 @@ export const RENDERED_CONTENT_RULE_COUNTERPARTS: Readonly<Record<string, Produce
     predicate: "crossClientLiteralsIn",
     producer: "SEO-Bot findContentReport: CROSS_CLIENT_LITERAL on every unit",
   },
+  // 1.10.0: the page's search result. An empty title or description fails on both
+  // sides. A shared one is a warning on both, so it buys no rewrite and discards
+  // no accepted copy.
+  "empty-title": {
+    kind: "producer_check",
+    producer: "SEO-Bot structured-content schema: metadata.title is non-empty",
+  },
+  "empty-description": {
+    kind: "producer_check",
+    producer: "SEO-Bot structured-content schema: metadata.description is non-empty",
+  },
+  "duplicate-title": {
+    kind: "producer_check",
+    producer: "SEO-Bot sharedMetadataWarnings: one title on several routes (warning)",
+  },
+  "duplicate-description": {
+    kind: "producer_check",
+    producer: "SEO-Bot sharedMetadataWarnings: one description on several routes (warning)",
+  },
   "image-missing-alt": {
     kind: "not_reachable",
     reason:

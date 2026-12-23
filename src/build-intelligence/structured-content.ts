@@ -105,6 +105,7 @@ import {
   type SemanticJudgeOutcome,
   type VerifiedJudgeFinding,
 } from "./semantic-judge-report.js";
+import { type AcceptedMetadata, sharedMetadataWarnings } from "./shared-metadata.js";
 import {
   FAQ_ANSWER_MIN_WORDS,
   FAQ_MIN_ITEMS,
@@ -350,6 +351,7 @@ export async function createStructuredContentPackageWithEvidence(
   const enforcement = deps.judgeEnforcement ?? DEFAULT_JUDGE_ENFORCEMENT;
   const judgeReports: JudgeReportV1[] = [];
   const contentWarnings: StructuredContentWarning[] = [];
+  const acceptedMetadata: AcceptedMetadata = new Map();
 
   // Package totals, accumulated from the PER-ROUTE counters below — the route
   // is the unit of ownership, and these are its sum rather than its source.
@@ -476,6 +478,7 @@ export async function createStructuredContentPackageWithEvidence(
         specFacts,
         renderedRuleInputsFor(contract, contractRoute.route_id),
       ).warnings,
+      ...sharedMetadataWarnings(produced.route, acceptedMetadata),
     ]) {
       contentWarnings.push({ route_id: contractRoute.route_id, warning });
     }
