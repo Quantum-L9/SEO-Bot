@@ -265,7 +265,7 @@ const envSchema = z.object({
 
   // Execution Policy
   // The highest risk level that may run without approval. It only tightens:
-  // critical actions, and the outreach and publishing classes in
+  // critical actions, and the outreach, publishing and irreversible classes in
   // src/core/execution-policy.ts, need approval at every value.
   AUTO_EXECUTE_THRESHOLD: z.enum(["low", "medium", "high"]).default("high"),
 

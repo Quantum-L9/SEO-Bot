@@ -103,16 +103,16 @@ describe("evaluateExecution — the approval boundary (GAP-001)", () => {
   );
 
   it("even irreversible high-risk still auto-executes at the default threshold", () => {
-    // page_deletion is high + irreversible; policy still auto-executes (backups).
+    // url_slug_change is high + irreversible and not in the approval-required set.
     const decision = evaluateExecution(
-      proposal({ riskLevel: "high", reversible: false, action: "page_deletion" }),
+      proposal({ riskLevel: "high", reversible: false, action: "url_slug_change" }),
     );
     expect(decision.execute).toBe(true);
     expect(decision.requiresApproval).toBe(false);
   });
 });
 
-describe("evaluateExecution — outreach and publishing always need approval", () => {
+describe("evaluateExecution — outreach, publishing and irreversible removals need approval", () => {
   const HELD = [
     "outreach_email_send",
     "guest_post_pitch",
@@ -126,6 +126,10 @@ describe("evaluateExecution — outreach and publishing always need approval", (
     "content_rewrite",
     "page_content_rewrite",
     "cta_copy_rewrite",
+    "page_deletion",
+    "service_page_merge",
+    "backlink_disavow",
+    "disavow_link",
   ];
 
   it.each(HELD)("holds %s for approval and logs it as pending", async (action) => {

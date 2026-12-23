@@ -10,8 +10,9 @@
  *
  * An action needs human approval when any of these holds:
  *   1. its risk level is CRITICAL (site redesign, strategy overhaul, bulk delete);
- *   2. it reaches a third party, or publishes or rewrites public content
- *      (APPROVAL_REQUIRED_ACTIONS), whatever its risk level;
+ *   2. it reaches a third party, publishes or rewrites public content, deletes
+ *      or merges a page, or disavows links (APPROVAL_REQUIRED_ACTIONS), whatever
+ *      its risk level;
  *   3. its risk level is above AUTO_EXECUTE_THRESHOLD (default `high`).
  * Everything else auto-executes: the operator keeps daily backups, so the worst
  * case is a rollback. A rollback cannot recall an email, which is why (2) exists.
@@ -139,7 +140,8 @@ const ACTION_CLASSIFICATION: Record<string, { riskLevel: RiskLevel; reversible: 
 
 /**
  * Actions a person approves at every risk level and every threshold, because a
- * rollback does not undo them: the message was read, or the content was public.
+ * rollback does not undo them: the message was read, the content was public, or
+ * the page's standing or the link's credit is already lost.
  */
 export const APPROVAL_REQUIRED_ACTIONS: ReadonlySet<string> = new Set([
   // Reach a third party
@@ -156,6 +158,11 @@ export const APPROVAL_REQUIRED_ACTIONS: ReadonlySet<string> = new Set([
   "content_rewrite",
   "page_content_rewrite",
   "cta_copy_rewrite",
+  // Irreversible: removes or merges pages, or disowns links at the search engine
+  "page_deletion",
+  "service_page_merge",
+  "backlink_disavow",
+  "disavow_link",
 ]);
 
 // ═══════════════════════════════════════════════════════════════
@@ -198,8 +205,8 @@ export function evaluateExecution(proposal: ActionProposal): ExecutionDecision {
     return {
       execute: false,
       reason:
-        `Operator approval required: ${proposal.action} reaches a third party ` +
-        `or publishes or rewrites public content.`,
+        `Operator approval required: ${proposal.action} reaches a third party, ` +
+        `changes public content, or cannot be undone.`,
       requiresApproval: true,
     };
   }
