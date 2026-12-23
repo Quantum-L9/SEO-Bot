@@ -20,6 +20,7 @@ import type { ActionOption, ActionProposal } from "../../core/execution-policy.j
 import { evaluateExecution, logAction } from "../../core/execution-policy.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { extractJson } from "../../llm/module-calls.js";
+import { scrollFraction } from "./scroll-depth.js";
 
 const logger = createModuleLogger("behavior-recommendations");
 
@@ -28,7 +29,7 @@ const logger = createModuleLogger("behavior-recommendations");
 interface ThresholdConfig {
   bounceRate: { warning: number; critical: number };
   avgTimeOnPage: { warning: number; critical: number }; // seconds
-  scrollDepth: { warning: number; critical: number }; // percentage
+  scrollDepth: { warning: number; critical: number }; // fraction 0–1 (stored rows are percent)
   exitRate: { warning: number; critical: number };
 }
 
@@ -111,14 +112,15 @@ function evaluatePageIssues(pagePath: string, data: PageEngagementRow): Detected
   }
 
   // Scroll depth check (low = bad)
-  if (data.avgScrollDepth !== null && data.avgScrollDepth < THRESHOLDS.scrollDepth.critical) {
+  const scroll = scrollFraction(data.avgScrollDepth);
+  if (scroll !== null && scroll < THRESHOLDS.scrollDepth.critical) {
     issues.push({
       pagePath,
       metric: "scroll_depth",
-      currentValue: data.avgScrollDepth,
+      currentValue: scroll,
       benchmarkValue: BENCHMARKS.scrollDepth,
       severity: "critical",
-      description: `Avg scroll depth is ${(data.avgScrollDepth * 100).toFixed(0)}% (benchmark: ${(BENCHMARKS.scrollDepth * 100).toFixed(0)}%)`,
+      description: `Avg scroll depth is ${(scroll * 100).toFixed(0)}% (benchmark: ${(BENCHMARKS.scrollDepth * 100).toFixed(0)}%)`,
     });
   }
 
