@@ -45,8 +45,9 @@ jobs:
 
       # `make validate` (Repo.mk repo-validate): source entrypoints, and the
       # WBV2-014 bot-interop parity set, including lock drift, extra source files
-      # and the generated contract identity, which no test covers.
-      - name: Validate (structure and bot-interop parity)
+      # and the generated contract identity, which no test covers. It also refuses
+      # a shared package that is on no commit of Website-Bot's main, its owner.
+      - name: Validate (structure, bot-interop parity and shared packages)
         run: make validate
 
       # JS/TS/JSON lint+format is the Biome job in l9-lint-test.yml

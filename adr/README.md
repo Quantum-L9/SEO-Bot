@@ -28,6 +28,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 | [ADR-0020](ADR-0020-mandatory-discoverability.md) | Discoverability Is a Mandatory Product Acceptance Obligation | proposed | 2026-12-04 |
 | [ADR-0021](ADR-0021-site-source-write-retirement.md) | SEO-Bot Has No Site-Source Write Path | accepted | 2026-12-22 |
 | [ADR-0022](ADR-0022-acknowledged-proposals-feed-the-release-loop.md) | Acknowledged Proposals Feed the Release Loop | accepted | 2026-12-23 |
+| [ADR-0024](ADR-0024-site-wide-internal-link-plan.md) | One Deterministic Plan Decides a Site's Internal Links | proposed | 2026-12-24 |
 
 > ADR-0010–ADR-0014 form the `redesign-improve/v1` architecture pack
 > (accepted 2026-08-14). They amend ADR-0001 and ADR-0003; ADR-0001 through

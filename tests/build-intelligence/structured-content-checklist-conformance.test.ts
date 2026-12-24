@@ -306,6 +306,7 @@ const VALIDATOR_MODULES = [
   "src/build-intelligence/content-duplication.ts",
   "src/build-intelligence/rendered-content-findings.ts",
   "src/build-intelligence/structured-content-faq.ts",
+  "src/build-intelligence/contextual-links.ts",
 ];
 
 /**
@@ -347,6 +348,8 @@ const CHECKLIST_INSTRUCTION_FOR: Record<RequirementFailureKind, string> = {
   internal_label: "An eyebrow is optional",
   presentation_limit: "Short rendered fields have word limits",
   unsupported_quote_attribution: "A quote block needs an attribution",
+  contextual_link: "in the body copy: in one paragraph or list item",
+  generic_anchor: 'never write "click here" or "learn more"',
   rendered_content_rule: "never as a run of capitalized labels",
 };
 
@@ -372,6 +375,12 @@ describe("validator ⇄ checklist conformance (property)", () => {
       verified: true,
       source_refs: ["spec"],
     } as (typeof contract.business_facts)[number]);
+    // A link the contract wants inside the copy, so its instruction is rendered.
+    contract.internal_link_requirements.push({
+      target_route_id: "contact",
+      purpose: "convert",
+      placement: "contextual",
+    });
     const rendered = renderRequirementChecklist(routeRequirementChecklist(contract), ["webhook"]);
     const text = [
       ...rendered.route_instructions,
