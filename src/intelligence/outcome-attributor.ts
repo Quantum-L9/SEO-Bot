@@ -29,13 +29,25 @@
 import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { currentPrimaryMarketSql, rankingMarketKeySql } from "../services/search-markets.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
 import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
+import {
+  compareVitals,
+  isVitalTarget,
+  VITALS_MIN_READINGS,
+  type VitalsBasis,
+  type VitalTargetMetric,
+} from "./vitals-comparison.js";
 
 const logger = createModuleLogger("intelligence:attribution");
 
-export type TargetMetric = "serp_position" | "page_exit_rate" | "aeo_citation_rate";
+export type TargetMetric =
+  | "serp_position"
+  | "page_exit_rate"
+  | "aeo_citation_rate"
+  | VitalTargetMetric;
 
 export interface WindowSpec {
   readonly baselineStart: Date;
@@ -74,6 +86,8 @@ export interface MetricComparison {
   /** Checks that read the results and did not find the client in them. No average includes them. */
   readonly unrankedBaseline?: number;
   readonly unrankedMeasured?: number;
+  /** Vitals only: the one source, device and pair of releases the numbers are of. */
+  readonly basis?: VitalsBasis;
 }
 
 export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconclusive";
@@ -120,6 +134,9 @@ const METRIC_RULES: Readonly<
   serp_position: { lowerIsBetter: true, minSamples: 3, minRelativeChange: 0.05 },
   page_exit_rate: { lowerIsBetter: true, minSamples: 2, minRelativeChange: 0.05 },
   aeo_citation_rate: { lowerIsBetter: false, minSamples: 3, minRelativeChange: 0.1 },
+  page_lcp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
+  page_inp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
+  page_cls: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
 };
 
 /** Human-readable learning, written to `action_outcomes.learnings`. */
@@ -134,7 +151,7 @@ export function summarizeExperiment(input: {
   const deltaText = delta === null ? "n/a" : round(delta);
   const numbers =
     baseline !== null && measured !== null
-      ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})`
+      ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})${describeBasis(input.comparison)}`
       : "insufficient data";
 
   switch (input.verdict) {
@@ -147,6 +164,10 @@ export function summarizeExperiment(input: {
     default:
       return `INCONCLUSIVE: ${input.targetMetric} on ${input.entityId} ${whyInconclusive(input.comparison)} (${numbers}). No learning recorded.`;
   }
+}
+
+function describeBasis({ basis }: MetricComparison): string {
+  return basis ? ` in ${basis.source} readings on ${basis.device}` : "";
 }
 
 function whyInconclusive(comparison: MetricComparison): string {
@@ -164,13 +185,18 @@ function round(value: number): number {
 // ─── Measurement queries ─────────────────────────────────────────────────────
 
 async function compareMetric(
-  metric: TargetMetric,
+  metric: Exclude<TargetMetric, VitalTargetMetric>,
   clientId: string,
   entityId: string,
   windows: WindowSpec,
+  marketKey: string | null,
 ): Promise<MetricComparison> {
   const db = getDb();
 
+  // Positions are read in one search market: the one the opportunity was about, else
+  // the client's current primary one. When the primary one changed inside the
+  // windows, one of them has no sample and the experiment is inconclusive: two places are not a before and an after.
+  //
   // Exit rates were once read from an event property PostHog does not send, and
   // stored as 0 for every page. Such rows look like a page nobody leaves, so they
   // must not be anyone's baseline. That reader could never store more than 0, and
@@ -187,6 +213,7 @@ async function compareMetric(
         count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_unranked
       FROM serp_rankings
       WHERE client_id = ${clientId}::uuid AND keyword = ${entityId}
+        AND ${rankingMarketKeySql()} = ${marketKey ?? currentPrimaryMarketSql(clientId)}
     `,
     page_exit_rate: sql`
       SELECT
@@ -312,21 +339,71 @@ function releaseOf(result: unknown): { release_contract_id?: string } {
 }
 
 /**
+ * The search market an opportunity's keyword was found in, or null for the client's
+ * primary one. A keyword found in several places is judged in the primary one when
+ * that is among them.
+ */
+export function marketOfOpportunity(row: {
+  targetKeyword: string | null;
+  evidence: unknown;
+}): string | null {
+  const signals = (row.evidence as { signals?: unknown } | null)?.signals;
+  if (!row.targetKeyword || !Array.isArray(signals)) return null;
+  const about = signals
+    .map((signal) => (signal as { evidence?: Record<string, unknown> } | null)?.evidence)
+    .filter((evidence) => evidence?.keyword === row.targetKeyword);
+  if (about.some((evidence) => evidence?.primary_market !== false)) return null;
+  const key = about[0]?.market_key;
+  return typeof key === "string" ? key : null;
+}
+
+/** The same for the opportunity behind a decision. Rows are per run, so its evidence is fixed. */
+async function marketOfDecision(decisionId: string | null): Promise<string | null> {
+  if (!decisionId) return null;
+  const { intelligenceDecisions, intelligenceOpportunities } = schema;
+  const [row] = await getDb()
+    .select({
+      targetKeyword: intelligenceOpportunities.targetKeyword,
+      evidence: intelligenceOpportunities.evidence,
+    })
+    .from(intelligenceDecisions)
+    .innerJoin(
+      intelligenceOpportunities,
+      eq(intelligenceOpportunities.id, intelligenceDecisions.opportunityId),
+    )
+    .where(eq(intelligenceDecisions.id, decisionId))
+    .limit(1);
+  return row ? marketOfOpportunity(row) : null;
+}
+
+/**
  * Apply a verdict to every opportunity the experiment speaks for.
  *
  * One release can ship several proposals that aim at the same metric and entity.
  * They share one experiment, whose `decision_id` names only the proposal that
  * opened it; the others point at it from `metadata.experiment_id`. Without them,
  * a problem that was measured fixed would stay `actioned` until it expired.
+ *
+ * A finding about another search market is not covered: a position that rose in one
+ * place says nothing about the other. It stays `actioned` until it expires.
  */
 async function applyVerdictToCovered(
   experiment: { id: string; clientId: string; decisionId: string | null },
   verdict: ExperimentVerdict,
+  marketKey: string | null,
 ): Promise<{ opportunityId: string; status: OpportunityStatus } | null> {
   const covered = await getDb()
-    .select({ id: schema.intelligenceDecisions.id })
+    .select({
+      id: schema.intelligenceDecisions.id,
+      targetKeyword: schema.intelligenceOpportunities.targetKeyword,
+      evidence: schema.intelligenceOpportunities.evidence,
+    })
     .from(schema.intelligenceDecisions)
     .innerJoin(schema.actionLog, eq(schema.actionLog.id, schema.intelligenceDecisions.actionLogId))
+    .leftJoin(
+      schema.intelligenceOpportunities,
+      eq(schema.intelligenceOpportunities.id, schema.intelligenceDecisions.opportunityId),
+    )
     .where(
       and(
         eq(schema.actionLog.clientId, experiment.clientId),
@@ -334,8 +411,12 @@ async function applyVerdictToCovered(
       ),
     );
 
+  const marketKeys = new Map(covered.map((row) => [row.id, marketOfOpportunity(row)]));
+
   let first: { opportunityId: string; status: OpportunityStatus } | null = null;
   for (const decisionId of new Set([experiment.decisionId, ...covered.map((row) => row.id)])) {
+    if (decisionId !== experiment.decisionId && marketKeys.get(decisionId ?? "") !== marketKey)
+      continue;
     const transition = await applyVerdictToOpportunity(decisionId, verdict);
     first ??= transition;
   }
@@ -455,12 +536,24 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       const rules = METRIC_RULES[metric];
       if (!rules) throw new Error(`Unknown target metric "${experiment.targetMetric}"`);
 
-      const comparison = await compareMetric(metric, experiment.clientId, experiment.entityId, {
+      const windows = {
         baselineStart: experiment.baselineStart,
         baselineEnd: experiment.baselineEnd,
         measurementStart: experiment.measurementStart,
         measurementEnd: experiment.measurementEnd,
-      });
+      };
+      const marketKey =
+        metric === "serp_position" ? await marketOfDecision(experiment.decisionId) : null;
+      const { clientId, entityId } = experiment;
+      const comparison = isVitalTarget(metric)
+        ? await compareVitals(
+            metric,
+            clientId,
+            entityId,
+            windows,
+            releaseOf(experiment.result).release_contract_id ?? null,
+          )
+        : await compareMetric(metric, clientId, entityId, windows, marketKey);
 
       const verdict = judgeComparison(comparison, rules);
       const learnings = summarizeExperiment({
@@ -513,7 +606,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       // allowed to see it again. A failure here is logged, not thrown: the
       // measurement is already recorded and losing the transition must not undo
       // it or abort the remaining experiments.
-      const transition = await applyVerdictToCovered(experiment, verdict).catch(
+      const transition = await applyVerdictToCovered(experiment, verdict, marketKey).catch(
         (error: unknown) => {
           logger.error(
             {

@@ -88,6 +88,9 @@ const envSchema = z.object({
   // that has no critical or high keyword. 0 = none. At most 3, because the weekly
   // surpass plan reads at most three pending gaps per client.
   SERP_UNRANKED_COMPETITOR_KEYWORDS: z.coerce.number().int().min(0).max(3).default(0),
+  // Opt-in paid work: how many keywords per client one serp:check-rankings run
+  // also looks up on Google Maps, a separate paid search. 0 = none.
+  SERP_MAPS_KEYWORDS_PER_RUN: z.coerce.number().int().min(0).max(100).default(0),
 
   // Google APIs
   PAGESPEED_API_KEY: z.string().min(1),

@@ -1,11 +1,11 @@
 <!--
   ═══════════════════════════════════════════════════════════════════════════════
   L9 SEO Bot - Client Site Tracking Snippet
-  
+
   INSTALLATION:
   Add this snippet to your Astro site's <head> in src/layouts/BaseLayout.astro
   Replace POSTHOG_HOST and POSTHOG_PROJECT_KEY with your values.
-  
+
   This captures:
   - Page views with timing
   - Scroll depth
@@ -36,6 +36,10 @@
   function sendToPostHog(metric) {
     posthog.capture('web_vitals', {
       metric_name: metric.name,
+      // The same id marks a later value of the same metric, so it is not counted twice.
+      metric_id: metric.id,
+      unit: metric.name === 'CLS' ? 'score' : 'ms',
+      page_path: window.location.pathname,
       [metric.name.toLowerCase()]: metric.value,
       rating: metric.rating,
       delta: metric.delta,

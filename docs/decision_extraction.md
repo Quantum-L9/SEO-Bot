@@ -16,7 +16,7 @@
 | D010 | Shared PostHog instance (all clients) | One PostHog instance with per-client projects, not per-client PostHog | `README.md` architecture, `behavior-intelligence/index.ts` project-scoped queries | accepted |
 | D011 | Five-module architecture | SERP Intel, Web Vitals, AEO/GEO, Link Building, Behavior Intelligence | `src/modules/` directory structure, `types/index.ts` ModuleName union | accepted |
 | D012 | Competitor kill-chain pattern | Identify #1 → gap analysis (6 dimensions) → LLM surpass plan → execute → monitor → iterate | `serp-intelligence/index.ts` analyzeCompetitors + generateSurpassPlan, `types/index.ts` GapDimension | accepted |
-| D013 | Multi-signal Web Vitals | Four independent sources: PSI, CrUX, RUM (PostHog), Search Console | `web-vitals/index.ts` source union, `types/index.ts` WebVitalsReport.source | accepted |
+| D013 | Multi-signal Web Vitals | Three sources, never mixed: PSI (lab), CrUX and RUM (real visits, 75th percentile). Search Console has no vitals API | `web-vitals/assessment.ts`, `web-vitals/vitals-sources.ts` | accepted |
 | D014 | AEO citation self-query loop | Bot queries Perplexity/ChatGPT to check if client content is being cited by AI | `aeo-geo/index.ts` checkCitations, `types/index.ts` AeoCitationCheck | accepted |
 | D015 | Link velocity governor | Domain-age-aware rate limiting with anchor distribution enforcement | `types/index.ts` LinkVelocityConfig, `link-building/index.ts` velocity checks | accepted |
 | D016 | Circuit breaker on ranking drops | If rankings drop >30%, pause all link building and trigger investigation | `link-building/index.ts` circuit breaker logic | accepted |

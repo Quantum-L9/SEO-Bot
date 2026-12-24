@@ -64,7 +64,11 @@ function populatedInput(): OutcomeReportInput {
     {
       url: "https://quantumaipartners.com",
       source: "psi",
+      scope: "page",
       device: "mobile",
+      status: "measured",
+      percentile: null,
+      tbt: 120,
       lcp: 3100,
       inp: 240,
       cls: 0.12,
@@ -76,7 +80,11 @@ function populatedInput(): OutcomeReportInput {
     {
       url: "https://quantumaipartners.com",
       source: "psi",
+      scope: "page",
       device: "mobile",
+      status: "measured",
+      percentile: null,
+      tbt: 120,
       lcp: 2900,
       inp: 210,
       cls: 0.1,
@@ -86,7 +94,11 @@ function populatedInput(): OutcomeReportInput {
     {
       url: "https://quantumaipartners.com",
       source: "psi",
+      scope: "page",
       device: "mobile",
+      status: "measured",
+      percentile: null,
+      tbt: 120,
       lcp: 2200,
       inp: 180,
       cls: 0.05,
@@ -188,7 +200,10 @@ describe("buildOutcomeReport — populated period", () => {
       {
         url: "https://quantumaipartners.com",
         source: "psi",
+        scope: "page",
         device: "mobile",
+        percentile: null,
+        tbtMs: 120,
         lcpMs: 2200,
         inpMs: 180,
         cls: 0.05,
@@ -197,6 +212,24 @@ describe("buildOutcomeReport — populated period", () => {
         previous: { lcpMs: 3100, inpMs: 240, cls: 0.12, measuredAt: "2026-11-08T18:00:00.000Z" },
       },
     ]);
+  });
+
+  it("never compares a page with the whole site, and reports only measured rows", () => {
+    const input = populatedInput();
+    const [row] = input.vitals;
+    if (!row) throw new Error("fixture has no vitals");
+    input.vitals = [{ ...row, scope: "origin" }];
+    expect(buildOutcomeReport(input).coreWebVitals.data?.measurements).toEqual([
+      expect.objectContaining({ scope: "origin", previous: null }),
+    ]);
+    // An average from before scopes were recorded, then a provider that failed.
+    input.vitals = [{ ...row, scope: null }];
+    expect(buildOutcomeReport(input).coreWebVitals.status).toBe("no_data");
+    input.vitals = [{ ...row, status: "failed", lcp: null, inp: null, cls: null }];
+    expect(buildOutcomeReport(input).coreWebVitals).toMatchObject({
+      status: "no_data",
+      note: expect.stringContaining("failed"),
+    });
   });
 
   it("aggregates AI citation checks by platform", () => {
@@ -507,5 +540,53 @@ describe("previousWeekPeriod", () => {
   it("returns the closed Monday-to-Monday UTC week", () => {
     expect(previousWeekPeriod(d("2026-11-16T07:00:00Z"))).toEqual({ from, to });
     expect(previousWeekPeriod(d("2026-11-22T23:59:59Z"))).toEqual({ from, to });
+  });
+});
+
+describe("rankings of a client measured in several markets", () => {
+  const row = (location: string, primaryMarket: boolean, position: number, at: string) => ({
+    keyword: "ai consulting",
+    position,
+    url: null,
+    device: "desktop",
+    marketKey: `${location.toLowerCase()}|english|desktop`,
+    locationName: location,
+    primaryMarket,
+    checkedAt: d(at),
+  });
+  const TN = "Tennessee,United States";
+  const KY = "Kentucky,United States";
+
+  it("compares each market with itself and headlines the primary one", () => {
+    const input = emptyInput({ targetKeywords: [{ keyword: "ai consulting", priority: "high" }] });
+    input.rankingsBefore = [
+      row(TN, true, 8, "2026-11-07T06:00:00Z"),
+      row(KY, false, 40, "2026-11-08T06:00:00Z"),
+    ];
+    input.rankings = [
+      row(TN, true, 6, "2026-11-10T06:00:00Z"),
+      row(KY, false, 45, "2026-11-12T06:00:00Z"),
+    ];
+    const report = buildOutcomeReport(input);
+    expect(report.rankings.data).toMatchObject({
+      location: TN,
+      summary: { withData: 1, improved: 1, declined: 0 },
+      keywords: [{ position: 6, startPosition: 8, delta: 2, observations: 1 }],
+      otherMarkets: [{ location: KY, keywords: [{ position: 45, startPosition: 40, delta: -5 }] }],
+    });
+    const text = renderOutcomeReportMarkdown(report);
+    expect(text).toContain("Searched from Tennessee: 1/1 keywords checked");
+    expect(text).toContain("Searched from Kentucky:");
+  });
+
+  it("starts a new series when the client's market changes, instead of reporting a drop", () => {
+    const input = emptyInput();
+    input.rankingsBefore = [
+      { ...row(TN, true, 3, "2026-11-08T06:00:00Z"), marketKey: null, locationName: null },
+    ];
+    input.rankings = [row(TN, true, 30, "2026-11-10T06:00:00Z")];
+    expect(buildOutcomeReport(input).rankings.data?.keywords).toMatchObject([
+      { position: 30, startPosition: 30, delta: 0 },
+    ]);
   });
 });

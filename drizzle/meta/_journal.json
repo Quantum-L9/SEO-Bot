@@ -64,6 +64,27 @@
       "when": 1797987416395,
       "tag": "0008_action_outcome_memory_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798131000000,
+      "tag": "0009_ranking_markets",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798131060000,
+      "tag": "0010_local_visibility",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798131120000,
+      "tag": "0011_web_vitals_readings",
+      "breakpoints": true
     }
   ]
 }
