@@ -1,0 +1,119 @@
+{
+  "protocol": "l9.website-factory.handoff",
+  "schema_version": "3.0",
+  "contract_id": "example:build-1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "emitted_at": "2026-12-20T15:05:00.000Z",
+  "client": {
+    "id": "example",
+    "domain": "example.com",
+    "name": "Example",
+    "industry": "services"
+  },
+  "seo": {
+    "target_keywords": [
+      {
+        "keyword": "roof repair",
+        "priority": "high"
+      }
+    ],
+    "competitor_urls": []
+  },
+  "site": {
+    "repository": {
+      "provider": "github",
+      "full_name": "Quantum-L9/example",
+      "branch": "main",
+      "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "managed_manifest_path": ".l9/generated-manifest.json",
+      "editable_root": "src/pages",
+      "page_path_strategy": "directory-index-astro"
+    },
+    "deployment": {
+      "provider": "vercel",
+      "project_id": "prj_example",
+      "deployment_id": "dpl_example",
+      "deployment_url": "https://example.com",
+      "state": "READY",
+      "requested_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "observed_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "maintenance": {
+      "enabled": true,
+      "transport": "github-contents-api",
+      "github_credential_ref": "env://SEO_BOT_SITE_GITHUB_TOKEN",
+      "required_paths": [".l9/generated-manifest.json", "src/pages/index.astro"]
+    }
+  },
+  "release": {
+    "target": "production",
+    "ready_at": "2026-12-20T15:00:00.000Z",
+    "content_digest_schema": "l9.route-content-digest/v1",
+    "routes": [
+      {
+        "path": "/",
+        "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      {
+        "path": "/roofing",
+        "content_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    ]
+  },
+  "improvement_refs": [
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000001",
+      "payload_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000002",
+      "payload_digest": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000003",
+      "payload_digest": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000004",
+      "payload_digest": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000005",
+      "payload_digest": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000006",
+      "payload_digest": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000007",
+      "payload_digest": "7777777777777777777777777777777777777777777777777777777777777777"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000008",
+      "payload_digest": "8888888888888888888888888888888888888888888888888888888888888888"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000009",
+      "payload_digest": "9999999999999999999999999999999999999999999999999999999999999999"
+    }
+  ],
+  "analytics": {
+    "provider": "posthog",
+    "project_id": "12345",
+    "ingestion_host": "https://us.i.posthog.com"
+  },
+  "proof": {
+    "receipt_id": "receipt-1",
+    "receipt_status": "succeeded",
+    "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "dist_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "local_build_status": "passed",
+    "publication_status": "passed",
+    "deployment_status": "passed"
+  },
+  "integrity": {
+    "algorithm": "sha256",
+    "payload_digest": "c1638d95877bef70287daabef7a623c45f1c12295cfd5efe54280ae9a1cd437f"
+  }
+}

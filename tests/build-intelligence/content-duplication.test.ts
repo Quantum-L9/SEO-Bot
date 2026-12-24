@@ -27,6 +27,7 @@ import {
   findContentFindings,
   shingleSimilarity,
 } from "../../src/build-intelligence/content-duplication.js";
+import { sharedMetadataWarnings } from "../../src/build-intelligence/shared-metadata.js";
 import {
   ContentRequirementUnsatisfiedError,
   createStructuredContentPackageWithEvidence,
@@ -322,6 +323,39 @@ describe("findContentFindings — canary regressions", () => {
 });
 
 /* ── Inside the single bounded repair ────────────────────────────────────────── */
+
+describe("one title or description on several pages", () => {
+  const page = (route_id: string, title: string, description: string) => ({
+    route_id,
+    metadata: { title, description },
+  });
+
+  it("is named with the route that has it, whatever its case and spacing", () => {
+    const accepted = new Map<string, string>();
+    expect(sharedMetadataWarnings(page("home", "Harbor Light", "Repairs."), accepted)).toEqual([]);
+    expect(sharedMetadataWarnings(page("b", " HARBOR  light", "Other."), accepted)).toEqual([
+      'SHARED_METADATA: metadata.title repeats the title of route "home"',
+    ]);
+    expect(sharedMetadataWarnings(page("c", "Repairs.", "repairs."), accepted)).toEqual([
+      'SHARED_METADATA: metadata.description repeats the description of route "home"',
+    ]);
+  });
+
+  it("is a warning on the sealed package: no repair is bought and no copy is refused", async () => {
+    const { llm, calls } = routePromptModel(({ routeId }) => {
+      const written = route(routeId, []);
+      return { ...written, metadata: { ...written.metadata, title: "One title" } };
+    });
+    const routes = QAP_ROUTES.slice(0, 2);
+    const { artifact, evidence } = await produce(llm, routes);
+    expect(artifact.payload.routes).toHaveLength(2);
+    expect(calls.filter((call) => call.repair)).toEqual([]);
+    expect(evidence.content_warnings).toContainEqual({
+      route_id: routes[1]?.route_id,
+      warning: `SHARED_METADATA: metadata.title repeats the title of route "${routes[0]?.route_id}"`,
+    });
+  });
+});
 
 describe("structured content — duplicates are repair evidence inside the one repair", () => {
   it("canary H1-as-quote: the repair receives the exact evidence and the route seals on attempt two", async () => {

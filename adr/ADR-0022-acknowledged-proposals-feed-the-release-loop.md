@@ -4,6 +4,9 @@
 ## Status
 Accepted by the operator on 2026-12-23. It supersedes decision 3 of ADR-0021. Every other decision of ADR-0021 stands.
 
+### Implementation note, 2026-12-23
+The two parts described below as not built yet exist since campaign WB-SB-ACCELERATION-01, part P1. The listing route is `GET /api/build-intelligence/improvement-proposals`. Registration writes the stamp (`src/api/clients/improvement-stamps.ts`). The contract is `l9.improvement-proposal/v1` in bot-interop 1.10.0, which answers the open question. The approvals page says "Accept for the next release" where this ADR says "acknowledge".
+
 ## Date
 2026-12-23
 

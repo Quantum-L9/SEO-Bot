@@ -145,6 +145,9 @@ function surpassProposal(
       sourceBranch: siteTarget.sourceBranch,
       targetPath: gap.clientUrl ? urlToFilePath(gap.clientUrl) : null,
       proposedValue: VALUE_BEARING_ACTIONS.has(actionType) ? extractValue(action.action) : null,
+      // The analysis behind the proposal, dated here because its row may be pruned.
+      gapAnalysisId: gap.id,
+      gapAnalysedAt: gap.generatedAt.toISOString(),
     },
   });
 }

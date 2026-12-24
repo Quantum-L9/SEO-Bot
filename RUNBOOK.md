@@ -24,6 +24,24 @@ docker compose exec l9-seo-bot pnpm add-client
 
 You will be prompted for the domain, PostHog project ID, target keywords, and industry. The Bot will automatically begin monitoring the site on its next scheduled cron cycle.
 
+#### When a site gets its real domain
+
+A site released by Website-Bot on a `*.vercel.app` address has one client row under that address. The first **production** release that names the real domain moves that row to it. Id, history, proposals, PostHog mapping and your own settings stay, and no paid first check is bought again. The log line is `Site moved from its provisional address to its real one`; `former_addresses` in the client's config records the old address and the time.
+
+- Import accepted proposals again after the move. An import made before it answers `changed_since_import`, and the proposal stays on the waiting list.
+- A production release that names a `*.vercel.app` address of the same Vercel project counts for the row on the real domain, which keeps it. This covers late retries and a release sent before the domain served it.
+- A release of the real domain that is older than the last production release registered is answered as superseded.
+- A preview never changes the row of the live site.
+
+The row does **not** move, and the real domain gets a row of its own with its own paid first checks, when any of these holds:
+
+- the release is a preview;
+- the repository, the Vercel project or the client is not the one stored;
+- the `*.vercel.app` row is inactive, or the client has two of them with a production release for that repository;
+- the site moves from one real domain to another.
+
+If the real domain already has a row, nothing moves and both rows stay. Two active rows for one site are both monitored by paid schedules. No route or dashboard button deactivates a client: set `active` to false on the leftover row in the database.
+
 ### 2. Client Site Integration
 
 For the Bot to collect Behavior Intelligence and Web Vitals, you MUST add the tracking snippet to the client's Astro site.
@@ -64,6 +82,22 @@ curl -X POST http://localhost:3100/api/clients/<client-id>/trigger \
 Valid modules (the `TRIGGERABLE_JOBS` allow-list in `src/core/scheduler.ts`, shared with the intelligence plane's action planner): `serp:check-rankings`, `serp:competitor-analysis`, `serp:generate-surpass-plan`, `vitals:check-all-sources`, `aeo:check-citations`, `aeo:optimize-faqs`, `links:discover-prospects`, `links:process-outreach`, `behavior:pull-engagement`, `behavior:generate-insights`.
 
 `serp:execute-surpass-plans` is deliberately absent and ships disabled. It only records each surpass action as a proposal on `/dashboard/approvals`; it writes to no site, repository or deployment. Website-Bot owns site changes (AGENTS §9, ADR-0021).
+
+### Improvement proposals: from accepted to measured
+
+`/dashboard/approvals` shows three lists:
+
+1. **Pending Approvals.** *Accept for the next release* puts a proposal on the list Website-Bot can import. Nothing changes on the site.
+2. **Accepted, waiting for release.** Website-Bot imports these with `import-improvements.ts`; the change itself is an edit of the site specification. *Withdraw acceptance* returns one to the pending list, and an import made before that no longer counts. A red line says why a proposal cannot be imported; reject it or have it proposed again.
+3. **Released, being measured.** A production release that named the proposal was registered. `no_baseline` means there was no earlier production release to compare the page with. `operator_declared` means the page content cannot show the change (a new or removed page, a redirect, robots rules, loading speed), so your word is the only evidence. `page_not_in_release` means the release has no page at the address the proposal names, and the release before had none either: check the address. `last_release_not_earlier` means a release that went live no earlier is already recorded, so the page was not compared.
+
+**After a rollback, press *Release withdrawn*.** SEO-Bot cannot see a rollback. The button stops the measurement of every proposal in that release and returns them to the waiting list. It is refused once the release has a verdict. The same release cannot claim those proposals again; the next one can. If the rollback also undid later releases that named proposals, press the button for each of them.
+
+What registration answered for each proposal is in the log line `Named proposals checked`; the answers are listed in `docs/api/handoff-and-outcome-report.md`.
+
+### Page rates before and after this version
+
+Exit rate, bounce rate and time on page are read from PostHog's session data since the release that added bot-interop 1.10.0. Before it, every page got an exit rate of 0 that nobody had measured. Those rows stay in `page_engagement`. Page experiments ignore every row older than the client's first exit rate above 0, so a page change released in the first two weeks after the upgrade can end `inconclusive`. Averages over older rows, such as the exit-rate columns of `reporting.portfolio_benchmarks`, are too low for those months.
 
 ## Reporting SQL Plane
 
@@ -587,6 +621,7 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `HUNTER_API_KEY` | No | Email extraction for link building |
 | `POSTHOG_API_URL` | Yes | Self-hosted PostHog base URL (Query API) |
 | `POSTHOG_PERSONAL_API_KEY` | Yes | Shared PostHog **personal** key (`phx_*`) for HogQL / Query API |
+| `BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED` | No | Default off (`true`/`1` to enable). **Paid when on:** one LLM call per client and week for the behavior report of clients without a PostHog key of their own. Their free data pull runs either way, and a client with its own key gets the report either way, unless a release and not an operator filled in its PostHog project id. A skipped report logs one line naming this setting. `DAILY_SPEND_CAP=0` stops all of them |
 | `NODE_AUTH_TOKEN` | Dev/agent | GitHub Packages token for `@quantum-l9/*` (see below) |
 | `SMTP_HOST` | No | Notification delivery |
 | `SMTP_USER` | No | Notification delivery |
@@ -613,7 +648,7 @@ Keep credential planes separate (SEO-Bot#18 / #17):
 
 | Credential | Home | Notes |
 |---|---|---|
-| Per-client PostHog **project** key (`phc_*`) | DB `clients.posthog_api_key` | Tracking snippet + readiness gate; never returned by operator API |
+| Per-client PostHog **project** key (`phc_*`) | DB `clients.posthog_api_key` | Tracking snippet; never returned by operator API. Not needed to read a client: the shared key below is used |
 | Per-client PostHog **personal** key (`phx_*`) | Same column when tenant has its own PostHog org | Query API override via `resolvePostHogQueryApiKey` |
 | Shared `POSTHOG_PERSONAL_API_KEY` | Infisical + GitHub org/Actions secrets | Default Query API key for the shared self-hosted instance |
 | `NODE_AUTH_TOKEN` (GitHub Packages) | Agent: AWS `openclaw-igorbot/github#token` → env; CI: `GITHUB_TOKEN` with `packages: read` | Not committed; see `scripts/ensure-npm-auth.sh` |

@@ -72,7 +72,7 @@ describe("PostHog event vocabulary parity", () => {
 
   it("uses the shared constants, not literals, in Behavior Intelligence queries", () => {
     const source = readFileSync(
-      resolve(here, "../../src/modules/behavior-intelligence/index.ts"),
+      resolve(here, "../../src/modules/behavior-intelligence/engagement-queries.ts"),
       "utf8",
     );
     expect(source).toContain("POSTHOG_EVENTS.SCROLL_DEPTH");

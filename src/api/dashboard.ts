@@ -16,17 +16,28 @@
  *   GET /dashboard              → Portfolio overview (all clients)
  *   GET /dashboard/intelligence → What the bot concluded, and whether it worked
  *   GET /dashboard/:clientId    → Client drill-down
- *   GET /dashboard/approvals    → Pending approvals queue
- *   POST /dashboard/approve/:id → Approve an action
- *   POST /dashboard/reject/:id  → Reject an action
+ *   GET /dashboard/approvals    → Pending approvals queue, and accepted and released proposals
+ *   POST /dashboard/approve/:id → Approve a pending action
+ *   POST /dashboard/reject/:id  → Reject a pending action
+ *   POST /dashboard/withdraw-acceptance/:id → Take an acceptance back
+ *   POST /dashboard/withdraw-release/:id    → Report that its release was withdrawn
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
 import { and, desc, eq, gte, sql } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { type PlanTemplate, planTemplateFor } from "../intelligence/action-planner.js";
+import {
+  type ProposalRow,
+  proposalColumns,
+  proposalSiteColumns,
+  releaseCandidateSql,
+  unreleasedSql,
+  unsealableReason,
+} from "../intelligence/release-candidates.js";
+import { withdrawAcceptance, withdrawRelease } from "../intelligence/release-withdrawal.js";
 import type { OpportunityType } from "../intelligence/types.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
@@ -356,7 +367,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       }),
     );
 
-    const html = renderApprovals(enriched);
+    const html = renderApprovals(enriched, await loadWaiting(), await loadReleased());
     reply.type("text/html").send(html);
   });
 
@@ -368,16 +379,21 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       const db = getDb();
       const { id } = request.params;
       const { option } = request.body ?? {};
+      if (!UUID.test(id)) return refuse(reply, ALREADY_DECIDED);
 
-      await db
+      // Only a pending row: a decision already made, or a release already recorded
+      // on it, must not be overwritten by a page somebody left open.
+      const decided = await db
         .update(schema.actionLog)
         .set({
           status: "approved",
-          approvedBy: "operator-dashboard",
+          approvedBy: OPERATOR,
           approvedAt: new Date(),
           selectedOption: option || null,
         })
-        .where(eq(schema.actionLog.id, id));
+        .where(and(eq(schema.actionLog.id, id), eq(schema.actionLog.status, "pending_approval")))
+        .returning({ id: schema.actionLog.id });
+      if (decided.length === 0) return refuse(reply, ALREADY_DECIDED);
 
       logger.info({ actionId: id, selectedOption: option }, "Action approved via dashboard");
       reply.redirect("/dashboard/approvals");
@@ -392,19 +408,141 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       const db = getDb();
       const { id } = request.params;
       const { reason } = request.body ?? {};
+      if (!UUID.test(id)) return refuse(reply, ALREADY_DECIDED);
 
-      await db
+      const decided = await db
         .update(schema.actionLog)
         .set({
           status: "rejected",
           rejectionReason: reason || "Rejected by operator",
         })
-        .where(eq(schema.actionLog.id, id));
+        .where(and(eq(schema.actionLog.id, id), eq(schema.actionLog.status, "pending_approval")))
+        .returning({ id: schema.actionLog.id });
+      if (decided.length === 0) return refuse(reply, ALREADY_DECIDED);
 
       logger.info({ actionId: id, reason }, "Action rejected via dashboard");
       reply.redirect("/dashboard/approvals");
     },
   );
+
+  // ─── Take an Acceptance or a Release Back ─────────────────────────────────
+
+  app.post<{ Params: { id: string } }>(
+    "/dashboard/withdraw-acceptance/:id",
+    async (request, reply) => {
+      const { id } = request.params;
+      if (UUID.test(id) && (await withdrawAcceptance(id, OPERATOR))) {
+        return reply.redirect("/dashboard/approvals");
+      }
+      return refuse(
+        reply,
+        "This proposal is no longer waiting for a release: it was released or withdrawn meanwhile. Nothing was changed.",
+      );
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/dashboard/withdraw-release/:id",
+    async (request, reply) => {
+      const { id } = request.params;
+      const result = UUID.test(id)
+        ? await withdrawRelease(id, OPERATOR)
+        : ({ status: "not_released" } as const);
+      if (result.status === "withdrawn") return reply.redirect("/dashboard/approvals");
+      return refuse(
+        reply,
+        result.status === "measured"
+          ? "This release was already measured, and its verdict describes the time it was live. Nothing was changed."
+          : "No release is recorded on this proposal: it was withdrawn meanwhile. Nothing was changed.",
+      );
+    },
+  );
+}
+
+/** An id of any other shape names no action, and the database would answer it with an error. */
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Who the dashboard records: it has one shared operator login. */
+const OPERATOR = "operator-dashboard";
+
+const ALREADY_DECIDED =
+  "This action is no longer pending: it was approved, rejected or removed meanwhile. Nothing was changed.";
+
+/** A click the current state no longer allows. */
+function refuse(reply: FastifyReply, message: string): FastifyReply {
+  const content = `
+    <div class="card">
+      <p style="margin-bottom: 16px;">${esc(message)}</p>
+      <a href="/dashboard/approvals" class="btn btn-view">Back to approvals</a>
+    </div>`;
+  return reply.status(409).type("text/html").send(baseLayout("Not changed", content));
+}
+
+// ─── Accepted and Released Proposals ──────────────────────────────────────────
+
+/** Rows a list shows at most; the page says so when it is full. */
+const PROPOSAL_LIST_LIMIT = 200;
+
+interface WaitingRow extends ProposalRow {
+  canonicalId: string | null;
+}
+
+/** Every client's accepted proposals no release has claimed, oldest approval first. */
+async function loadWaiting(): Promise<WaitingRow[]> {
+  return getDb()
+    .select({
+      ...proposalColumns(),
+      ...proposalSiteColumns(),
+      canonicalId: sql<string | null>`${schema.clients.config} ->> 'canonicalClientId'`,
+    })
+    .from(schema.actionLog)
+    .innerJoin(schema.clients, eq(schema.clients.id, schema.actionLog.clientId))
+    .where(and(releaseCandidateSql(), unreleasedSql(schema.actionLog.metadata)))
+    .orderBy(schema.actionLog.approvedAt, schema.actionLog.id)
+    .limit(PROPOSAL_LIST_LIMIT);
+}
+
+interface ReleasedRow {
+  id: string;
+  clientDomain: string;
+  action: string;
+  description: string;
+  metadata: unknown;
+  executedAt: Date | null;
+  experimentStatus: string | null;
+  measurementEnd: Date | null;
+}
+
+/** Released proposals whose measurement has no verdict yet, newest release first. */
+async function loadReleased(): Promise<ReleasedRow[]> {
+  const { actionLog, clients, intelligenceExperiments: experiments } = schema;
+  return getDb()
+    .select({
+      id: actionLog.id,
+      clientDomain: clients.domain,
+      action: actionLog.action,
+      description: actionLog.description,
+      metadata: actionLog.metadata,
+      executedAt: actionLog.executedAt,
+      experimentStatus: experiments.status,
+      measurementEnd: experiments.measurementEnd,
+    })
+    .from(actionLog)
+    .innerJoin(clients, eq(clients.id, actionLog.clientId))
+    .leftJoin(experiments, sql`${experiments.id}::text = ${actionLog.metadata} ->> 'experiment_id'`)
+    .where(
+      and(
+        eq(actionLog.status, "approved"),
+        sql`${actionLog.metadata} -> 'release' IS NOT NULL`,
+        sql`${experiments.result} ->> 'verdict' IS NULL`,
+      ),
+    )
+    .orderBy(
+      sql`${actionLog.metadata} #>> '{release,releasedAt}' DESC`,
+      sql`${actionLog.metadata} #>> '{release,contractId}'`,
+      actionLog.id,
+    )
+    .limit(PROPOSAL_LIST_LIMIT);
 }
 
 // ─── HTML Renderers ───────────────────────────────────────────────────────────
@@ -481,6 +619,7 @@ interface DashboardClientDetailRow {
   industry: string;
   city?: string | null;
   state?: string | null;
+  config?: unknown;
 }
 
 interface DashboardClientRow {
@@ -591,6 +730,15 @@ function renderPortfolio(
   return baseLayout("Portfolio", content);
 }
 
+/** Set by registration (src/api/clients/register.ts), which keeps the stored project. */
+function renderAnalyticsConflict(config: unknown): string {
+  const mapping = (config as { analytics_mapping?: { status?: unknown } } | null | undefined)
+    ?.analytics_mapping;
+  return mapping?.status === "conflict"
+    ? `<p style="color: #fbbf24; margin-bottom: 24px;">The last release sends analytics to another PostHog project than the one stored for this client. The stored one is still used, so visitor numbers may be missing. Correct whichever is wrong.</p>`
+    : "";
+}
+
 function renderClientDetail(
   client: DashboardClientDetailRow,
   rankings: DashboardRankingRow[],
@@ -631,6 +779,8 @@ function renderClientDetail(
   const content = `
     <h2 style="margin-bottom: 8px; color: #f8fafc;">${esc(client.name)}</h2>
     <p style="color: #94a3b8; margin-bottom: 24px;">${esc(client.domain)} | ${esc(client.industry)} | ${esc(client.city || "")}, ${esc(client.state || "")}</p>
+
+    ${renderAnalyticsConflict(client.config)}
 
     <h3 style="margin-bottom: 12px; color: #f8fafc;">Rankings (Last 7 Days)</h3>
     <table>
@@ -841,14 +991,11 @@ function renderProposalTarget(proposal: Record<string, unknown>): string {
     .join("");
 }
 
-/**
- * The one control of a proposal-only record. "Record only" is said only when
- * acknowledging queues nothing.
- */
-function renderAcknowledgeForm(actionId: string, queuesJob: boolean): string {
+/** The one control of a proposal-only record: it joins the list Website-Bot can import. */
+function renderAcceptForm(actionId: string): string {
   return `
           <form method="POST" action="/dashboard/approve/${encodeURIComponent(actionId)}">
-            <button type="submit" class="btn btn-approve">Acknowledge${queuesJob ? "" : " (record only)"}</button>
+            <button type="submit" class="btn btn-approve">Accept for the next release</button>
           </form>`;
 }
 
@@ -888,7 +1035,7 @@ function followUpOf(row: DashboardApprovalRow): { template: PlanTemplate; queued
   return { template, queued: status === "queued" || status === "covered" };
 }
 
-/** What pressing the approve or acknowledge button does, and what it does not. */
+/** What pressing the approve or accept button does, and what it does not. */
 function renderApprovalNotice(
   row: DashboardApprovalRow,
   isProposal: boolean,
@@ -897,7 +1044,7 @@ function renderApprovalNotice(
   let effect: string;
   if (isProposal) {
     effect =
-      "<strong>Proposal only.</strong> Acknowledging records that you accept this proposal and clears it from this queue. SEO-Bot changes nothing on the site: the change is made by Website-Bot.";
+      "Website-Bot can import accepted proposals. Nothing changes on the site until you edit the site specification and release it. SEO-Bot measures the result after a production release that names this proposal.";
   } else if (THIRD_PARTY_ACTIONS.has(row.action)) {
     effect =
       "Approving records your approval. SEO-Bot sends no message and submits nothing to a third party itself.";
@@ -921,17 +1068,144 @@ function renderApprovalNotice(
         <p style="margin: 12px 0; color: #93c5fd;">${effect}${job}</p>`;
 }
 
-function renderApprovals(pending: DashboardApprovalRow[]): string {
-  if (pending.length === 0) {
-    const content = `
-      <h2 style="margin-bottom: 16px; color: #f8fafc;">Pending Approvals</h2>
-      <div class="card" style="text-align: center; padding: 40px;">
-        <p style="color: #6ee7b7; font-size: 18px;">All clear — no pending approvals.</p>
-      </div>
-    `;
-    return baseLayout("Approvals", content);
-  }
+/** Page and keyword of a proposal, for a list row. All of it is LLM/DB text. */
+function renderTargetCell(metadata: unknown): string {
+  const target = (metadata ?? {}) as Record<string, unknown>;
+  return (
+    [target.clientUrl ?? target.target_url, target.keyword ?? target.target_keyword]
+      .filter(Boolean)
+      .map(esc)
+      .join("<br>") || "—"
+  );
+}
 
+const instant = (value: unknown): string =>
+  value instanceof Date ? value.toISOString().slice(0, 16).replace("T", " ") : "—";
+
+function listFull(rows: readonly unknown[]): string {
+  return rows.length >= PROPOSAL_LIST_LIMIT
+    ? `<p style="color: #fbbf24;">Only the first ${PROPOSAL_LIST_LIMIT} are shown.</p>`
+    : "";
+}
+
+/** Why Website-Bot cannot import an accepted proposal, or nothing when it can. */
+function renderImportProblem(row: WaitingRow): string {
+  const reason = row.canonicalId
+    ? unsealableReason(row, row.canonicalId)
+    : "its client has no Website-Bot registration";
+  return reason
+    ? `<p style="color: #fca5a5; font-size: 13px;">Website-Bot cannot import this: ${esc(reason)}.</p>`
+    : "";
+}
+
+function renderWaiting(rows: WaitingRow[]): string {
+  const body = rows
+    .map(
+      (row) => `
+    <tr>
+      <td>${esc(row.domain)}</td>
+      <td>${esc(row.action)}</td>
+      <td>${esc(row.description)}${renderImportProblem(row)}</td>
+      <td>${renderTargetCell(row.metadata)}</td>
+      <td>${instant(row.approvedAt)}</td>
+      <td>
+        <form method="POST" action="/dashboard/withdraw-acceptance/${encodeURIComponent(row.id)}">
+          <button type="submit" class="btn btn-reject">Withdraw acceptance</button>
+        </form>
+      </td>
+    </tr>`,
+    )
+    .join("");
+  return `
+    <h2 style="margin: 32px 0 16px; color: #f8fafc;">Accepted, waiting for release (${rows.length})</h2>
+    ${listFull(rows)}
+    <table>
+      <thead><tr><th>Client</th><th>Action</th><th>Proposal</th><th>Target</th><th>Accepted (UTC)</th><th></th></tr></thead>
+      <tbody>${body || '<tr><td colspan="6" style="color: #94a3b8;">Nothing is waiting.</td></tr>'}</tbody>
+    </table>`;
+}
+
+const RELEASE_LABELS: Readonly<Record<string, string>> = {
+  no_baseline: "No earlier release to compare the page with",
+  operator_declared: "The page content cannot show this change",
+  page_not_in_release: "This release has no such page",
+  last_release_not_earlier:
+    "The last recorded release went live no earlier, so the page was not compared",
+};
+
+function renderReleaseLabel(label: unknown): string {
+  if (typeof label !== "string") return "The page changed";
+  const meaning = RELEASE_LABELS[label];
+  return `<span class="badge badge-warning">${esc(label)}</span>${meaning ? `<br>${esc(meaning)}` : ""}`;
+}
+
+function measurementState(row: ReleasedRow): string {
+  if (row.experimentStatus === "measuring") return `until ${instant(row.measurementEnd)}`;
+  if (row.experimentStatus) return `stopped: ${esc(row.experimentStatus)}`;
+  return row.executedAt ? "recorded; nothing to measure" : "starts at the next sweep";
+}
+
+/**
+ * One group per release. A withdrawal is about the release, so there is one button
+ * for all the proposals it carried.
+ */
+function renderReleased(rows: ReleasedRow[]): string {
+  const groups = new Map<string, { contractId: string; releasedAt: string; rows: ReleasedRow[] }>();
+  for (const row of rows) {
+    const { release } = row.metadata as {
+      release?: { contractId?: unknown; releasedAt?: unknown };
+    };
+    const contractId = String(release?.contractId ?? "not recorded");
+    // A malformed stamp names no release, so it stands alone.
+    const key = typeof release?.contractId === "string" ? contractId : row.id;
+    const group = groups.get(key) ?? {
+      contractId,
+      releasedAt: String(release?.releasedAt ?? "not recorded"),
+      rows: [],
+    };
+    group.rows.push(row);
+    groups.set(key, group);
+  }
+  const cards = [...groups.values()]
+    .map(
+      (group) => `
+    <div class="card" style="margin-bottom: 16px;">
+      <h3>Release ${esc(group.contractId)}</h3>
+      <p style="color: #94a3b8; margin-bottom: 8px;">Live since ${esc(group.releasedAt)}</p>
+      <table>
+        <thead><tr><th>Client</th><th>Action</th><th>Proposal</th><th>Target</th><th>Evidence</th><th>Measurement (UTC)</th></tr></thead>
+        <tbody>${group.rows
+          .map(
+            (row) => `
+          <tr>
+            <td>${esc(row.clientDomain)}</td>
+            <td>${esc(row.action)}</td>
+            <td>${esc(row.description)}</td>
+            <td>${renderTargetCell(row.metadata)}</td>
+            <td>${renderReleaseLabel((row.metadata as { release_label?: unknown }).release_label)}</td>
+            <td>${measurementState(row)}</td>
+          </tr>`,
+          )
+          .join("")}</tbody>
+      </table>
+      <form method="POST" action="/dashboard/withdraw-release/${encodeURIComponent(group.rows[0].id)}">
+        <button type="submit" class="btn btn-reject">Release withdrawn</button>
+      </form>
+      <p style="color: #94a3b8; font-size: 13px; margin-top: 8px;">Use this after rolling the site back. It stops the measurement of every proposal in this release and returns them to the waiting list. If the rollback also undid later releases, press it for each of them.</p>
+    </div>`,
+    )
+    .join("");
+  return `
+    <h2 style="margin: 32px 0 16px; color: #f8fafc;">Released, being measured (${rows.length})</h2>
+    ${listFull(rows)}
+    ${cards || '<p style="color: #94a3b8;">Nothing is being measured.</p>'}`;
+}
+
+function renderApprovals(
+  pending: DashboardApprovalRow[],
+  waiting: WaitingRow[],
+  released: ReleasedRow[],
+): string {
   const approvalCards = pending
     .map((a) => {
       let options: DashboardOptionRow[] = [];
@@ -979,7 +1253,7 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
         ${optionsHtml}
         ${renderApprovalNotice(a, proposal !== null, followUp)}
         <div style="margin-top: 16px; display: flex; gap: 8px;">
-          ${proposal ? renderAcknowledgeForm(a.id, followUp !== null && !followUp.queued) : ""}
+          ${proposal ? renderAcceptForm(a.id) : ""}
           ${!proposal && options.length === 0 ? renderApproveForm(a.id) : ""}
           ${options
             .map(
@@ -1002,9 +1276,15 @@ function renderApprovals(pending: DashboardApprovalRow[]): string {
     })
     .join("");
 
+  const allClear = `
+      <div class="card" style="text-align: center; padding: 40px;">
+        <p style="color: #6ee7b7; font-size: 18px;">All clear — no pending approvals.</p>
+      </div>`;
   const content = `
     <h2 style="margin-bottom: 16px; color: #f8fafc;">Pending Approvals (${pending.length})</h2>
-    ${approvalCards}
+    ${approvalCards || allClear}
+    ${renderWaiting(waiting)}
+    ${renderReleased(released)}
   `;
 
   return baseLayout("Approvals", content);

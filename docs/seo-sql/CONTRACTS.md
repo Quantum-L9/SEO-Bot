@@ -37,7 +37,9 @@ the follow-up job that prepares the change, at most once per client, job and UTC
 day; other approvals are recorded as covered by that run. On **release** it records the action
 as executed and measures it. SEO-Bot changes no site, so nothing it does itself
 makes a proposal take effect: only a confirmed Website-Bot release stamped on the
-row as `metadata.release` does (`src/intelligence/release-stamp.ts`), and every
+row as `metadata.release` does (`src/intelligence/release-stamp.ts`). Registration
+writes it when a release names the proposal, and an operator can take it back while
+the release has no verdict (`src/intelligence/release-withdrawal.ts`). Every
 window date is the release's. Until then the row stays `approved`, unclaimed and
 unmeasured. Outreach and other off-site actions stay so for good, because no code
 performs one. Each row is claimed with a conditional `executed_at` stamp in the

@@ -38,6 +38,37 @@ export interface DiscoverabilitySiteSpecV1 {
   aliases?: string[];
 }
 
+/** How `release.routes[].content_digest` is computed (Website-Bot owns the recipe). */
+export const ROUTE_CONTENT_DIGEST_SCHEMA = "l9.route-content-digest/v1" as const;
+export const MAX_IMPROVEMENT_REFS = 50;
+const MAX_RELEASE_ROUTES = 500;
+
+/** A proposal this release contains, as imported (improvement-proposal.ts). */
+export interface ImprovementRef {
+  proposal_id: string;
+  payload_digest: string;
+}
+
+/** 1.10.0, additive: what the host reported about the release, and what each page holds. */
+export interface HandoffRelease {
+  /** The target the host reported, not the one that was asked for. */
+  target: "production" | "preview";
+  /** When the host reported the deployment ready. */
+  ready_at: string;
+  content_digest_schema: typeof ROUTE_CONTENT_DIGEST_SCHEMA;
+  /** One entry per page; the digest is stable across builds of unchanged content. */
+  routes: Array<{ path: string; content_digest: string }>;
+}
+
+/** 1.10.0, additive: where the site sends analytics. It never carries a key. */
+export interface HandoffAnalytics {
+  provider: "posthog";
+  /** The numeric project id. */
+  project_id: string;
+  /** Bare https origin. A record only: SEO-Bot queries its own configured address. */
+  ingestion_host: string;
+}
+
 export interface WebsiteFactoryHandoffV3 {
   protocol: typeof WEBSITE_FACTORY_HANDOFF_PROTOCOL;
   schema_version: typeof WEBSITE_FACTORY_HANDOFF_VERSION;
@@ -86,6 +117,10 @@ export interface WebsiteFactoryHandoffV3 {
   };
   /** 1.9.0, additive: the discoverability site spec the release was gated against. */
   discoverability_site_spec?: DiscoverabilitySiteSpecV1;
+  release?: HandoffRelease;
+  /** 1.10.0, additive: the accepted proposals this release contains. Needs `release`. */
+  improvement_refs?: ImprovementRef[];
+  analytics?: HandoffAnalytics;
   proof: {
     receipt_id: string;
     receipt_status: "succeeded";
@@ -107,6 +142,24 @@ const SHA1 = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ENV_REFERENCE = /^env:\/\/[A-Z][A-Z0-9_]*$/;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
+
+/** An existing instant written as a UTC ISO timestamp. */
+export function isUtcInstant(value: unknown): value is string {
+  if (typeof value !== "string" || !UTC_INSTANT.test(value)) return false;
+  const parsed = Date.parse(value);
+  // Date.parse rolls 2026-02-30 over to March; the round trip refuses it.
+  return (
+    !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 19) === value.slice(0, 19)
+  );
+}
+
+/** "/" or "/a/b": a path without trailing slash, query, fragment or white space. */
+export function isRoutePath(value: unknown): value is string {
+  return typeof value === "string" && (value === "/" || /^(\/[^\s/?#\\]+)+$/.test(value));
+}
 
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
@@ -307,6 +360,76 @@ function assertHandoffSiteSpec(contract: WebsiteFactoryHandoffV3): void {
       throw new Error(`discoverability_site_spec.${key} must be a list of non-empty strings`);
 }
 
+function assertBareHttpsOrigin(value: unknown, field: string): void {
+  let origin: string | undefined;
+  try {
+    const url = new URL(String(value));
+    if (url.protocol === "https:") origin = url.origin;
+  } catch {
+    // Reported below.
+  }
+  if (origin === undefined || origin !== value)
+    throw new Error(`${field} must be a bare https origin`);
+}
+
+function assertHandoffRelease(contract: WebsiteFactoryHandoffV3): void {
+  const { release } = contract;
+  if (release === undefined) return;
+  if (!isPlainRecord(release)) throw new Error("release must be an object");
+  if (release.target !== "production" && release.target !== "preview")
+    throw new Error("release.target must be production or preview");
+  if (!isUtcInstant(release.ready_at))
+    throw new Error("release.ready_at must be a UTC ISO timestamp");
+  if (release.content_digest_schema !== ROUTE_CONTENT_DIGEST_SCHEMA)
+    throw new Error(`release.content_digest_schema must be ${ROUTE_CONTENT_DIGEST_SCHEMA}`);
+  if (
+    !Array.isArray(release.routes) ||
+    release.routes.length === 0 ||
+    release.routes.length > MAX_RELEASE_ROUTES
+  )
+    throw new Error(`release.routes must hold 1 to ${MAX_RELEASE_ROUTES} pages`);
+  const paths = new Set<string>();
+  for (const route of release.routes) {
+    if (!isPlainRecord(route) || !isRoutePath(route.path))
+      throw new Error("release.routes[].path must be a route path");
+    if (!SHA256.test(String(route.content_digest)))
+      throw new Error(`release.routes ${route.path} needs a lowercase SHA-256 content_digest`);
+    if (paths.has(route.path)) throw new Error(`release.routes repeats ${route.path}`);
+    paths.add(route.path);
+  }
+}
+
+function assertHandoffImprovementRefs(contract: WebsiteFactoryHandoffV3): void {
+  const refs = contract.improvement_refs;
+  if (refs === undefined) return;
+  if (!Array.isArray(refs) || refs.length === 0 || refs.length > MAX_IMPROVEMENT_REFS)
+    throw new Error(`improvement_refs must hold 1 to ${MAX_IMPROVEMENT_REFS} proposals`);
+  if (contract.release === undefined) throw new Error("improvement_refs needs release");
+  const ids = new Set<string>();
+  for (const ref of refs) {
+    if (!isPlainRecord(ref) || !UUID.test(String(ref.proposal_id)))
+      throw new Error("improvement_refs[].proposal_id must be a lowercase UUID");
+    if (!SHA256.test(String(ref.payload_digest)))
+      throw new Error("improvement_refs[].payload_digest must be lowercase SHA-256 hex");
+    if (ids.has(ref.proposal_id)) throw new Error(`improvement_refs repeats ${ref.proposal_id}`);
+    ids.add(ref.proposal_id);
+  }
+}
+
+function assertHandoffAnalytics(contract: WebsiteFactoryHandoffV3): void {
+  const { analytics } = contract;
+  if (analytics === undefined) return;
+  if (!isPlainRecord(analytics) || analytics.provider !== "posthog")
+    throw new Error("analytics.provider must be posthog");
+  if (!/^\d{1,12}$/.test(String(analytics.project_id)))
+    throw new Error("analytics.project_id must be the numeric project id");
+  assertBareHttpsOrigin(analytics.ingestion_host, "analytics.ingestion_host");
+  // Closed on purpose: a key must have nowhere to travel.
+  for (const key of Object.keys(analytics))
+    if (!["provider", "project_id", "ingestion_host"].includes(key))
+      throw new Error(`analytics has an unknown field ${key}`);
+}
+
 export function assertWebsiteFactoryHandoffV3(
   value: unknown,
 ): asserts value is WebsiteFactoryHandoffV3 {
@@ -316,5 +439,8 @@ export function assertWebsiteFactoryHandoffV3(
   assertHandoffSeo(contract);
   assertHandoffSite(contract);
   assertHandoffSiteSpec(contract);
+  assertHandoffRelease(contract);
+  assertHandoffImprovementRefs(contract);
+  assertHandoffAnalytics(contract);
   assertHandoffProofAndIntegrity(contract);
 }

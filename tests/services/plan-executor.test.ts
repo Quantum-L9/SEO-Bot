@@ -31,6 +31,7 @@ interface MockGap {
     status: string;
   }>;
   status: string;
+  generatedAt: Date;
 }
 
 // Mutable gap fixture — each test sets what the "planned" query returns.
@@ -53,6 +54,7 @@ const metaTitleGap = () => ({
     },
   ],
   status: "planned",
+  generatedAt: new Date("2026-12-01T09:00:00.000Z"),
 });
 
 const twoActionGap = () => {
@@ -85,6 +87,7 @@ const faqGap = () => ({
     },
   ],
   status: "planned",
+  generatedAt: new Date("2026-12-01T09:00:00.000Z"),
 });
 
 /** The committed action_log: one row per proposal that survived its transaction. */
@@ -276,6 +279,8 @@ describe("executeSurpassPlans — GAP-07 (proposal records only)", () => {
           sourceBranch: "release",
           targetPath: "src/pages/services/index.astro",
           proposedValue: "Best Roofer Austin TX",
+          gapAnalysisId: "gap-1",
+          gapAnalysedAt: "2026-12-01T09:00:00.000Z",
         },
       }),
     );

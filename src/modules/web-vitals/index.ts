@@ -25,10 +25,14 @@ import { eq } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
-import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
 import { safeErrorMessage } from "../../core/redact.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { getNotificationService } from "../../services/notifications.js";
+import {
+  hostFilter,
+  queryUrl,
+  resolveAnalyticsScope,
+} from "../behavior-intelligence/analytics-scope.js";
 import { registerDiscoverabilityHandlers } from "./discoverability-job.js";
 
 const logger = createModuleLogger("web-vitals");
@@ -201,15 +205,18 @@ async function fetchRumFromPosthog(
     .where(eq(schema.clients.id, clientId))
     .limit(1);
 
-  if (!client?.posthogApiKey || !client?.posthogProjectId) {
-    logger.debug({ clientId }, "No PostHog config — skipping RUM");
+  if (!client) return null;
+  const scope = await resolveAnalyticsScope(client, config.POSTHOG_PERSONAL_API_KEY);
+  if (scope.status !== "ok") {
+    logger.debug({ clientId, reason: scope.reason }, "RUM skipped");
     return null;
   }
+  const host = hostFilter(scope.hosts);
 
   try {
     // Query PostHog for web-vitals events from last 24h
     const response = await axios.post(
-      `${config.POSTHOG_API_URL}/api/projects/${client.posthogProjectId}/query`,
+      queryUrl(config.POSTHOG_API_URL, scope.projectId),
       {
         query: {
           kind: "HogQLQuery",
@@ -222,25 +229,21 @@ async function fetchRumFromPosthog(
               avg(toFloat64OrNull(JSONExtractString(properties, 'ttfb'))) as avg_ttfb
             FROM events
             WHERE event = 'web_vitals'
+              AND ${host.sql}
               AND timestamp > now() - interval 1 day
           `,
+          values: host.values,
         },
       },
       {
-        // Prefer per-client phx_* when stored; else shared POSTHOG_PERSONAL_API_KEY.
-        // Project ingestion keys (phc_*) are not valid Query API credentials (SEO-Bot#18).
-        headers: {
-          Authorization: `Bearer ${resolvePostHogQueryApiKey(
-            client.posthogApiKey,
-            config.POSTHOG_PERSONAL_API_KEY,
-          )}`,
-        },
+        headers: { Authorization: `Bearer ${scope.queryKey}` },
         timeout: 30000,
       },
     );
 
     const results = response.data?.results?.[0];
-    if (!results) return null;
+    // An average over no event is null: this host sent no measurement to record.
+    if (!Array.isArray(results) || results.every((value) => value === null)) return null;
 
     return {
       lcp: results[0] || null,

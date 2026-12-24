@@ -34,14 +34,21 @@
 import axios from "axios";
 import type { Job } from "bullmq";
 import { and, desc, eq, gte } from "drizzle-orm";
-import { POSTHOG_EVENTS } from "../../contracts/posthog_events.js";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
-import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
+import { type AnalyticsScope, queryUrl, resolveAnalyticsScope } from "./analytics-scope.js";
+import {
+  type HogQlQuery,
+  landingPagesQuery,
+  measured,
+  measuredRate,
+  pageMetricsQuery,
+  pageSessionsQuery,
+} from "./engagement-queries.js";
 import { measuredScrollPercent, scrollFraction } from "./scroll-depth.js";
 
 const logger = createModuleLogger("behavior-intelligence");
@@ -57,12 +64,13 @@ class PostHogClient {
     this.apiKey = apiKey;
   }
 
-  async query(projectId: string, hogql: string): Promise<unknown[]> {
+  /** Rows of a query, or none when it failed: the caller stores nothing it did not read. */
+  async query(projectId: string, { sql, values }: HogQlQuery): Promise<unknown[][]> {
     try {
       const response = await axios.post(
-        `${this.baseUrl}/api/projects/${projectId}/query`,
+        queryUrl(this.baseUrl, projectId),
         {
-          query: { kind: "HogQLQuery", query: hogql },
+          query: { kind: "HogQLQuery", query: sql, values },
         },
         {
           headers: { Authorization: `Bearer ${this.apiKey}` },
@@ -70,7 +78,8 @@ class PostHogClient {
         },
       );
 
-      return response.data?.results || [];
+      const results: unknown = response.data?.results;
+      return Array.isArray(results) ? results.filter(Array.isArray) : [];
     } catch (error: unknown) {
       logger.error(
         { error: error instanceof Error ? error.message : String(error) },
@@ -125,124 +134,51 @@ async function pullEngagementData(job: Job): Promise<void> {
     .where(eq(schema.clients.id, clientId))
     .limit(1);
 
-  if (!client?.posthogProjectId || !client?.posthogApiKey) {
-    logger.debug({ clientDomain }, "No PostHog config — skipping behavior pull");
+  // Decided on the key a query would use, not on the client having one of its own.
+  const scope: AnalyticsScope = client
+    ? await resolveAnalyticsScope(client, config.POSTHOG_PERSONAL_API_KEY)
+    : { status: "unavailable", reason: "project_not_mapped" };
+  if (scope.status !== "ok") {
+    logger.debug({ clientDomain, reason: scope.reason }, "Behavior pull skipped");
     return;
   }
-
-  // Query API needs a personal key (phx_*). Project ingestion keys (phc_*) in
-  // clients.posthog_api_key only gate readiness; multi-org tenants may store
-  // phx_* there to override the shared POSTHOG_PERSONAL_API_KEY (SEO-Bot#18).
-  const queryKey = resolvePostHogQueryApiKey(client.posthogApiKey, config.POSTHOG_PERSONAL_API_KEY);
-  const posthog = new PostHogClient(config.POSTHOG_API_URL, queryKey);
+  const { projectId, hosts } = scope;
+  const posthog = new PostHogClient(config.POSTHOG_API_URL, scope.queryKey);
   const today = new Date().toISOString().split("T")[0];
 
   logger.info({ clientDomain }, "Pulling engagement data from PostHog");
 
-  // ─── Query 1: Page-level engagement metrics ─────────────────────────────
-  //
-  // Scroll depth is its own event in the shared contract (emitted once per page
-  // by Website-Bot's snippet, with `scroll_depth` as an integer percent), not a
-  // property of `$pageview`. Reading it off pageview rows returned null for
-  // every page, so the two event kinds are read together and split per column.
-  // Event names come from the shared contract, never from a literal here.
-
-  const pageviewEvent = `'${POSTHOG_EVENTS.PAGEVIEW}'`;
-  const scrollDepthEvent = `'${POSTHOG_EVENTS.SCROLL_DEPTH}'`;
-
-  const pageMetrics = await posthog.query(
-    client.posthogProjectId,
-    `
-    SELECT
-      properties.$current_url as page_url,
-      countIf(event = ${pageviewEvent}) as pageviews,
-      uniqIf(distinct_id, event = ${pageviewEvent}) as unique_visitors,
-      avgIf(toFloat64OrNull(properties.$session_duration), event = ${pageviewEvent}) as avg_session_duration,
-      avgIf(toFloat64OrNull(properties.scroll_depth), event = ${scrollDepthEvent}) as avg_scroll_depth
-    FROM events
-    WHERE event IN (${pageviewEvent}, ${scrollDepthEvent})
-      AND timestamp > now() - interval 1 day
-    GROUP BY page_url
-    HAVING pageviews > 0
-    ORDER BY pageviews DESC
-    LIMIT 50
-  `,
-  );
-
-  // ─── Query 2: Exit rates per page ──────────────────────────────────────
-
-  const exitRates = await posthog.query(
-    client.posthogProjectId,
-    `
-    SELECT
-      properties.$current_url as page_url,
-      count() as total_views,
-      countIf(properties.$is_exit = 'true') as exits,
-      exits / total_views as exit_rate
-    FROM events
-    WHERE event = ${pageviewEvent}
-      AND timestamp > now() - interval 1 day
-    GROUP BY page_url
-    HAVING total_views >= 5
-    ORDER BY exit_rate DESC
-    LIMIT 30
-  `,
-  );
-
-  // ─── Query 3: Bounce rates per page ────────────────────────────────────
-
-  const bounceRates = await posthog.query(
-    client.posthogProjectId,
-    `
-    SELECT
-      properties.$entry_current_url as landing_page,
-      count() as sessions,
-      countIf(properties.$session_page_count = 1) as bounces,
-      bounces / sessions as bounce_rate
-    FROM events
-    WHERE event = ${pageviewEvent}
-      AND properties.$entry_current_url != ''
-      AND timestamp > now() - interval 1 day
-    GROUP BY landing_page
-    HAVING sessions >= 3
-    ORDER BY bounce_rate DESC
-    LIMIT 30
-  `,
-  );
+  const pages = await posthog.query(projectId, pageMetricsQuery(hosts));
+  const sessions = byPage(await posthog.query(projectId, pageSessionsQuery(hosts)));
+  const landings = byPage(await posthog.query(projectId, landingPagesQuery(hosts)));
 
   // ─── Store aggregated data ─────────────────────────────────────────────
+  //
+  // A page the session queries say nothing about has an unknown rate, not a rate
+  // of 0: a stored 0 reads as "nobody ever leaves here".
 
-  for (const row of pageMetrics as unknown as Array<
-    [string, number, number, number, number | null]
-  >) {
-    const pagePath = extractPath(row[0]);
-    const pageviews = row[1] || 0;
-    const uniqueVisitors = row[2] || 0;
-    const avgTime = row[3] || 0;
-    const avgScroll = measuredScrollPercent(row[4]);
-
-    // Find matching exit/bounce rates
-    const exitRow = (exitRates as unknown as Array<[string, number, number, number]>).find(
-      (e) => extractPath(e[0]) === pagePath,
-    );
-    const bounceRow = (bounceRates as unknown as Array<[string, number, number, number]>).find(
-      (b) => extractPath(b[0]) === pagePath,
-    );
-
+  for (const [page, pageviews, uniqueVisitors, scroll] of pages) {
+    if (typeof page !== "string") continue;
+    const session = sessions.get(page);
     await db.insert(schema.pageEngagement).values({
       clientId,
-      pagePath,
-      avgTimeOnPage: avgTime,
-      avgScrollDepth: avgScroll,
-      bounceRate: bounceRow ? bounceRow[3] : null,
-      exitRate: exitRow ? exitRow[3] : null,
-      uniqueVisitors,
-      totalPageviews: pageviews,
+      pagePath: page,
+      avgTimeOnPage: measured(session?.[4]),
+      avgScrollDepth: measuredScrollPercent(scroll),
+      bounceRate: measuredRate(landings.get(page)?.[2]),
+      exitRate: measuredRate(session?.[3]),
+      uniqueVisitors: measured(uniqueVisitors) ?? 0,
+      totalPageviews: measured(pageviews) ?? 0,
       period: today,
     });
   }
 
-  logger.info({ clientDomain, pagesTracked: pageMetrics.length }, "Engagement data stored");
+  logger.info({ clientDomain, pagesTracked: pages.length }, "Engagement data stored");
+}
+
+/** Query rows keyed by their first column, the page. */
+function byPage(rows: unknown[][]): Map<unknown, unknown[]> {
+  return new Map(rows.map((row) => [row[0], row]));
 }
 
 // ─── Handler: Generate Insights (STRATEGIC LLM - weekly) ─────────────────────
@@ -252,6 +188,27 @@ async function generateInsights(job: Job): Promise<void> {
   if (!clientId) return;
 
   const db = getDb();
+
+  // A paid call. Reading clients with the shared key, and filling in a project id
+  // from a release, gave many more of them the data this report needs. Neither may
+  // start buying it: only a client an operator set up with both gets it by default.
+  const [client] = await db
+    .select({ posthogApiKey: schema.clients.posthogApiKey, config: schema.clients.config })
+    .from(schema.clients)
+    .where(eq(schema.clients.id, clientId))
+    .limit(1);
+  const filledIn =
+    (client?.config as { posthog_project_from_handoff?: unknown } | null | undefined)
+      ?.posthog_project_from_handoff === true;
+  const setUpByOperator = Boolean(client?.posthogApiKey?.trim()) && !filledIn;
+  if (!setUpByOperator && !getConfig().BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED) {
+    logger.info(
+      { clientId, clientDomain },
+      "Behavior insights skipped: no operator set this client up with its own PostHog key and project, and BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED is off",
+    );
+    return;
+  }
+
   const notifications = getNotificationService();
 
   // Get last 7 days of engagement data
@@ -307,7 +264,7 @@ Be specific. Reference actual page paths. Give concrete recommendations.`,
 Industry: ${clientConfig?.industry || "local service"}
 
 TOP ENGAGEMENT PAGES:
-${topByEngagement.map((p) => `${p.pagePath}: ${(p.avgTimeOnPage || 0).toFixed(0)}s avg time, ${p.avgScrollDepth === null ? "scroll not measured" : `${p.avgScrollDepth.toFixed(0)}% scroll`}, ${p.totalPageviews} views`).join("\n")}
+${topByEngagement.map((p) => `${p.pagePath}: ${p.avgTimeOnPage === null ? "time not measured" : `${p.avgTimeOnPage.toFixed(0)}s avg time`}, ${p.avgScrollDepth === null ? "scroll not measured" : `${p.avgScrollDepth.toFixed(0)}% scroll`}, ${p.totalPageviews} views`).join("\n")}
 
 DEAD ENDS (high exit rate):
 ${deadEnds.map((p) => `${p.pagePath}: ${((p.exitRate || 0) * 100).toFixed(0)}% exit rate, ${p.totalPageviews} views`).join("\n")}
@@ -347,16 +304,6 @@ Generate the behavior intelligence report:`,
   });
 
   logger.info({ clientDomain }, "Behavior insights generated and sent");
-}
-
-// ─── Utility ─────────────────────────────────────────────────────────────────
-
-function extractPath(url: string): string {
-  try {
-    return new URL(url).pathname;
-  } catch {
-    return url || "/";
-  }
 }
 
 // ─── Register Handlers ───────────────────────────────────────────────────────

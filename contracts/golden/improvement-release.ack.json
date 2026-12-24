@@ -1,0 +1,69 @@
+{
+  "schema": "seo-bot.website-factory-registration-ack/v1",
+  "registered": true,
+  "maintenance_ready": true,
+  "client_id": "example",
+  "contract_id": "example:build-1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contract_digest": "c1638d95877bef70287daabef7a623c45f1c12295cfd5efe54280ae9a1cd437f",
+  "release_receipt_id": "receipt-1",
+  "verified_repository": "Quantum-L9/example",
+  "verified_branch": "main",
+  "verified_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "probes": [
+    {
+      "name": "manifest",
+      "ok": true
+    },
+    {
+      "name": "home_page",
+      "ok": true
+    },
+    {
+      "name": "branch_head",
+      "ok": true
+    },
+    {
+      "name": "credential",
+      "ok": true
+    }
+  ],
+  "acknowledged_at": "2026-12-20T15:06:00.000Z",
+  "improvements": [
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000001",
+      "outcome": "stamped"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000002",
+      "outcome": "already_stamped"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000003",
+      "outcome": "released_elsewhere"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000004",
+      "outcome": "not_approved"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000005",
+      "outcome": "changed_since_import"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000006",
+      "outcome": "not_production"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000007",
+      "outcome": "page_unchanged"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000008",
+      "outcome": "accepted_after_release"
+    },
+    {
+      "proposal_id": "00000000-0000-4000-8000-000000000009",
+      "outcome": "unknown"
+    }
+  ]
+}
