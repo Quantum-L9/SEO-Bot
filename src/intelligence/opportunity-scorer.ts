@@ -22,6 +22,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { linkEdits } from "./internal-link-signal.js";
 import {
   type OpportunityType,
   opportunityFingerprint,
@@ -127,6 +128,14 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
       `A scheduled job has failed repeatedly, so the data behind every other decision for this ` +
       `client may be stale: ${describeSignals(signals)}.`,
   },
+  internal_link_repair: {
+    impact: 5,
+    effort: 2,
+    risk: 1,
+    title: "Internal links to repair",
+    describe: (signals, target) =>
+      `On ${target ?? "this page"}: ${signals.flatMap((signal) => linkEdits(signal.evidence)).join("; ")}.`,
+  },
 };
 
 function describeSignals(signals: readonly SignalCandidate[]): string {
@@ -166,6 +175,7 @@ export const GROUPING_RULES: readonly GroupingRule[] = [
   { opportunityType: "link_outreach_batch", requires: ["prospect_high_dr_ready"] },
   { opportunityType: "pipeline_repair", requires: ["job_failure_cluster"] },
   { opportunityType: "budget_review", requires: ["llm_budget_pressure"] },
+  { opportunityType: "internal_link_repair", requires: ["internal_link_gap"] },
 ];
 
 export function classifyGroup(signals: readonly SignalCandidate[]): OpportunityType | null {

@@ -31,6 +31,7 @@
 import { type SQL, sql } from "drizzle-orm";
 import { getDb } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { internalLinkExtractor } from "./internal-link-signal.js";
 import {
   normalizePageKey,
   type SignalCandidate,
@@ -700,6 +701,7 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   competitorCitationExtractor,
   prospectReadyExtractor,
   jobFailureExtractor,
+  internalLinkExtractor,
 ];
 
 export function allExtractors(monthlyBudgetUsd: number): SignalExtractor[] {

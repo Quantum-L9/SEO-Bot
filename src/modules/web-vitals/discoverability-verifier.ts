@@ -62,6 +62,12 @@ import {
 } from "./discoverability-parse.js";
 import type { SitePage, SiteSpec } from "./discoverability-site-spec.js";
 import {
+  buildLiveLinkGraph,
+  type LiveLinkGraph,
+  type LivePage,
+  undeclaredLinks,
+} from "./internal-link-graph.js";
+import {
   type TransportDeps,
   type TransportReport,
   type TransportSeverity,
@@ -106,6 +112,8 @@ export interface DiscoverabilityReport {
   advisories: DiscoverabilityAdvisory[];
   /** The transport module's own report, when the contract declares transport checks. */
   transport: TransportReport | null;
+  /** How the site's pages link to each other. An observation: it fails nothing. */
+  linkGraph: LiveLinkGraph;
   status: "pass" | "fail";
 }
 
@@ -141,12 +149,16 @@ interface Fetched {
 const USER_AGENT = "L9-SEO-Bot-Discoverability/1.0 (+read-only verifier)";
 const MAX_BODY_CHARS = 2_000_000;
 const MAX_SITEMAPS = 20;
+/** Undeclared link targets requested per run, to see whether they are dead. */
+const MAX_LINK_PROBES = 20;
 
 class VerifierRun {
   readonly findings: DiscoverabilityFinding[] = [];
   readonly origin: URL;
   robots: ParsedRobots | null = null;
   readonly signatures: Record<string, string> = {};
+  /** Every public page as read, for the link graph. */
+  readonly livePages: LivePage[] = [];
   /** The production host and the client's declared aliases: all this run may reach. */
   readonly declaredHosts: ReadonlySet<string>;
   private readonly policy: OutboundPolicy;
@@ -636,9 +648,12 @@ async function checkPublicPage(
       ? [...PUBLIC_PAGE_CHECKS, ...INDEXABLE_PAGE_CHECKS]
       : [...PUBLIC_PAGE_CHECKS, "noindex.respected"];
     for (const id of skipped) run.notRun(id, url, "page did not answer 200 anonymously");
+    run.livePages.push({ ...linkedPage(page), title: "", h1: "", anchors: null });
     return;
   }
   const signals = extractPageSignals(res.body);
+  const { title, h1, anchors } = signals;
+  run.livePages.push({ ...linkedPage(page), title, h1, anchors });
   if (page.indexable) run.signatures[url] = createHash("sha256").update(res.body).digest("hex");
   checkLoginWall(run, url, res, signals);
   checkDirectives(run, page, url, res, signals);
@@ -695,6 +710,25 @@ async function checkProtectedPage(run: VerifierRun, page: SitePage, sitemapUrls:
     url,
     `anonymous request answered ${res.status}, not one of ${allowed} or a redirect away${note}`,
   );
+}
+
+// ─── internal links ──────────────────────────────────────────────────────────
+
+const linkedPage = ({ path, indexable }: SitePage) => ({ path, indexable });
+
+/**
+ * The link graph of the pages just read. The only extra requests ask whether a
+ * link to an undeclared page on the site's own origin is dead.
+ */
+async function readLinkGraph(run: VerifierRun): Promise<LiveLinkGraph> {
+  const origin = run.origin.origin;
+  const broken = new Map<string, number>();
+  const urls = new Set(undeclaredLinks(origin, run.livePages).map((link) => link.url));
+  for (const url of [...urls].slice(0, MAX_LINK_PROBES)) {
+    const status = (await run.get(url, "manual"))?.status;
+    if (status === 404 || status === 410) broken.set(url, status);
+  }
+  return buildLiveLinkGraph(origin, run.livePages, broken);
 }
 
 // ─── transport (contract 1.2.0 and later) ────────────────────────────────────
@@ -772,6 +806,7 @@ export async function verifyDiscoverability(
   for (const page of spec.pages.filter((p) => p.protected)) {
     await checkProtectedPage(run, page, sitemapUrls);
   }
+  const linkGraph = await readLinkGraph(run);
   const { transport, advisories } = await checkTransport(run, deps);
   const failedUrls = new Set(run.findings.map((f) => f.url));
   return {
@@ -789,6 +824,7 @@ export async function verifyDiscoverability(
     findings: run.findings,
     advisories,
     transport,
+    linkGraph,
     status: run.findings.length === 0 ? "pass" : "fail",
   };
 }

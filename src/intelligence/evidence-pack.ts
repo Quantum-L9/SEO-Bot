@@ -100,6 +100,7 @@ export const ALLOWED_ACTIONS_BY_OPPORTUNITY: Readonly<Record<string, readonly st
   performance_regression: ["page_speed_optimization", "css_performance_fix"],
   answer_engine_gap: ["faq_content_add", "schema_markup_injection", "faq_content_update"],
   link_outreach_batch: ["outreach_email_send", "guest_post_pitch"],
+  internal_link_repair: ["internal_link_add", "internal_link_adjustment"],
   budget_review: [],
   pipeline_repair: [],
 };
