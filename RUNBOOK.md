@@ -290,6 +290,28 @@ One job's spend for a week reads from
 `GET /api/build-intelligence/build-spend?client_id=<id>&build_id=scheduled:<job>:<year>-W<week>`.
 `<id>` is the client's `config.canonicalClientId`, or its database id when it has none.
 
+### Which pages lack links, and are search engines told
+
+```bash
+curl -H "Authorization: Bearer $OPERATOR_API_KEY" \
+  https://<seo-bot-host>/api/clients/<client-id>/search-readiness
+```
+
+`internal_links` is the last live check of the site (`vitals:verify-discoverability`, twice a day
+for a client whose `verify` capability is on). `repairs` names the page to edit, the links it should
+gain and its dead links. A page that did not answer makes `complete` false, and nothing is proposed.
+Every check is kept, with what closed and what opened since the one before:
+
+```sql
+SELECT started_at, metadata->'change' FROM job_executions
+WHERE job_name = 'vitals:verify-discoverability:links' AND client_id = '<client-id>'
+ORDER BY started_at DESC LIMIT 10;
+```
+
+`mechanisms` lists IndexNow, Bing and Google. `activated.blocked_by` names each thing that stops a
+live submission. `independently_verified` is always `unknown`: an accepted submission does not show
+that a page was indexed.
+
 ### The approval queue is filling up
 
 Fingerprint suppression (`INTELLIGENCE_SIGNAL_COOLDOWN_DAYS`, default 7) should stop an unchanged problem regenerating every cycle. If the queue is still growing:

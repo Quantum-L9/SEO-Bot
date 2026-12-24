@@ -259,7 +259,7 @@ export async function executeSurpassPlans(job: Job): Promise<void> {
  * Infer the execution-policy action type from a free-text action description.
  * Maps common patterns to ACTION_TAXONOMY keys.
  */
-function inferActionType(actionText: string): string {
+export function inferActionType(actionText: string): string {
   const lower = actionText.toLowerCase();
   // What the instruction opens with is what it asks for. The page it names ("… to the
   // content page", "… from the FAQ") must not decide the type.
