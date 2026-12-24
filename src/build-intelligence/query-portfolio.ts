@@ -20,10 +20,11 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type {
-  CompetitiveLandscapeResearchContext,
-  CompetitiveLandscapeV1,
-  ServiceAreaModel,
+import {
+  type CompetitiveLandscapeResearchContext,
+  type CompetitiveLandscapeV1,
+  type ServiceAreaModel,
+  searchPlaceName,
 } from "@quantum-l9/bot-interop";
 import { byCodeUnit } from "./ordering.js";
 
@@ -77,8 +78,9 @@ export interface DroppedSeedRecord {
  * Which expansion rules may run. `legacy` is a request without a research
  * context: every rule runs, exactly as before. Otherwise market-intent rules
  * (contractor, location, near-me) run only for a declared local or regional
- * service area; `unknown`, `national` and `remote_first` keep only the
- * intent-neutral rules. The model is declared by the caller, never inferred
+ * service area. A `state_based` client is searched for by place, but is not
+ * assumed to be a contractor or someone people look for "near me". `unknown`,
+ * `national` and `remote_first` keep only the intent-neutral rules. The model is declared by the caller, never inferred
  * from the niche string.
  */
 export type ExpansionPolicy =
@@ -94,9 +96,11 @@ export function expansionPolicyFor(
   return { mode: "research_context", service_area_model: context.service_area_model ?? "unknown" };
 }
 
-function marketIntentRulesAllowed(policy: ExpansionPolicy): boolean {
-  if (policy.mode === "legacy") return true;
-  return policy.service_area_model === "local" || policy.service_area_model === "regional";
+function marketIntentRuleAllowed(rule: ExpansionRule, policy: ExpansionPolicy): boolean {
+  if (!rule.marketIntent || policy.mode === "legacy") return true;
+  const { service_area_model: model } = policy;
+  if (model === "state_based") return rule.marketIntent === "place";
+  return model === "local" || model === "regional";
 }
 
 export interface QueryPortfolio {
@@ -337,10 +341,11 @@ interface ExpansionRule {
   rule: string;
   intent: QueryIntent;
   /**
-   * Market-intent rules assume a client who serves a place (a contractor, a
-   * location, "near me"). They run only where the expansion policy allows.
+   * Market-intent rules assume a client who serves a `place`, or further a
+   * `local_trade` found close by (a contractor, "near me"). They run only where
+   * the expansion policy allows.
    */
-  marketIntent?: true;
+  marketIntent?: "place" | "local_trade";
   /** Returns the expanded query text, or null when the rule does not apply. */
   derive(parent: PortfolioQuery, market: MarketContext): string | null;
 }
@@ -358,7 +363,7 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
     {
       rule: "contractor_variant",
       intent: "commercial",
-      marketIntent: true,
+      marketIntent: "local_trade",
       derive: (p) => `${p.query} contractor`,
     },
     { rule: "services_variant", intent: "commercial", derive: (p) => `${p.query} services` },
@@ -368,16 +373,18 @@ const EXPANSION_ROUNDS: ReadonlyArray<readonly ExpansionRule[]> = [
     {
       rule: "location_variant",
       intent: "local",
-      marketIntent: true,
+      marketIntent: "place",
+      // As a person writes it ("tennessee"), not as the provider names it
+      // ("Tennessee,United States"), and not twice.
       derive: (p, market) => {
-        const place = normalizeQueryText(market.location_name ?? market.country);
-        return place ? `${p.query} ${place}` : null;
+        const place = searchPlaceName(market.location_name ?? market.country);
+        return place && !p.query.includes(place) ? `${p.query} ${place}` : null;
       },
     },
     {
       rule: "near_me_variant",
       intent: "local",
-      marketIntent: true,
+      marketIntent: "local_trade",
       derive: (p) => `${p.query} near me`,
     },
   ],
@@ -399,10 +406,9 @@ function nextAllowedRound(
   currentRound: number,
   policy: ExpansionPolicy,
 ): { round: number; rules: readonly ExpansionRule[] } | null {
-  const allowMarketIntent = marketIntentRulesAllowed(policy);
   for (let round = currentRound + 1; round <= MAX_EXPANSION_ROUNDS; round += 1) {
-    const rules = (EXPANSION_ROUNDS[round - 1] ?? []).filter(
-      (rule) => allowMarketIntent || !rule.marketIntent,
+    const rules = (EXPANSION_ROUNDS[round - 1] ?? []).filter((rule) =>
+      marketIntentRuleAllowed(rule, policy),
     );
     if (rules.length > 0) return { round, rules };
   }

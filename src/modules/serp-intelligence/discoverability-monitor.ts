@@ -18,7 +18,8 @@
  *   own per-query call cap, and every call is reserved on the spend ledger.
  */
 
-import type { Job } from "bullmq";
+import type { SearchMarket } from "@quantum-l9/bot-interop";
+import { type Job, UnrecoverableError } from "bullmq";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { type DataForSeoClient, DataForSeoTaskError } from "../../services/dataforseo.js";
@@ -28,6 +29,7 @@ import {
   failOnSpendRefusal,
   scheduledDataForSeo,
 } from "../../services/scheduled-dataforseo.js";
+import { clientSearchMarkets } from "../../services/search-markets.js";
 import {
   createSubmissionAdapters,
   type SearchSubmissionAdapter,
@@ -82,6 +84,7 @@ export async function monitorProductionOriginRankings(
   keywords: string[],
   maxKeywords: number,
   source: RankingSource,
+  market: SearchMarket,
 ): Promise<RankMonitorResult> {
   const origin = new URL(productionOrigin);
   const observations: RankObservation[] = [];
@@ -89,7 +92,7 @@ export async function monitorProductionOriginRankings(
   for (const keyword of keywords.slice(0, maxKeywords)) {
     let ranking: Awaited<ReturnType<RankingSource["getRankings"]>>;
     try {
-      ranking = await source.getRankings(keyword, origin.hostname);
+      ranking = await source.getRankings(keyword, origin.hostname, market);
     } catch (error: unknown) {
       if (!(error instanceof DataForSeoTaskError)) throw error;
       failure = error;
@@ -125,6 +128,12 @@ async function rankMonitor(job: Job): Promise<void> {
   if (!clientId || !capabilityGate(job.data, "rank_monitor")) return;
   const target = monitoringTargetFromClient(clientDomain, clientConfig);
   const max = getConfig().DISCOVERABILITY_MAX_KEYWORDS;
+  const markets = clientSearchMarkets(clientConfig);
+  if (markets.status === "unresolved") {
+    throw new UnrecoverableError(
+      `SEARCH_MARKET_UNRESOLVED: ${markets.reason}. Nothing was checked: declare the client's geography`,
+    );
+  }
   const keywords = capScheduledKeywords(
     trackedKeywords(clientConfig).map((keyword) => ({ keyword })),
     max,
@@ -137,6 +146,7 @@ async function rankMonitor(job: Job): Promise<void> {
       keywords,
       max,
       scheduledDataForSeo(job.data, RANK_MONITOR_JOB),
+      markets.primary,
     );
   } catch (error: unknown) {
     failOnSpendRefusal(error, "rank origin check incomplete, nothing reported");

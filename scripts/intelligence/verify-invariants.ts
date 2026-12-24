@@ -63,6 +63,7 @@ const ABANDONED_RUN_HOURS = 6;
  * pins this list against the templates so the two cannot drift silently.
  */
 const PLANE_ACTIONS = [
+  "content_rewrite",
   "faq_content_add",
   "schema_markup_injection",
   "meta_title_update",

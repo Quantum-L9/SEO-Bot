@@ -28,12 +28,14 @@ import {
   asNumber,
   asString,
   citationRateExtractor,
+  clsRegressionExtractor,
   competitorCitationExtractor,
   jobFailureExtractor,
   keywordDropExtractor,
   lcpRegressionExtractor,
   llmBudgetExtractor,
   pageExperienceExtractor,
+  poorFieldVitalsExtractor,
   prospectReadyExtractor,
   STATIC_EXTRACTORS,
 } from "../../src/intelligence/signal-extractor.js";
@@ -239,9 +241,9 @@ describe("lcpRegressionExtractor", () => {
       {
         page_path: "/x",
         device: "mobile",
-        current_lcp: "4200",
-        baseline_lcp: "2800",
-        samples: "12",
+        current: "4200",
+        baseline: "2800",
+        readings: "12",
       },
       CLIENT,
     );
@@ -252,7 +254,7 @@ describe("lcpRegressionExtractor", () => {
 
   it("is less confident on a thin baseline", () => {
     const signal = lcpRegressionExtractor.mapRow(
-      { page_path: "/x", current_lcp: "4200", baseline_lcp: "3000", samples: "4" },
+      { page_path: "/x", current: "4200", baseline: "3000", readings: "4" },
       CLIENT,
     );
     expect(signal?.confidence).toBe(0.65);
@@ -261,14 +263,37 @@ describe("lcpRegressionExtractor", () => {
 
   it("refuses to divide by a zero or missing baseline", () => {
     expect(
-      lcpRegressionExtractor.mapRow(
-        { page_path: "/x", current_lcp: "4200", baseline_lcp: "0" },
+      lcpRegressionExtractor.mapRow({ page_path: "/x", current: "4200", baseline: "0" }, CLIENT),
+    ).toBeNull();
+    expect(lcpRegressionExtractor.mapRow({ page_path: "/x", current: "4200" }, CLIENT)).toBeNull();
+  });
+});
+
+describe("clsRegressionExtractor", () => {
+  it("accepts a page that did not shift at all before, and is severe only when poor", () => {
+    const at = (current: number) =>
+      clsRegressionExtractor.mapRow({ page_path: "/x", current, baseline: 0 }, CLIENT);
+    expect(at(0.18)).toMatchObject({
+      severity: "medium",
+      evidence: { metric: "cls", unit: "score", previous_value: 0, regression_ratio: null },
+    });
+    expect(at(0.3)?.severity).toBe("high");
+  });
+});
+
+describe("poorFieldVitalsExtractor", () => {
+  it("states the metric, and trusts a page with few visits less", () => {
+    const at = (row: Record<string, unknown>) =>
+      poorFieldVitalsExtractor.mapRow(
+        { page_path: "/x", metric: "inp", value: 700, ...row },
         CLIENT,
-      ),
-    ).toBeNull();
-    expect(
-      lcpRegressionExtractor.mapRow({ page_path: "/x", current_lcp: "4200" }, CLIENT),
-    ).toBeNull();
+      );
+    expect(at({ visits: "30" })).toMatchObject({
+      confidence: 0.7,
+      evidence: { metric: "inp", value: 700, limit: 200, visits: 30 },
+    });
+    expect(at({ source: "crux" })?.confidence).toBe(0.85);
+    expect(at({ metric: "fid" })).toBeNull();
   });
 });
 

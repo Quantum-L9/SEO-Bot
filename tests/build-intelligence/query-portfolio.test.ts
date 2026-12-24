@@ -86,8 +86,16 @@ describe("query portfolio — bounded deterministic expansion", () => {
 
   it("uses the supplied location in the geography round", () => {
     const round2 = expandPortfolio(expandPortfolio(seeds, market)!, market)!;
-    expect(round2.queries.map((q) => q.query)).toContain("metal roofing dallas, texas");
+    expect(round2.queries.map((q) => q.query)).toContain("metal roofing dallas tx");
     expect(round2.queries.map((q) => q.query)).toContain("metal roofing near me");
+  });
+
+  it("writes the place as people search it, never as the provider names it", () => {
+    const tennessee = { ...market, location_name: "Tennessee,United States" };
+    const round2 = expandPortfolio(expandPortfolio(seeds, tennessee)!, tennessee)!;
+    const queries = round2.queries.map((q) => q.query);
+    expect(queries).toContain("metal roofing tennessee");
+    expect(queries.filter((query) => query.includes(","))).toEqual([]);
   });
 
   it("decays expansion weights deterministically per round", () => {

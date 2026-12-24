@@ -36,10 +36,13 @@ vi.mock("../../../src/core/config.js", () => ({ getConfig: () => state.config })
 vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
   const { schema } = await importOriginal<typeof import("../../../src/core/database/index.js")>();
   // The first client is the one a query by id finds; a read of the whole table sees all.
-  const from = () =>
-    Object.assign(Promise.resolve(state.clients), {
-      where: () => ({ limit: async () => state.clients.slice(0, 1) }),
-    });
+  // No vitals reading is stored yet, so each one is asked for.
+  const from = (table: unknown) =>
+    table === schema.webVitals
+      ? { where: async () => [] }
+      : Object.assign(Promise.resolve(state.clients), {
+          where: () => ({ limit: async () => state.clients.slice(0, 1) }),
+        });
   return {
     schema,
     getDb: () => ({
@@ -62,6 +65,7 @@ vi.mock("axios", () => {
       body: { query: { query: string; values: Record<string, string> } },
       options: { headers: { Authorization: string } },
     ) => {
+      if (url.startsWith("https://chromeuxreport.")) throw new Error("no CrUX in this test");
       const { query, values } = body.query;
       state.posted.push({ url, query, values, authorization: options.headers.Authorization });
       const answer = state.answers.shift();
@@ -254,18 +258,33 @@ describe("web vitals from visitors", () => {
   const vitals = () => run("vitals:check-all-sources");
 
   it("are filtered to the client's hosts and read with the resolved key", async () => {
-    state.answers = [[[1800, null, null, null, null]]];
+    state.answers = [[["*", "mobile", "LCP", 1800, 40, [], [], []]]];
     await vitals();
     expect(state.posted).toHaveLength(1);
     expect(boundHosts(state.posted[0])).toEqual(["acme.example", "www.acme.example"]);
     expect(state.posted[0].query).toContain("lower(properties.$host) IN");
     expect(state.posted[0].authorization).toBe("Bearer phx_shared");
-    expect(state.inserted).toEqual([expect.objectContaining({ source: "rum", lcp: 1800 })]);
+    expect(state.posted[0].query).toContain("event = 'web_vitals'");
+    expect(state.inserted.filter((row) => row.source === "rum")).toEqual([
+      expect.objectContaining({ scope: "origin", device: "mobile", percentile: 75, lcp: 1800 }),
+    ]);
   });
 
-  it("record nothing for a host that sent none", async () => {
-    state.answers = [[[null, null, null, null, null]]];
+  it.each([
+    ["sent none", [], "no_data", "no_events"],
+    ["could not be read", new Error("posthog down"), "failed", "unreachable"],
+  ])("record no value for a host that %s, and say so", async (_why, answer, status, reason) => {
+    state.answers = [answer];
     await vitals();
-    expect(state.inserted).toEqual([]);
+    expect(state.inserted.filter((row) => row.source === "rum")).toEqual([
+      expect.objectContaining({ status, statusReason: reason, lcp: null, rating: "not_assessed" }),
+    ]);
+  });
+
+  it("are not asked for when the client has no analytics project", async () => {
+    state.clients = [client({ posthogProjectId: null })];
+    await vitals();
+    expect(state.posted).toEqual([]);
+    expect(state.inserted.filter((row) => row.source === "rum")).toEqual([]);
   });
 });

@@ -77,6 +77,7 @@ import {
   releaseConfirmedSql,
 } from "./release-stamp.js";
 import { normalizePageKey, type OpportunityType } from "./types.js";
+import { isVitalTarget, vitalMetricOf } from "./vitals-comparison.js";
 
 const logger = createModuleLogger("intelligence:lifecycle");
 
@@ -489,7 +490,7 @@ export function attributionEntityFromStored(
 ): string | null {
   if (metric === "serp_position") return row.targetKeyword;
   // Page rates are stored by path; an opportunity may have recorded a full URL.
-  if (metric === "page_exit_rate") return normalizePageKey(row.targetUrl);
+  if (metric === "page_exit_rate" || isVitalTarget(metric)) return normalizePageKey(row.targetUrl);
 
   const signals = (row.evidence as { signals?: unknown })?.signals;
   if (!Array.isArray(signals)) return null;
@@ -553,9 +554,9 @@ export function measurementFromProposal(action: string, metadata: unknown): Meas
  */
 function measurementFor(row: ApprovedRow): MeasurementPlan | null {
   const plan = declaredMeasurement(row);
-  return plan?.targetMetric === "page_exit_rate" && pageAbsentFromRelease(row.metadata)
-    ? null
-    : plan;
+  if (!plan) return null;
+  const ofPage = plan.targetMetric === "page_exit_rate" || isVitalTarget(plan.targetMetric);
+  return ofPage && pageAbsentFromRelease(row.metadata) ? null : plan;
 }
 
 function declaredMeasurement(row: ApprovedRow): MeasurementPlan | null {
@@ -564,9 +565,13 @@ function declaredMeasurement(row: ApprovedRow): MeasurementPlan | null {
   }
   const template = planTemplateFor(row.opportunityType as OpportunityType);
   if (!template) return null;
-  const entityId = attributionEntityFromStored(template.targetMetric, row);
+  // A speed fix is judged by the metric it was proposed for.
+  const targetMetric = isVitalTarget(template.targetMetric)
+    ? (vitalMetricOf(row.evidence) ?? template.targetMetric)
+    : template.targetMetric;
+  const entityId = attributionEntityFromStored(targetMetric, row);
   if (!entityId) return null;
-  return { targetMetric: template.targetMetric, entityId, hypothesis: template.hypothesis };
+  return { targetMetric, entityId, hypothesis: template.hypothesis };
 }
 
 interface OpenedMeasurement {

@@ -39,9 +39,16 @@ import {
 } from "../intelligence/release-candidates.js";
 import { withdrawAcceptance, withdrawRelease } from "../intelligence/release-withdrawal.js";
 import type { OpportunityType } from "../intelligence/types.js";
+import { headlineVitals } from "../modules/web-vitals/headline.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
 import { getRefreshStatus } from "../reporting/refresh.js";
+import {
+  currentPrimaryMarketSql,
+  placeLabel,
+  rankingMarketKeySql,
+  storedLocationName,
+} from "../services/search-markets.js";
 
 const logger = createModuleLogger("dashboard");
 
@@ -78,7 +85,8 @@ const esc = escapeHtml;
 
 function healthBadgeClass(rating: unknown): string {
   if (rating === "good") return "good";
-  if (rating === "needs-improvement") return "warning";
+  if (rating === "needs_improvement") return "warning";
+  if (rating === "not_assessed") return "pending";
   return "critical";
 }
 
@@ -208,19 +216,20 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
     // Get per-client health scores (simplified: based on latest vitals rating)
     const clientSummaries = await Promise.all(
       clients.map(async (client) => {
-        const [latestVital] = await db
-          .select()
-          .from(schema.webVitals)
-          .where(eq(schema.webVitals.clientId, client.id))
-          .orderBy(desc(schema.webVitals.measuredAt))
-          .limit(1);
+        const vitals = await headlineVitals(client.id);
 
         const [latestRanking] = await db
           .select({
             avgPos: sql<number>`AVG(position)`,
           })
           .from(schema.serpRankings)
-          .where(eq(schema.serpRankings.clientId, client.id));
+          .where(
+            and(
+              eq(schema.serpRankings.clientId, client.id),
+              // One market: positions of two places have no common average.
+              sql`${rankingMarketKeySql()} = ${currentPrimaryMarketSql(client.id)}`,
+            ),
+          );
 
         const clientPending = await db
           .select({
@@ -236,7 +245,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
 
         return {
           ...client,
-          healthRating: latestVital?.rating || "unknown",
+          healthRating: vitals?.rating ?? "not_assessed",
           avgPosition: latestRanking?.avgPos ? Math.round(latestRanking.avgPos * 10) / 10 : null,
           pendingApprovals: clientPending[0]?.count || 0,
         };
@@ -638,6 +647,7 @@ interface DashboardRankingRow {
   keyword: string;
   position: number | null;
   previousPosition: number | null;
+  locationName?: string | null;
 }
 
 interface DashboardActionRow {
@@ -751,6 +761,7 @@ function renderClientDetail(
       (r) => `
     <tr>
       <td>${esc(r.keyword)}</td>
+      <td>${esc(placeLabel(storedLocationName(r)))}</td>
       <td>${r.position || "—"}</td>
       <td>${r.previousPosition || "—"}</td>
       <td style="color: ${rankDeltaColor(r.position ?? undefined, r.previousPosition ?? undefined)}">
@@ -784,7 +795,7 @@ function renderClientDetail(
 
     <h3 style="margin-bottom: 12px; color: #f8fafc;">Rankings (Last 7 Days)</h3>
     <table>
-      <thead><tr><th>Keyword</th><th>Position</th><th>Previous</th><th>Change</th></tr></thead>
+      <thead><tr><th>Keyword</th><th>Searched from</th><th>Position</th><th>Previous</th><th>Change</th></tr></thead>
       <tbody>${rankingRows || '<tr><td colspan="4" style="color: #94a3b8;">No ranking data yet</td></tr>'}</tbody>
     </table>
 

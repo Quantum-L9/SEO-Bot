@@ -97,6 +97,32 @@ describe("weekly report", () => {
     expect(html).toMatch(/faq_content_add[\s\S]*Released by Website-Bot/);
   });
 
+  it("shows the site's vitals in their own units, and what was not measured", async () => {
+    state.queue[2] = [
+      {
+        source: "psi",
+        scope: "page",
+        device: "mobile",
+        url: "https://acme.example",
+        lcp: 2600,
+        inp: null,
+        cls: 0,
+        measuredAt: new Date(),
+      },
+    ];
+    await generateAndDeliverWeeklyReport("c1");
+    const html = state.sendMail.mock.calls[0]?.[0].html ?? "";
+    expect(html).toMatch(/LCP[\s\S]*2\.6s[\s\S]*needs improvement/);
+    expect(html).toMatch(/CLS[\s\S]*0\.000[\s\S]*good/);
+    expect(html).toMatch(/INP[\s\S]*N\/A[\s\S]*not measured/);
+    expect(html).toContain("one lab test of the home page (mobile)");
+  });
+
+  it("says so when nothing was measured", async () => {
+    await generateAndDeliverWeeklyReport("c1");
+    expect(state.sendMail.mock.calls[0]?.[0].html).toContain("Not measured in the last two weeks");
+  });
+
   it("asks for approved rows only when they carry a release stamp", async () => {
     await collectWeeklyData("c1");
     const query = new PgDialect().sqlToQuery(state.wheres[3] as SQL);
