@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertClientGeographyV1, type ClientGeographyV1 } from "./geography.js";
 
 export const WEBSITE_FACTORY_HANDOFF_PROTOCOL = "l9.website-factory.handoff" as const;
 export const WEBSITE_FACTORY_HANDOFF_VERSION = "3.0" as const;
@@ -83,7 +84,12 @@ export interface WebsiteFactoryHandoffV3 {
     state?: string;
   };
   seo: {
-    target_keywords: Array<{ keyword: string; priority: KeywordPriority }>;
+    target_keywords: Array<{
+      keyword: string;
+      priority: KeywordPriority;
+      /** 1.11.0, additive: route path of the page the specification wrote the keyword for. */
+      target_page?: string;
+    }>;
     competitor_urls: string[];
   };
   site: {
@@ -121,6 +127,11 @@ export interface WebsiteFactoryHandoffV3 {
   /** 1.10.0, additive: the accepted proposals this release contains. Needs `release`. */
   improvement_refs?: ImprovementRef[];
   analytics?: HandoffAnalytics;
+  /**
+   * 1.11.0, additive: where the client does business, as the operator declared
+   * it. `client.city` and `client.state` stay as they were for older readers.
+   */
+  geography?: ClientGeographyV1;
   proof: {
     receipt_id: string;
     receipt_status: "succeeded";
@@ -226,6 +237,9 @@ function assertHandoffSeo(contract: WebsiteFactoryHandoffV3): void {
   ) {
     throw new Error("seo.target_keywords must contain at least one non-empty keyword");
   }
+  for (const { target_page } of contract.seo.target_keywords)
+    if (target_page !== undefined && !isRoutePath(target_page))
+      throw new Error("seo.target_keywords[].target_page must be a route path");
   if (!Array.isArray(contract.seo.competitor_urls))
     throw new Error("seo.competitor_urls must be an array");
   for (const url of contract.seo.competitor_urls) {
@@ -442,5 +456,6 @@ export function assertWebsiteFactoryHandoffV3(
   assertHandoffRelease(contract);
   assertHandoffImprovementRefs(contract);
   assertHandoffAnalytics(contract);
+  if (contract.geography !== undefined) assertClientGeographyV1(contract.geography);
   assertHandoffProofAndIntegrity(contract);
 }
