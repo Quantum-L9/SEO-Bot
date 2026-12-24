@@ -26,6 +26,12 @@ import {
   REFERRING_DOMAINS_CAPABILITY,
   SEARCH_PERFORMANCE_CAPABILITY,
 } from "../modules/search-measurement/client-config.js";
+import {
+  placeLabel,
+  primaryMarketKeyOf,
+  storedLocationName,
+  storedMarketKey,
+} from "../services/search-markets.js";
 
 export const OUTCOME_REPORT_SCHEMA = "l9.seo-bot.outcome-report.v1" as const;
 
@@ -43,13 +49,24 @@ export interface RankingObservation {
   position: number | null;
   url: string | null;
   device: string | null;
+  /** The search market it was read in; absent on a row older than migration 0009. */
+  marketKey?: string | null;
+  locationName?: string | null;
+  primaryMarket?: boolean | null;
   checkedAt: Date;
 }
 
 export interface VitalsObservation {
   url: string;
   source: string;
+  /** `page` or `origin`; null on a row from before the scope was recorded. */
+  scope: string | null;
   device: string | null;
+  /** `measured`, `no_data` or `failed`. */
+  status: string;
+  /** 75 for field data, null for a lab run. */
+  percentile: number | null;
+  tbt: number | null;
   lcp: number | null;
   inp: number | null;
   cls: number | null;
@@ -166,7 +183,13 @@ export interface KeywordOutcome {
 export interface VitalsOutcome {
   url: string;
   source: string;
+  /** Whether the values are of this page or of the whole site at this address. */
+  scope: string;
   device: string | null;
+  /** 75 for field data (real visits), null for a single lab run. */
+  percentile: number | null;
+  /** Total Blocking Time, lab only. It is not an INP. */
+  tbtMs: number | null;
   lcpMs: number | null;
   inpMs: number | null;
   cls: number | null;
@@ -264,6 +287,10 @@ export interface OutcomeReport {
       leftResults: number;
     };
     keywords: KeywordOutcome[];
+    /** Where the figures above were read. Null when nothing was checked. */
+    location: string | null;
+    /** The client's other declared markets that were checked, each on its own. */
+    otherMarkets: Array<{ location: string; keywords: KeywordOutcome[] }>;
   }>;
   coreWebVitals: ReportSection<{ measurements: VitalsOutcome[] }>;
   aiCitations: ReportSection<CitationOutcome>;
@@ -305,22 +332,28 @@ function round(value: number, digits: number): number {
 
 // ─── Sections ────────────────────────────────────────────────────────────────
 
-function rankingsSection(input: OutcomeReportInput): OutcomeReport["rankings"] {
-  const source = "serp_rankings (DataForSEO SERP checks, job serp:check-rankings)";
-  const tracked = trackedKeywords(input.client.config);
+/** The outcome of each keyword from the observations of ONE search market. */
+function keywordOutcomes(
+  tracked: Map<string, string | null>,
+  rankings: readonly RankingObservation[],
+  rankingsBefore: readonly RankingObservation[],
+  listTracked: boolean,
+): KeywordOutcome[] {
   const inPeriod = new Map<string, RankingObservation[]>();
-  for (const row of input.rankings) {
+  for (const row of rankings) {
     const list = inPeriod.get(row.keyword) ?? [];
     list.push(row);
     inPeriod.set(row.keyword, list);
   }
   const lastBefore = new Map<string, RankingObservation>();
-  for (const row of [...input.rankingsBefore].sort(byTime((r) => r.checkedAt))) {
+  for (const row of [...rankingsBefore].sort(byTime((r) => r.checkedAt))) {
     lastBefore.set(row.keyword, row);
   }
 
-  const keywordNames = [...new Set([...tracked.keys(), ...inPeriod.keys()])].sort();
-  const keywords: KeywordOutcome[] = keywordNames.map((keyword) => {
+  const keywordNames = [
+    ...new Set([...(listTracked ? tracked.keys() : []), ...inPeriod.keys()]),
+  ].sort();
+  return keywordNames.map((keyword) => {
     const rows = (inPeriod.get(keyword) ?? []).sort(byTime((r) => r.checkedAt));
     const base: Omit<KeywordOutcome, "status" | "position" | "startPosition" | "delta"> = {
       keyword,
@@ -347,6 +380,43 @@ function rankingsSection(input: OutcomeReportInput): OutcomeReport["rankings"] {
       lastCheckedAt: latest.checkedAt.toISOString(),
     };
   });
+}
+
+/**
+ * The headline figures cover the client's primary market. Its other markets are
+ * listed beside them, each compared with itself: a position in one place says
+ * nothing about a position in another.
+ */
+function rankingsSection(input: OutcomeReportInput): OutcomeReport["rankings"] {
+  const source = "serp_rankings (DataForSEO SERP checks, job serp:check-rankings)";
+  const tracked = trackedKeywords(input.client.config);
+  const primaryKey = primaryMarketKeyOf(input.rankings) ?? primaryMarketKeyOf(input.rankingsBefore);
+  const ofMarket = (key: string | null) => (row: RankingObservation) =>
+    storedMarketKey(row) === key;
+  const primaryRows = input.rankings.filter(ofMarket(primaryKey));
+  const keywords = keywordOutcomes(
+    tracked,
+    primaryRows,
+    input.rankingsBefore.filter(ofMarket(primaryKey)),
+    true,
+  );
+  const location = primaryRows[0] ? storedLocationName(primaryRows[0]) : null;
+  const otherLocations = new Map(
+    input.rankings
+      .filter((row) => storedMarketKey(row) !== primaryKey)
+      .map((row) => [storedMarketKey(row), storedLocationName(row)]),
+  );
+  const otherMarkets = [...otherLocations]
+    .map(([key, name]) => ({
+      location: name,
+      keywords: keywordOutcomes(
+        tracked,
+        input.rankings.filter(ofMarket(key)),
+        input.rankingsBefore.filter(ofMarket(key)),
+        false,
+      ),
+    }))
+    .sort((a, b) => a.location.localeCompare(b.location));
 
   const withData = keywords.filter((k) => k.status !== "no_data");
   if (withData.length === 0) {
@@ -369,6 +439,8 @@ function rankingsSection(input: OutcomeReportInput): OutcomeReport["rankings"] {
               leftResults: 0,
             },
             keywords,
+            location,
+            otherMarkets,
           }
         : null,
     };
@@ -388,29 +460,36 @@ function rankingsSection(input: OutcomeReportInput): OutcomeReport["rankings"] {
         leftResults: withData.filter((k) => k.startPosition !== null && k.position === null).length,
       },
       keywords,
+      location,
+      otherMarkets,
     },
   };
 }
 
 function vitalsKey(row: VitalsObservation): string {
-  return `${row.url}|${row.source}|${row.device ?? ""}`;
+  return `${row.url}|${row.source}|${row.scope}|${row.device ?? ""}`;
 }
 
 function vitalsSection(input: OutcomeReportInput): OutcomeReport["coreWebVitals"] {
   const source = "web_vitals (PageSpeed Insights, CrUX, PostHog RUM; job vitals:check-all-sources)";
-  if (input.vitals.length === 0) {
+  // A row whose scope is unknown cannot be compared with anything, so it is not reported.
+  const usable = (row: VitalsObservation) => row.status === "measured" && row.scope !== null;
+  const vitals = input.vitals.filter(usable);
+  if (vitals.length === 0) {
+    const failed = input.vitals.some((row) => row.status === "failed");
     return {
       source,
       status: "no_data",
-      note: "No data yet: no Core Web Vitals measurement was stored for this period.",
+      note: failed
+        ? "Not measured: every measurement attempted in this period failed or had no data."
+        : "No data yet: no Core Web Vitals measurement was stored for this period.",
       data: null,
     };
   }
   const latest = new Map<string, VitalsObservation>();
-  for (const row of [...input.vitals].sort(byTime((r) => r.measuredAt)))
-    latest.set(vitalsKey(row), row);
+  for (const row of [...vitals].sort(byTime((r) => r.measuredAt))) latest.set(vitalsKey(row), row);
   const previous = new Map<string, VitalsObservation>();
-  for (const row of [...input.vitalsBefore].sort(byTime((r) => r.measuredAt)))
+  for (const row of [...input.vitalsBefore].filter(usable).sort(byTime((r) => r.measuredAt)))
     previous.set(vitalsKey(row), row);
 
   const measurements: VitalsOutcome[] = [...latest.entries()]
@@ -420,7 +499,10 @@ function vitalsSection(input: OutcomeReportInput): OutcomeReport["coreWebVitals"
       return {
         url: row.url,
         source: row.source,
+        scope: row.scope as string,
         device: row.device,
+        percentile: row.percentile,
+        tbtMs: row.tbt,
         lcpMs: row.lcp,
         inpMs: row.inp,
         cls: row.cls,
@@ -833,6 +915,24 @@ function sectionHeader<T>(title: string, section: ReportSection<T>): string[] {
   return lines;
 }
 
+function keywordTable(keywords: readonly KeywordOutcome[]): string[] {
+  const lines = ["| Keyword | Position | Start | Change | Status |", "|---|---|---|---|---|"];
+  for (const k of keywords) {
+    const change =
+      k.delta === null ? "—" : k.delta > 0 ? `▲ ${k.delta}` : k.delta < 0 ? `▼ ${-k.delta}` : "0";
+    const status =
+      k.status === "no_data"
+        ? "no data yet"
+        : k.status === "not_in_results"
+          ? "not in results"
+          : "ranking";
+    lines.push(
+      `| ${k.keyword} | ${cell(k.position)} | ${cell(k.startPosition)} | ${change} | ${status} |`,
+    );
+  }
+  return [...lines, ""];
+}
+
 export function renderOutcomeReportMarkdown(report: OutcomeReport): string {
   const lines: string[] = [
     `# SEO outcome report — ${report.client.domain}`,
@@ -849,26 +949,18 @@ export function renderOutcomeReportMarkdown(report: OutcomeReport): string {
     if (report.rankings.status === "ok") {
       const s = rk.summary;
       lines.push(
-        `${s.withData}/${s.keywords} keywords checked · ${s.improved} improved · ${s.declined} declined · ` +
+        `${rk.location ? `Searched from ${placeLabel(rk.location)}: ` : ""}${s.withData}/${s.keywords} keywords checked · ${s.improved} improved · ${s.declined} declined · ` +
           `${s.unchanged} unchanged · ${s.enteredResults} entered results · ${s.leftResults} left results`,
         "",
       );
     }
-    lines.push("| Keyword | Position | Start | Change | Status |", "|---|---|---|---|---|");
-    for (const k of rk.keywords) {
-      const change =
-        k.delta === null ? "—" : k.delta > 0 ? `▲ ${k.delta}` : k.delta < 0 ? `▼ ${-k.delta}` : "0";
-      const status =
-        k.status === "no_data"
-          ? "no data yet"
-          : k.status === "not_in_results"
-            ? "not in results"
-            : "ranking";
+    lines.push(...keywordTable(rk.keywords));
+    for (const market of rk.otherMarkets)
       lines.push(
-        `| ${k.keyword} | ${cell(k.position)} | ${cell(k.startPosition)} | ${change} | ${status} |`,
+        `Searched from ${placeLabel(market.location)}:`,
+        "",
+        ...keywordTable(market.keywords),
       );
-    }
-    lines.push("");
   }
 
   lines.push(...sectionHeader("Core Web Vitals", report.coreWebVitals));

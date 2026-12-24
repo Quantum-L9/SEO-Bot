@@ -352,6 +352,12 @@ describe("F-004: contractor and near-me expansions only where market intent supp
     expect(port.keywords).toContain("roof repair near me");
   });
 
+  it("state-based service: searched for by place, not as a contractor or near me", async () => {
+    const { port } = await expandToCeiling(localService({ service_area_model: "state_based" }));
+    expect(port.keywords).toContain("roof repair united states");
+    expect(port.keywords.filter((keyword) => /contractor|near me/.test(keyword))).toEqual([]);
+  });
+
   it("a request without research_context is unchanged: every rule runs, no model recorded", async () => {
     const port = thinPort(2);
     await createCompetitiveLandscape(

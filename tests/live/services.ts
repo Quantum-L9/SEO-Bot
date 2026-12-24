@@ -125,6 +125,7 @@ export async function dropClient(
 ): Promise<void> {
   await db.execute(sql`DELETE FROM intelligence_runs WHERE client_id = ${clientId}::uuid`);
   await db.execute(sql`DELETE FROM aeo_citations WHERE client_id = ${clientId}::uuid`);
+  await db.execute(sql`DELETE FROM local_visibility WHERE client_id = ${clientId}::uuid`);
   await db.execute(sql`DELETE FROM serp_rankings WHERE client_id = ${clientId}::uuid`);
   await db.execute(sql`DELETE FROM clients WHERE id = ${clientId}::uuid`);
 }

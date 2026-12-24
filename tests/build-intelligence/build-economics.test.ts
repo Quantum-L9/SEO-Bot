@@ -134,6 +134,10 @@ describe("DataForSEO price table (official pricing, retrieved 2026-12-04)", () =
     expect(
       estimateDataForSeoCostUsd(ORGANIC, [{ keyword: "crm", calculate_rectangles: true }]),
     ).toBe(0.004);
+    // Maps: one SERP holds up to 100 results.
+    const maps = "/serp/google/maps/live/advanced";
+    expect(estimateDataForSeoCostUsd(maps, [{ keyword: "crm", depth: 20 }])).toBe(0.002);
+    expect(estimateDataForSeoCostUsd(maps, [{ keyword: "crm", depth: 101 }])).toBe(0.004);
     // Instant Pages: $0.00015 per page; load_resources adds $0.0003.
     expect(
       estimateDataForSeoCostUsd("/on_page/instant_pages", [{ url: "https://a.example/" }]),

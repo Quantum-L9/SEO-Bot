@@ -14,3 +14,4 @@ posthog_event_alignment:
   scroll_depth: "scroll_depth"
   form_submission: "lead_form_submitted"
   click_cta: "cta_clicked"
+  web_vitals: "web_vitals"

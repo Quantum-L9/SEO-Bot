@@ -35,6 +35,7 @@ import {
 import { isTriggerableJob } from "../core/scheduler.js";
 import { requiresSiteRelease } from "./action-effects.js";
 import { allowedActionsFor, FORBIDDEN_ACTIONS } from "./evidence-pack.js";
+import type { TargetMetric } from "./outcome-attributor.js";
 import {
   evaluatePolicy,
   type PolicyContext,
@@ -54,12 +55,12 @@ export interface PlanTemplate {
   readonly isOutreach: boolean;
   readonly hypothesis: string;
   /** Metric an experiment measures once this action has been executed. */
-  readonly targetMetric: "serp_position" | "page_exit_rate" | "aeo_citation_rate";
+  readonly targetMetric: TargetMetric;
 }
 
 /**
- * One template per actionable opportunity type. `budget_review` and
- * `pipeline_repair` are intentionally absent: their remedy is operator
+ * One template per actionable opportunity type. `budget_review`, `pipeline_repair`
+ * and `geographic_claim_review` are intentionally absent: their remedy is operator
  * attention, not a site change, and the policy engine routes them to
  * `run_diagnostic` before they ever reach here.
  */
@@ -108,8 +109,10 @@ export const PLAN_TEMPLATES: Readonly<Partial<Record<OpportunityType, PlanTempla
     followUpJob: "vitals:check-all-sources",
     requiresLlm: false,
     isOutreach: false,
-    hypothesis: "Restoring LCP to its prior baseline holds engagement steady.",
-    targetMetric: "page_exit_rate",
+    hypothesis:
+      "Removing what slows or shifts this page improves the Core Web Vital it was found by.",
+    // The metric of the finding: LCP unless that was INP or CLS (`vitalMetricOf`).
+    targetMetric: "page_lcp",
   },
   answer_engine_gap: {
     action: "faq_content_add",
@@ -138,6 +141,25 @@ export const PLAN_TEMPLATES: Readonly<Partial<Record<OpportunityType, PlanTempla
     requiresLlm: true,
     isOutreach: true,
     hypothesis: "Contacting high-authority prospects converts some into referring domains.",
+    targetMetric: "serp_position",
+  },
+  service_area_visibility: {
+    action: "content_rewrite",
+    module: "serp-intelligence",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis:
+      "Confirmed facts about serving this place raise the page's organic position in its search results.",
+    targetMetric: "serp_position",
+  },
+  keyword_page_mismatch: {
+    action: "content_rewrite",
+    module: "serp-intelligence",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis: "A declared page that answers the query better replaces the page that ranks now.",
     targetMetric: "serp_position",
   },
 };

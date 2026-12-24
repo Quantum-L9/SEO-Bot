@@ -24,6 +24,9 @@ export type SignalSeverity = "low" | "medium" | "high" | "critical";
 export const SIGNAL_TYPES = [
   "keyword_drop",
   "lcp_regression",
+  "inp_regression",
+  "cls_regression",
+  "poor_field_vitals",
   "high_exit_bad_lcp",
   "citation_rate_down",
   "competitor_citation_gain",
@@ -31,6 +34,10 @@ export const SIGNAL_TYPES = [
   "internal_link_gap",
   "llm_budget_pressure",
   "job_failure_cluster",
+  "market_visibility_gap",
+  "local_competitor_advantage",
+  "ranking_page_mismatch",
+  "undeclared_place_keyword",
 ] as const;
 
 export type SignalType = (typeof SIGNAL_TYPES)[number];
@@ -65,7 +72,10 @@ export type OpportunityType =
   | "internal_link_repair"
   | "link_outreach_batch"
   | "budget_review"
-  | "pipeline_repair";
+  | "pipeline_repair"
+  | "service_area_visibility"
+  | "keyword_page_mismatch"
+  | "geographic_claim_review";
 
 export interface ScoredOpportunity {
   readonly clientId: string;
@@ -125,8 +135,12 @@ export function opportunityFingerprint(
   opportunityType: OpportunityType,
   groupKey: string,
 ): string {
+  // Both are answered by one remedy on one page. With one identity, an open proposal
+  // for the first keeps the second from asking the operator for the same work.
+  const identity =
+    opportunityType === "performance_regression" ? "page_experience_repair" : opportunityType;
   return createHash("sha256")
-    .update(`${clientId}:${opportunityType}:${groupKey}`)
+    .update(`${clientId}:${identity}:${groupKey}`)
     .digest("hex")
     .slice(0, 32);
 }

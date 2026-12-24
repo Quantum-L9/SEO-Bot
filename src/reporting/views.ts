@@ -179,7 +179,7 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
   {
     name: "latest_serp_rankings",
     relation: '"reporting"."latest_serp_rankings"',
-    description: "Most recent ranking per client × keyword × device, with movement.",
+    description: "Most recent ranking per client × keyword × search market, with movement.",
     projections: {
       operator: [
         "client_id",
@@ -193,6 +193,9 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
         "movement",
         "url",
         "checked_at",
+        "market_key",
+        "location_name",
+        "primary_market",
       ],
     },
     filters: {
@@ -252,6 +255,9 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
         "position_delta",
         "url",
         "checked_at",
+        "market_key",
+        "location_name",
+        "primary_market",
       ],
     },
     filters: {
@@ -283,7 +289,8 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
   {
     name: "weekly_keyword_movements",
     relation: '"reporting"."mv_weekly_keyword_movements"',
-    description: "Materialized weekly open/close/best/worst position per keyword.",
+    description:
+      "Materialized weekly open/close/best/worst position per keyword and search market.",
     projections: {
       operator: [
         "client_id",
@@ -299,6 +306,8 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
         "week_open_position",
         "week_close_position",
         "week_delta",
+        "market_key",
+        "location_name",
       ],
       agent: [
         "keyword",
@@ -309,6 +318,7 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
         "worst_position",
         "avg_position",
         "week_delta",
+        "market_key",
       ],
     },
     filters: {
@@ -832,7 +842,14 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
         kind: "enum",
         column: "target_metric",
         operator: "=",
-        values: ["serp_position", "page_exit_rate", "aeo_citation_rate"],
+        values: [
+          "serp_position",
+          "page_exit_rate",
+          "aeo_citation_rate",
+          "page_lcp",
+          "page_inp",
+          "page_cls",
+        ],
         description: "Metric the experiment measures.",
       },
     },
@@ -897,7 +914,14 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
         kind: "enum",
         column: "target_metric",
         operator: "=",
-        values: ["serp_position", "page_exit_rate", "aeo_citation_rate"],
+        values: [
+          "serp_position",
+          "page_exit_rate",
+          "aeo_citation_rate",
+          "page_lcp",
+          "page_inp",
+          "page_cls",
+        ],
         description: "Metric the experiment measured.",
       },
     },

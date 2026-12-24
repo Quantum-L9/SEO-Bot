@@ -21,7 +21,11 @@ import {
   POSTHOG_SITE_EMITTED_EVENTS as SHARED_SITE_EMITTED_EVENTS,
 } from "@quantum-l9/bot-interop";
 import { describe, expect, it } from "vitest";
-import { POSTHOG_EVENTS, POSTHOG_SITE_EMITTED_EVENTS } from "../../src/contracts/posthog_events.js";
+import {
+  POSTHOG_EVENTS,
+  POSTHOG_SITE_EMITTED_EVENTS,
+  WEB_VITALS_EVENT,
+} from "../../src/contracts/posthog_events.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CONVENIENCE_COPY = resolve(here, "../../contracts/website_factory_integration.yaml");
@@ -67,6 +71,7 @@ describe("PostHog event vocabulary parity", () => {
       scroll_depth: POSTHOG_EVENTS.SCROLL_DEPTH,
       form_submission: POSTHOG_EVENTS.LEAD_FORM_SUBMITTED,
       click_cta: POSTHOG_EVENTS.CTA_CLICKED,
+      web_vitals: WEB_VITALS_EVENT,
     });
   });
 

@@ -103,6 +103,9 @@ export const ALLOWED_ACTIONS_BY_OPPORTUNITY: Readonly<Record<string, readonly st
   internal_link_repair: ["internal_link_add", "internal_link_adjustment"],
   budget_review: [],
   pipeline_repair: [],
+  service_area_visibility: ["content_rewrite", "heading_optimization", "meta_title_update"],
+  keyword_page_mismatch: ["content_rewrite", "heading_optimization", "meta_title_update"],
+  geographic_claim_review: [],
 };
 
 /**
