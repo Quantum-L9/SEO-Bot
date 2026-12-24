@@ -31,7 +31,6 @@
 import { type SQL, sql } from "drizzle-orm";
 import { getDb } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
-import { internalLinkExtractor } from "./internal-link-signal.js";
 import {
   normalizePageKey,
   type SignalCandidate,
@@ -39,6 +38,9 @@ import {
   type SignalType,
   signalFingerprint,
 } from "./types.js";
+
+// Apart from the block above, where open branches add imports of their own.
+import { internalLinkExtractor } from "./internal-link-signal.js";
 
 const logger = createModuleLogger("intelligence:signals");
 
