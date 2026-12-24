@@ -203,6 +203,8 @@ describe("bindContextualLinks", () => {
       ["/about", "company", "Tell us about your dock before the first visit."],
       ["/work", "projects", "Crews work from a barge when the tide allows it."],
       ["/contact", "support", "You have one contact on site and we support your crew."],
+      ["/about-us", "company", "Ask anyone about us and they will say the same."],
+      ["/our-work", "projects", "We stand behind our work through every season."],
     ] as const) {
       const target = contractRoute("t", path, `${topic} page of the firm`);
       target.search_context.topics = [topic];
@@ -210,7 +212,9 @@ describe("bindContextualLinks", () => {
         { target_route_id: "t", placement: "contextual" },
       ]);
       const route = draft(copy);
-      for (const anchor of ["Read more", path.slice(1).replace(/^./, (c) => c.toUpperCase())]) {
+      const name = path.slice(1);
+      const single = name.includes("-") ? [] : [name, name.replace(/^./, (c) => c.toUpperCase())];
+      for (const anchor of ["Read more", ...single]) {
         route.internal_links = [{ target_route_id: "t", anchor_text: anchor }];
         expect(
           bindContextualLinks(route, from, [from, target]).unbound,
@@ -273,7 +277,7 @@ describe("dropImpossibleLinks", () => {
       { target_route_id: "pier-repair", anchor_text: "pier repair" },
     ];
     const site = knownRoutes(SITE);
-    expect(dropImpossibleLinks(route, site).internal_links).toEqual([
+    expect(dropImpossibleLinks(route, LINKED, site).internal_links).toEqual([
       { target_route_id: "pier-repair", anchor_text: "pier repair" },
     ]);
     // Both say something; the copy says only one of them.
@@ -281,7 +285,16 @@ describe("dropImpossibleLinks", () => {
       { target_route_id: "pier-repair", anchor_text: "Repairing piers" },
       { target_route_id: "pier-repair", anchor_text: "boards have gone soft" },
     ];
-    expect(dropImpossibleLinks(route, site).internal_links).toEqual([
+    expect(dropImpossibleLinks(route, LINKED, site).internal_links).toEqual([
+      { target_route_id: "pier-repair", anchor_text: "boards have gone soft" },
+    ]);
+    // Words that only a call to action says cannot carry the link.
+    route.sections = route.sections.map((section) =>
+      section.section_id === "ask"
+        ? { ...section, blocks: [{ kind: "paragraph", text: "Repairing piers starts here." }] }
+        : section,
+    );
+    expect(dropImpossibleLinks(route, LINKED, site).internal_links).toEqual([
       { target_route_id: "pier-repair", anchor_text: "boards have gone soft" },
     ]);
   });

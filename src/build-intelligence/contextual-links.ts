@@ -13,8 +13,9 @@
  * found here, in the exact text that was accepted, so a later deterministic
  * edit cannot leave one pointing at the wrong words. When the writer's anchor
  * is not in the copy, the copy may still name the page in a phrase of its own —
- * its query, its path or a subject only that page owns — and that is used. One
- * ordinary word is never enough: "tell us about your dock" does not name /about.
+ * its query, its path or a subject only that page owns — and that is used. Ordinary
+ * words are never enough: "tell us about your dock" does not name /about, and
+ * "ask anyone about us" does not name /about-us.
  * Nothing here writes or changes copy. A target the copy never names is a
  * finding, and goes to the route's one bounded repair.
  */
@@ -30,6 +31,7 @@ import {
   type StructuredContentRoute,
 } from "@quantum-l9/bot-interop";
 import { isFaqContractSection, isFunctionalContractSection } from "./claim-grounding.js";
+import { queryTerms } from "./content-duplication.js";
 
 type SectionContract = PageContentContractRoute["sections"][number];
 
@@ -100,7 +102,8 @@ function subjectPhrases(route: PageContentContractRoute): string[] {
 /**
  * Phrases that name the target page and no other. Its own query and path come
  * first. A subject another route also claims (the business name, "AI") would
- * send the reader to a page the words do not describe, so it is left out.
+ * send the reader to a page the words do not describe, so it is left out, and
+ * so is a phrase with fewer than two words of substance ("about us", "our work").
  */
 function phrasesNaming(
   target: PageContentContractRoute,
@@ -113,12 +116,15 @@ function phrasesNaming(
       .map(normalized),
   );
   return subjectPhrases(target).filter(
-    (phrase) => wordCount(phrase) > 1 && !claimedElsewhere.has(normalized(phrase)),
+    (phrase) => queryTerms(phrase).size > 1 && !claimedElsewhere.has(normalized(phrase)),
   );
 }
 
+/** One word names a page only when it is a name: "RevOps", not "contact". */
 const usableAnchor = (phrase: string): boolean =>
-  !isGenericAnchorText(phrase) && wordCount(phrase) <= AUTHORED_ANCHOR_TEXT_MAX_WORDS;
+  !isGenericAnchorText(phrase) &&
+  wordCount(phrase) <= AUTHORED_ANCHOR_TEXT_MAX_WORDS &&
+  (wordCount(phrase) > 1 || /\p{Lu}/u.test(phrase));
 
 /**
  * The copy's own spelling of `phrase`, when the text says it exactly once. A
@@ -229,7 +235,7 @@ export function contextualLinkFindings(
       `CONTEXTUAL_LINK: the body copy never names route ${JSON.stringify(target)} ` +
       `(${site.get(target) ?? "unknown path"}; ${purposeOf.get(target) ?? ""}). In one paragraph or list item ` +
       `of a section that is not a form, a call to action or the FAQ, write a natural sentence that names that ` +
-      `page's subject once in at most ${AUTHORED_ANCHOR_TEXT_MAX_WORDS} words, and give exactly those words as ` +
+      `page's subject once in two to ${AUTHORED_ANCHOR_TEXT_MAX_WORDS} words, and give exactly those words as ` +
       `the anchor_text of its internal_links entry`,
   );
   const generic = internalLinkFaults({
@@ -259,18 +265,18 @@ export function withContextualLinks(
 /**
  * Remove links no page can keep: to itself, to a route the site does not have,
  * or to a target already listed. Removal only. Of a repeated target, the entry
- * whose words the copy says stays, then one that names its page, then the first.
+ * whose words a sentence that can carry a link says stays, then one that names
+ * its page, then the first.
  */
 export function dropImpossibleLinks(
   route: StructuredContentRoute,
+  contractRoute: PageContentContractRoute,
   site: ReadonlyMap<string, string | undefined>,
 ): StructuredContentRoute {
-  const copy = route.sections.flatMap((section) =>
-    section.blocks.flatMap((block) => ("items" in block ? block.items : [block.text])),
-  );
+  const places = linkablePlaces(route, contractRoute);
   const worth = (anchor: string): number => {
     if (!usableAnchor(anchor)) return 0;
-    return copy.some((text) => spellingIn(text, anchor) !== null) ? 2 : 1;
+    return places.some((place) => spellingIn(place.text, anchor) !== null) ? 2 : 1;
   };
   const kept = new Map<string, StructuredContentRoute["internal_links"][number]>();
   for (const link of route.internal_links) {
