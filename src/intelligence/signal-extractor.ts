@@ -39,7 +39,8 @@ import {
   signalFingerprint,
 } from "./types.js";
 
-// Apart from the block above, where open branches add imports of their own.
+// ─── Extractors kept in files of their own ───────────────────────────────────
+
 import { internalLinkExtractor } from "./internal-link-signal.js";
 
 const logger = createModuleLogger("intelligence:signals");
