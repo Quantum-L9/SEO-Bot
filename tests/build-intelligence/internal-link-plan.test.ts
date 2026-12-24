@@ -116,7 +116,6 @@ describe("planInternalLinks", () => {
     expect(evidence.removed.map((change) => [change.to, change.reason])).toEqual(
       expect.arrayContaining([
         ["/", "a page does not link to itself"],
-        ["/a", "already linked from this page"],
         ["/thanks", "the target is kept out of search"],
         ["/e", `more than ${MAX_LINKS_PER_PAGE} links on one page`],
       ]),
@@ -281,11 +280,39 @@ describe("planInternalLinks", () => {
         );
         for (const change of evidence.added)
           expect(planned.has(`${change.from} ${change.to}`), label).toBe(true);
+        for (const change of evidence.removed)
+          expect(planned.has(`${change.from} ${change.to}`), label).toBe(false);
+        for (const change of [...evidence.added, ...evidence.removed])
+          expect(change.reason, label).not.toBe("not recorded");
       }
     }
   });
 
-  it("allows more clicks only where four links a page cannot reach every page in three", () => {
+  it("gives a proposal it dropped and took back its own words, and records neither", () => {
+    const paths = ["/", "/b", "/c", "/d", "/e", "/f"];
+    const site = paths.map((path) =>
+      page(path, `subject ${path.slice(1)}`, paths, { stage: "transactional" }),
+    );
+    const { routes, evidence } = planInternalLinks(site, requested(site));
+    const proposed = new Map(
+      site.flatMap((route) =>
+        route.internal_links.map((link) => [
+          `${route.route_id} ${link.target_route_id}`,
+          link.purpose,
+        ]),
+      ),
+    );
+    // Every page was proposed from every page, so the plan adds nothing of its own.
+    expect(evidence.added).toEqual([]);
+    for (const route of routes)
+      for (const link of route.internal_links) {
+        const key = `${route.route_id} ${link.target_route_id}`;
+        expect(link.purpose, key).toBe(proposed.get(key));
+        expect(evidence.removed.map((change) => `${change.from} ${change.to}`)).not.toContain(key);
+      }
+  });
+
+  it("allows more clicks only where four links a page leave too little room in three", () => {
     expect([1, 42, 43, 170, 171].map(clickLimit)).toEqual([3, 3, 4, 4, 5]);
   });
 

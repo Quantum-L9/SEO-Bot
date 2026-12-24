@@ -1519,6 +1519,7 @@ async function generateRoute(
     validate: (value) =>
       dropImpossibleLinks(
         reconcileStructuredRoute(value, contractRoute),
+        contractRoute,
         knownRoutes(request.page_content_contract.payload.routes),
       ),
   });
@@ -1662,7 +1663,7 @@ export function renderRequirementChecklist(
     route_instructions.push(
       `Name route ${JSON.stringify(link.target_route_id)} (${link.purpose}) in the body copy: in one paragraph or ` +
         "list item of a section that is not a form, a call to action or the FAQ, write a natural sentence that says " +
-        `that page's subject once, in at most ${checklist.presentation_limits.anchor_text} words, and give exactly ` +
+        `that page's subject once, in two to ${checklist.presentation_limits.anchor_text} words, and give exactly ` +
         "those words, copied letter for letter, as the anchor_text of its internal_links entry. Those words become " +
         'the link, so the sentence must read well without one; never write "click here" or "learn more".',
     );

@@ -15,11 +15,10 @@
  *  - the model's proposals are kept as the editorial judgement. Only a self
  *    link, a repeat, a target that is not indexable, or a proposal beyond the
  *    page's limit is removed;
- *  - every indexable page gets a link from another page's content, and
+ *  - every indexable page but home gets a link from another page's content, and
  *    commercial and transactional pages get two where the site is big enough;
  *  - every indexable page can be reached from home through content links within
- *    the site's click limit (`clickLimit`: three, and more only when four links
- *    a page cannot reach that many pages in three);
+ *    the site's click limit (`clickLimit`: three up to 42 pages, then more);
  *  - an added link comes from the page whose subject is closest to the target,
  *    measured with the same terms the duplication gate uses.
  *
@@ -77,7 +76,7 @@ export interface InternalLinkPlanEvidence {
   after: LinkGraphReport;
   /** Links in the plan that the model did not propose. */
   added: InternalLinkChange[];
-  /** Proposals that are not in the plan. */
+  /** Proposals that are not in the plan. A repeat of a kept one is in `before.duplicate_links`. */
   removed: InternalLinkChange[];
   /** Pages the plan could not serve, each with the reason. */
   gaps: Array<{ route_id: string; reason: string }>;
@@ -145,8 +144,8 @@ export function planInternalLinks(
   requested: readonly SEOContentBlueprintRequestRoute[],
 ): { routes: SEOContentBlueprintRoute[]; evidence: InternalLinkPlanEvidence } {
   const requestById = new Map(requested.map((route) => [route.route_id, route]));
-  const added: InternalLinkChange[] = [];
-  const removed: InternalLinkChange[] = [];
+  /** Why each link was added or a proposal dropped, last reason first. Read against the final plan. */
+  const reasons: InternalLinkChange[] = [];
 
   const pages = routes.map((route, index): PlannedPage => {
     const request = requestById.get(route.route_id);
@@ -169,7 +168,7 @@ export function planInternalLinks(
   const byId = new Map(pages.map((page) => [page.route.route_id, page]));
   const before = graphOf(pages, (page) => page.route.internal_links);
 
-  for (const page of pages) keepProposals(page, byId, removed);
+  for (const page of pages) keepProposals(page, byId, reasons);
 
   const indexable = pages.filter((page) => page.indexable);
   // Every visit can start at home, so its links count even on a site that hides it from search.
@@ -185,8 +184,8 @@ export function planInternalLinks(
   };
 
   const add = (source: PlannedPage, target: PlannedPage, reason: string): void => {
-    source.links.push(linkTo(target));
-    added.push({ from: source.route.route_id, to: target.route.route_id, reason });
+    source.links.push(linkTo(source, target));
+    reasons.unshift({ from: source.route.route_id, to: target.route.route_id, reason });
   };
 
   /**
@@ -226,11 +225,7 @@ export function planInternalLinks(
       const from = page.route.route_id;
       const to = spare.link.target_route_id;
       page.links = page.links.filter((link) => link !== spare.link);
-      // A link this plan added and then took back never existed.
-      const own = added.findIndex((change) => change.from === from && change.to === to);
-      if (own === -1)
-        removed.push({ from, to, reason: `made room for a link to ${target.route.route_id}` });
-      else added.splice(own, 1);
+      reasons.unshift({ from, to, reason: `made room for a link to ${target.route.route_id}` });
       add(page, target, reason);
       return true;
     }
@@ -256,11 +251,12 @@ export function planInternalLinks(
   }
 
   // Within reach of home. A page once within the limit stays there (`strands`),
-  // so every added link leaves fewer pages outside it and the loop ends.
+  // so every added link leaves fewer pages outside it. No pass can be needed more
+  // often than there are pages, and none is run.
   const hasHome = pages.some((page) => page.route.path === "/");
   const near = (page: PlannedPage, depths: ReadonlyMap<string, number>, within: number): boolean =>
     (depths.get(page.route.route_id) ?? Number.POSITIVE_INFINITY) <= within;
-  for (let progress = hasHome; progress; ) {
+  for (let pass = 0, progress = hasHome; progress && pass < order.length; pass += 1) {
     progress = false;
     for (const target of order) {
       const depths = contentDepths(pages);
@@ -300,9 +296,38 @@ export function planInternalLinks(
 
   for (const page of pages) place(page, byId);
   const after = graphOf(pages, (page) => page.links);
+  const { added, removed } = changesOf(pages, reasons);
   return {
     routes: pages.map((page) => ({ ...page.route, internal_links: page.links })),
     evidence: { before, after, added, removed, gaps },
+  };
+}
+
+/** The difference between the proposals and the finished plan, each change with its last reason. */
+function changesOf(
+  pages: readonly PlannedPage[],
+  reasons: readonly InternalLinkChange[],
+): Pick<InternalLinkPlanEvidence, "added" | "removed"> {
+  const change = (from: string, to: string): InternalLinkChange => ({
+    from,
+    to,
+    reason:
+      reasons.find((entry) => entry.from === from && entry.to === to)?.reason ?? "not recorded",
+  });
+  const targets = (links: readonly Link[]) => new Set(links.map((link) => link.target_route_id));
+  return {
+    added: pages.flatMap((page) => {
+      const proposed = targets(page.route.internal_links);
+      return [...targets(page.links)]
+        .filter((to) => !proposed.has(to))
+        .map((to) => change(page.route.route_id, to));
+    }),
+    removed: pages.flatMap((page) => {
+      const planned = targets(page.links);
+      return [...targets(page.route.internal_links)]
+        .filter((to) => !planned.has(to))
+        .map((to) => change(page.route.route_id, to));
+    }),
   };
 }
 
@@ -314,16 +339,16 @@ function linksTo(page: PlannedPage, target: PlannedPage): boolean {
 function keepProposals(
   page: PlannedPage,
   byId: ReadonlyMap<string, PlannedPage>,
-  removed: InternalLinkChange[],
+  reasons: InternalLinkChange[],
 ): void {
   const from = page.route.route_id;
   for (const link of page.route.internal_links) {
     const to = link.target_route_id;
     const target = byId.get(to);
-    const drop = (reason: string) => removed.push({ from, to, reason });
+    const drop = (reason: string) => reasons.unshift({ from, to, reason });
     if (target === undefined) drop("no such route");
     else if (target === page) drop("a page does not link to itself");
-    else if (linksTo(page, target)) drop("already linked from this page");
+    else if (linksTo(page, target)) continue;
     else if (!target.indexable) drop("the target is kept out of search");
     else if (page.links.length >= MAX_LINKS_PER_PAGE)
       drop(`more than ${MAX_LINKS_PER_PAGE} links on one page`);
@@ -340,10 +365,14 @@ function contentDepths(pages: readonly PlannedPage[]): Map<string, number> {
   );
 }
 
-function linkTo(target: PlannedPage): Link {
+/** A link to `target`, in the model's own words for it when it proposed one. */
+function linkTo(source: PlannedPage, target: PlannedPage): Link {
+  const { route_id } = target.route;
+  const proposed = source.route.internal_links.find((link) => link.target_route_id === route_id);
   return {
-    target_route_id: target.route.route_id,
-    purpose: `Next step for this reader: ${target.route.targets.primary_query}`,
+    target_route_id: route_id,
+    purpose:
+      proposed?.purpose ?? `Next step for this reader: ${target.route.targets.primary_query}`,
   };
 }
 
@@ -360,7 +389,9 @@ function strands(
   limit: number,
 ): boolean {
   const after = graphOf(pages, (page) =>
-    page === from ? [...page.links.filter((link) => link !== dropped), linkTo(target)] : page.links,
+    page === from
+      ? [...page.links.filter((link) => link !== dropped), linkTo(from, target)]
+      : page.links,
   );
   return after.pages.some((page) => {
     const before = depths.get(page.route_id);
