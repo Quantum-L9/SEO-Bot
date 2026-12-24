@@ -1,4 +1,4 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
@@ -10,5 +10,12 @@ export default defineConfig({
     // Each test file gets a private on-disk root for the run-evidence store,
     // so parallel files cannot delete each other's persisted state (seo-s9).
     setupFiles: ["tests/setup/isolated-run-evidence-dir.ts"],
+    // Core's verification sets L9_ANALYZE_VITEST_REPORTER to its own reporter,
+    // which records what this run collected for the Analyze receipt
+    // (Quantum-L9/l9-ci-core docs/analyze-receipt.md). Unset, as on a
+    // developer's machine, this is Vitest's default reporter and nothing else.
+    reporters: [...configDefaults.reporters, process.env.L9_ANALYZE_VITEST_REPORTER ?? ""].filter(
+      Boolean,
+    ),
   },
 });
