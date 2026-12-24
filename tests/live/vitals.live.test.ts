@@ -88,7 +88,7 @@ describe.skipIf(skip)("stored vitals readings", () => {
     for (const days of [5, 6, 7]) await seed({ source: "psi", lcp: 2000, days });
     await seed({ source: "psi", lcp: 4000, days: 0 });
     expect(await regressions()).toEqual([
-      expect.objectContaining({ page_path: "/roofing", source: "psi", current_lcp: 4000 }),
+      expect.objectContaining({ page_path: "/roofing", source: "psi", current: 4000 }),
     ]);
   });
 

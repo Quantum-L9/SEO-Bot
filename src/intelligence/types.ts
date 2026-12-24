@@ -24,6 +24,9 @@ export type SignalSeverity = "low" | "medium" | "high" | "critical";
 export const SIGNAL_TYPES = [
   "keyword_drop",
   "lcp_regression",
+  "inp_regression",
+  "cls_regression",
+  "poor_field_vitals",
   "high_exit_bad_lcp",
   "citation_rate_down",
   "competitor_citation_gain",
@@ -130,8 +133,12 @@ export function opportunityFingerprint(
   opportunityType: OpportunityType,
   groupKey: string,
 ): string {
+  // Both are answered by one remedy on one page. With one identity, an open proposal
+  // for the first keeps the second from asking the operator for the same work.
+  const identity =
+    opportunityType === "performance_regression" ? "page_experience_repair" : opportunityType;
   return createHash("sha256")
-    .update(`${clientId}:${opportunityType}:${groupKey}`)
+    .update(`${clientId}:${identity}:${groupKey}`)
     .digest("hex")
     .slice(0, 32);
 }

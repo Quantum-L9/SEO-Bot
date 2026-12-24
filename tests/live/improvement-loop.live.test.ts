@@ -38,6 +38,7 @@ import { closeDb, getDb, schema } from "../../src/core/database/index.js";
 import { sweepApprovedActions } from "../../src/intelligence/lifecycle.js";
 import { measureDueExperiments } from "../../src/intelligence/outcome-attributor.js";
 import { withdrawRelease } from "../../src/intelligence/release-withdrawal.js";
+import { runClientTriage } from "../../src/intelligence/runner.js";
 import { githubFetch, sealedHandoff } from "../api/fixtures/website-handoff.js";
 import { connect, DATABASE_URL, liveServicesUnavailable } from "./services.js";
 
@@ -48,7 +49,7 @@ vi.mock("../../src/llm/index.js", () => ({
 const skip = await liveServicesUnavailable();
 
 const { actionLog, actionOutcomes, clients, intelligenceExperiments } = schema;
-const { pageEngagement, serpRankings } = schema;
+const { pageEngagement, serpRankings, webVitals } = schema;
 
 const KEY = "machine-key";
 const REPO = "Quantum-L9/loop-site";
@@ -81,6 +82,7 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     vi.stubEnv("L9_MEMORY_MODE", "disabled");
     vi.stubEnv("SEO_BOT_API_KEY", KEY);
     vi.stubEnv("OPERATOR_API_KEY", "operator-key");
+    vi.stubEnv("INTELLIGENCE_MODE", "recommend");
     vi.stubEnv("INTELLIGENCE_BASELINE_DAYS", "14");
     vi.stubEnv("INTELLIGENCE_MEASUREMENT_DAYS", "28");
     await migrate(getDb(), { migrationsFolder: "./drizzle" });
@@ -132,9 +134,14 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
     const db = getDb();
     await db.delete(intelligenceExperiments);
     await db.delete(actionOutcomes);
+    await db.delete(schema.intelligenceDecisions);
+    await db.delete(schema.intelligenceOpportunities);
+    await db.delete(schema.intelligenceSignals);
+    await db.delete(schema.intelligenceRuns);
     await db.delete(actionLog);
     await db.delete(serpRankings);
     await db.delete(pageEngagement);
+    await db.delete(webVitals);
     await db.delete(clients);
     acme = await addClient("acme.example", "acme");
     other = await addClient("other.example", "other");
@@ -1282,6 +1289,68 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
       const [measured] = await measureDueExperiments(new Date(released + 40 * DAY));
       expect(measured.verdict).toBe("improved");
       expect(measured.comparison).toMatchObject({ sampleCountBaseline: 2, sampleCountMeasured: 2 });
+    });
+  });
+
+  describe("a slow page", () => {
+    const reading = (inp: number, measuredAt: Date, releaseContractId: string | null = null) => ({
+      clientId: acme,
+      url: "https://acme.example/roofing",
+      source: "rum",
+      scope: "page",
+      device: "mobile",
+      status: "measured",
+      percentile: 75,
+      inp,
+      measuredAt,
+      releaseContractId,
+    });
+
+    it("becomes one proposal, ships through a release, and is judged by the metric it was found by", async () => {
+      const ago = (days: number) => new Date(Date.now() - days * DAY);
+      await getDb()
+        .insert(webVitals)
+        .values([...[8, 7, 6, 5].map((d) => reading(180, ago(d))), reading(620, ago(0))]);
+
+      // Two runs of one unchanged problem ask the operator once.
+      await runClientTriage(acme, "manual");
+      await runClientTriage(acme, "manual");
+      const rows = await getDb().select().from(actionLog);
+      expect(rows).toHaveLength(1);
+      const [row] = rows;
+      expect(row).toMatchObject({ action: "page_speed_optimization", status: "pending_approval" });
+      expect(row.description).toContain("Response to input (INP) is 620 ms, up from 180 ms");
+
+      expect((await press(`approve/${row.id}`)).statusCode).toBe(302);
+      // The release this suite registers is of a fixed day, so the proposal is from before it.
+      await getDb()
+        .update(actionLog)
+        .set({ createdAt: CREATED, approvedAt: ACCEPTED })
+        .where(eq(actionLog.id, row.id));
+      const refs = await importRefs([row.id]);
+      const ack = await register(handoff({ build: "b1", readyAt: T1, refs }));
+      // Speed is not page content, so no digest can confirm it: the operator's word counts.
+      expect(outcomes(ack)).toEqual(["stamped (operator_declared)"]);
+
+      const released = new Date(T1).getTime();
+      const at = (days: number) => new Date(released + days * DAY);
+      await getDb().delete(webVitals);
+      await getDb()
+        .insert(webVitals)
+        .values([
+          ...[-6, -4, -2].map((d) => reading(600, at(d), "acme:b0")),
+          ...[8, 10, 12].map((d) => reading(190, at(d), ack.json().contract_id)),
+        ]);
+      expect(await sweepApprovedActions(NOW)).toHaveLength(1);
+      expect(await experiments()).toMatchObject([
+        { targetMetric: "page_inp", entityId: "/roofing" },
+      ]);
+      const [measured] = await measureDueExperiments(new Date(released + 40 * DAY));
+      expect(measured).toMatchObject({
+        verdict: "improved",
+        opportunityStatus: "resolved",
+        comparison: { baseline: 600, measured: 190 },
+      });
     });
   });
 

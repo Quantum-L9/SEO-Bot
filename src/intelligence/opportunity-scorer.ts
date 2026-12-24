@@ -89,9 +89,10 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
     impact: 5,
     effort: 3,
     risk: 1,
-    title: "Core Web Vitals regression",
+    title: "Core Web Vitals below standard",
     describe: (signals, target) =>
-      `Largest Contentful Paint regressed on ${target ?? "a page"}: ${describeSignals(signals)}.`,
+      `${target ?? "A page"} is slower or less stable than it should be. ` +
+      signals.map(describeVital).filter(Boolean).join(" "),
   },
   answer_engine_gap: {
     impact: 6,
@@ -180,6 +181,47 @@ function describePlaces(signals: readonly SignalCandidate[]): string {
   );
 }
 
+const VITAL_NAMES: Readonly<Record<string, string>> = {
+  lcp: "Loading (LCP)",
+  inp: "Response to input (INP)",
+  cls: "Layout shift (CLS)",
+};
+const VITAL_SOURCES: Readonly<Record<string, string>> = {
+  rum: "real visits",
+  crux: "Chrome users",
+  psi: "a lab test",
+};
+
+/**
+ * One vitals finding in words: what was measured, on what, against which limit. The
+ * operator and Website-Bot's importer see only this text, so it carries the evidence.
+ */
+function describeVital({ evidence: e }: SignalCandidate): string {
+  const name = VITAL_NAMES[String(e.metric)];
+  if (!name) return "";
+  const amount = (value: unknown) =>
+    e.unit === "ms"
+      ? `${Math.round(Number(value))} ms`
+      : String(Math.round(Number(value) * 1000) / 1000);
+  const cause = (e.cause ?? {}) as Record<string, unknown>;
+  const causes = [cause.resource, cause.element, cause.slowest_part].filter(Boolean);
+  const isDay = (value: unknown): value is string => typeof value === "string" && value !== "";
+  const days =
+    isDay(e.window_start) && isDay(e.window_end)
+      ? ` from ${e.window_start.slice(0, 10)} to ${e.window_end.slice(0, 10)}`
+      : isDay(e.measured_at)
+        ? ` on ${e.measured_at.slice(0, 10)}`
+        : "";
+  return (
+    `${name} is ${amount(e.value)}` +
+    (typeof e.previous_value === "number" ? `, up from ${amount(e.previous_value)}` : "") +
+    `; good is at most ${amount(e.limit)}. Measured on ${String(e.device)} by ` +
+    `${VITAL_SOURCES[String(e.source)] ?? String(e.source)}${days}` +
+    (typeof e.percentile === "number" ? ` (percentile ${e.percentile})` : "") +
+    `.${causes.length > 0 ? ` Browsers name as the cause: ${causes.join(", ")}.` : ""}`
+  );
+}
+
 function describeSignals(signals: readonly SignalCandidate[]): string {
   return signals
     .map((signal) => `${signal.signalType} (${signal.severity}) on ${signal.entityId}`)
@@ -211,7 +253,10 @@ export const GROUPING_RULES: readonly GroupingRule[] = [
   },
   { opportunityType: "page_experience_repair", requires: ["high_exit_bad_lcp"] },
   { opportunityType: "keyword_recovery", requires: ["keyword_drop"] },
+  { opportunityType: "performance_regression", requires: ["poor_field_vitals"] },
   { opportunityType: "performance_regression", requires: ["lcp_regression"] },
+  { opportunityType: "performance_regression", requires: ["inp_regression"] },
+  { opportunityType: "performance_regression", requires: ["cls_regression"] },
   { opportunityType: "answer_engine_gap", requires: ["competitor_citation_gain"] },
   { opportunityType: "answer_engine_gap", requires: ["citation_rate_down"] },
   { opportunityType: "link_outreach_batch", requires: ["prospect_high_dr_ready"] },

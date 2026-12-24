@@ -32,6 +32,7 @@ import { searchMarketKey, US_STATE_NAMES } from "@quantum-l9/bot-interop";
 import { type SQL, sql } from "drizzle-orm";
 import { getDb } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { CORE_METRICS, VITAL_LIMITS } from "../modules/web-vitals/assessment.js";
 import { clientSearchMarkets, LEGACY_MARKET_KEY, placeLabel } from "../services/search-markets.js";
 import {
   normalizePageKey,
@@ -239,83 +240,199 @@ export const pageExperienceExtractor: SignalExtractor = {
   },
 };
 
+type CoreVital = (typeof CORE_METRICS)[number];
+
+/** The least rise that counts, beside a fifth: a tiny layout shift can grow tenfold and still be tiny. */
+const LEAST_RISE: Readonly<Record<CoreVital, number>> = { lcp: 0, inp: 0, cls: 0.05 };
+
+const PAGE_OF_READING = sql`reporting.path_from_url(url)`;
+const DEVICE_OF_READING = sql`COALESCE(device, 'mobile')`;
+
 /**
- * LCP got materially worse versus the preceding fortnight. A page is compared with
- * itself in the same source and on the same device: a lab run against visitors'
- * numbers, or a page against the whole site, always "regresses".
+ * What browsers named as the cause of `metric` on a page, from the latest real visits
+ * that named one, on the same device first. A lab run names none.
  */
-export const lcpRegressionExtractor: SignalExtractor = {
-  signalType: "lcp_regression",
-  description: "Pages whose LCP regressed materially against their own recent baseline.",
+const causeOfVital = (clientId: string, metric: SQL, page: SQL, device: SQL): SQL => sql`(
+  SELECT v.causes -> ${metric}
+  FROM web_vitals v
+  WHERE v.client_id = ${clientId}::uuid
+    AND v.source = 'rum' AND v.scope = 'page'
+    AND reporting.path_from_url(v.url) = ${page}
+    AND v.causes ? ${metric}
+    AND v.measured_at >= now() - interval '14 days'
+  ORDER BY (v.device = ${device}) DESC, v.measured_at DESC
+  LIMIT 1
+)`;
+
+/**
+ * A Core Web Vital got materially worse than in the preceding fortnight, and is no
+ * longer good. A page is compared with itself in the same source and on the same
+ * device: a lab run against visitors' numbers, or a page against the whole site,
+ * always "regresses". One finding per page, visitors' own numbers first.
+ */
+function vitalRegressionExtractor(metric: CoreVital): SignalExtractor {
+  const signalType = `${metric}_regression` as const;
+  const value = sql.raw(metric);
+  return {
+    signalType,
+    description: `Pages whose ${metric.toUpperCase()} regressed materially against their own recent baseline.`,
+    query: (clientId) => sql`
+      WITH latest AS (
+        SELECT DISTINCT ON (1, 2, 3)
+               ${PAGE_OF_READING} AS page_path,
+               source,
+               ${DEVICE_OF_READING} AS device,
+               ${value}::float8 AS value,
+               percentile, samples, window_start, window_end, release_contract_id, measured_at
+        FROM web_vitals
+        WHERE client_id = ${clientId}::uuid
+          AND status = 'measured'
+          AND scope = 'page'
+          AND ${value} IS NOT NULL
+          AND measured_at >= now() - interval '3 days'
+        ORDER BY 1, 2, 3, measured_at DESC
+      ),
+      baseline AS (
+        SELECT ${PAGE_OF_READING} AS page_path,
+               source,
+               ${DEVICE_OF_READING} AS device,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY ${value}) AS value,
+               count(*) AS readings
+        FROM web_vitals
+        WHERE client_id = ${clientId}::uuid
+          AND status = 'measured'
+          AND scope = 'page'
+          AND ${value} IS NOT NULL
+          AND measured_at <  now() - interval '3 days'
+          AND measured_at >= now() - interval '17 days'
+        GROUP BY 1, 2, 3
+        HAVING count(*) >= 3
+      )
+      SELECT DISTINCT ON (l.page_path)
+             l.page_path, l.source, l.device, l.value AS current, b.value AS baseline,
+             b.readings, l.percentile, l.samples ->> ${metric} AS visits,
+             l.window_start, l.window_end, l.release_contract_id, l.measured_at,
+             ${causeOfVital(clientId, sql`${metric}::text`, sql`l.page_path`, sql`l.device`)} AS cause
+      FROM latest l
+      JOIN baseline b
+        ON b.page_path = l.page_path AND b.source = l.source AND b.device = l.device
+      WHERE l.value >= ${VITAL_LIMITS[metric].good}
+        AND l.value >= b.value * 1.2
+        AND l.value >= b.value + ${LEAST_RISE[metric]}
+      ORDER BY l.page_path, (l.source = 'psi'), l.value - b.value DESC
+      LIMIT 50
+    `,
+    mapRow: (row, clientId) => {
+      const pagePath = normalizePageKey(asString(row.page_path));
+      const current = asNumber(row.current);
+      const baseline = asNumber(row.baseline);
+      if (!pagePath || current === null || baseline === null || baseline < 0) return null;
+      // A layout that did not shift at all has no ratio. A time of zero is no reading.
+      if (baseline === 0 && metric !== "cls") return null;
+
+      const ratio = baseline > 0 ? current / baseline : null;
+      const severe = metric === "cls" ? current > VITAL_LIMITS.cls.poor : (ratio ?? 0) >= 1.5;
+      const readings = asNumber(row.readings) ?? 0;
+
+      return build({
+        clientId,
+        signalType,
+        entityType: "page",
+        entityId: pagePath,
+        severity: severe ? "high" : "medium",
+        confidence: readings >= 10 ? 0.85 : 0.65,
+        evidence: {
+          page_path: pagePath,
+          ...vitalEvidence(metric, current, row),
+          previous_value:
+            metric === "cls" ? Math.round(baseline * 1000) / 1000 : Math.round(baseline),
+          regression_ratio: ratio === null ? null : Math.round(ratio * 100) / 100,
+          baseline_readings: readings,
+        },
+        groupKey: pagePath,
+      });
+    },
+  };
+}
+
+/** What a finding about one metric states: the value, its limit, and what the reading was of. */
+function vitalEvidence(metric: CoreVital, value: number, row: Row): Record<string, unknown> {
+  return {
+    metric,
+    value,
+    unit: metric === "cls" ? "score" : "ms",
+    limit: VITAL_LIMITS[metric].good,
+    source: asString(row.source),
+    device: asString(row.device),
+    percentile: asNumber(row.percentile),
+    visits: asNumber(row.visits),
+    window_start: asString(row.window_start),
+    window_end: asString(row.window_end),
+    release_contract_id: asString(row.release_contract_id),
+    measured_at: asString(row.measured_at),
+    ...(row.cause && typeof row.cause === "object" ? { cause: row.cause } : {}),
+  };
+}
+
+export const lcpRegressionExtractor = vitalRegressionExtractor("lcp");
+export const inpRegressionExtractor = vitalRegressionExtractor("inp");
+export const clsRegressionExtractor = vitalRegressionExtractor("cls");
+
+/**
+ * Real visitors have a poor experience of a page now, whether or not it was ever
+ * better: at the 75th percentile, beyond Google's "poor" limit. A lab run is not
+ * visitors, so it never makes this finding. One per page, its worst metric.
+ */
+export const poorFieldVitalsExtractor: SignalExtractor = {
+  signalType: "poor_field_vitals",
+  description: "Pages whose real visits rate poor on LCP, INP or CLS.",
   query: (clientId) => sql`
     WITH latest AS (
-      SELECT DISTINCT ON (reporting.path_from_url(url), source, COALESCE(device, 'mobile'))
-             reporting.path_from_url(url) AS page_path,
+      SELECT DISTINCT ON (1, 2, 3)
+             ${PAGE_OF_READING} AS page_path,
              source,
-             COALESCE(device, 'mobile') AS device,
-             lcp,
-             measured_at
+             ${DEVICE_OF_READING} AS device,
+             lcp::float8 AS lcp, inp::float8 AS inp, cls::float8 AS cls,
+             percentile, samples, window_start, window_end, release_contract_id, measured_at
       FROM web_vitals
       WHERE client_id = ${clientId}::uuid
         AND status = 'measured'
         AND scope = 'page'
-        AND lcp IS NOT NULL
+        AND source IN ('rum', 'crux')
         AND measured_at >= now() - interval '3 days'
-      ORDER BY reporting.path_from_url(url), source, COALESCE(device, 'mobile'), measured_at DESC
-    ),
-    baseline AS (
-      SELECT reporting.path_from_url(url) AS page_path,
-             source,
-             COALESCE(device, 'mobile') AS device,
-             percentile_cont(0.5) WITHIN GROUP (ORDER BY lcp) AS baseline_lcp,
-             count(*) AS samples
-      FROM web_vitals
-      WHERE client_id = ${clientId}::uuid
-        AND status = 'measured'
-        AND scope = 'page'
-        AND lcp IS NOT NULL
-        AND measured_at <  now() - interval '3 days'
-        AND measured_at >= now() - interval '17 days'
-      GROUP BY 1, 2, 3
-      HAVING count(*) >= 3
+      ORDER BY 1, 2, 3, measured_at DESC
     )
-    SELECT l.page_path, l.source, l.device, l.lcp AS current_lcp, b.baseline_lcp, b.samples, l.measured_at
+    SELECT DISTINCT ON (l.page_path)
+           l.page_path, l.source, l.device, m.metric, m.value,
+           l.percentile, l.samples ->> m.metric AS visits,
+           l.window_start, l.window_end, l.release_contract_id, l.measured_at,
+           ${causeOfVital(clientId, sql`m.metric`, sql`l.page_path`, sql`l.device`)} AS cause
     FROM latest l
-    JOIN baseline b
-      ON b.page_path = l.page_path AND b.source = l.source AND b.device = l.device
-    WHERE b.baseline_lcp > 0
-      AND l.lcp >= 2500
-      AND l.lcp >= b.baseline_lcp * 1.2
-    ORDER BY (l.lcp - b.baseline_lcp) DESC
+    CROSS JOIN LATERAL (VALUES
+      ('lcp'::text, l.lcp, ${VITAL_LIMITS.lcp.poor}::float8),
+      ('inp'::text, l.inp, ${VITAL_LIMITS.inp.poor}::float8),
+      ('cls'::text, l.cls, ${VITAL_LIMITS.cls.poor}::float8)
+    ) AS m (metric, value, poor)
+    WHERE m.value > m.poor
+    ORDER BY l.page_path, m.value / m.poor DESC, (l.source = 'crux')
     LIMIT 50
   `,
   mapRow: (row, clientId) => {
     const pagePath = normalizePageKey(asString(row.page_path));
-    const currentLcp = asNumber(row.current_lcp);
-    const baselineLcp = asNumber(row.baseline_lcp);
-    if (!pagePath || currentLcp === null || baselineLcp === null || baselineLcp <= 0) return null;
-
-    const ratio = currentLcp / baselineLcp;
-    const severity: SignalSeverity = ratio >= 1.5 ? "high" : "medium";
-    const samples = asNumber(row.samples) ?? 0;
+    const metric = CORE_METRICS.find((name) => name === row.metric);
+    const value = asNumber(row.value);
+    if (!pagePath || !metric || value === null) return null;
+    const visits = asNumber(row.visits);
 
     return build({
       clientId,
-      signalType: "lcp_regression",
+      signalType: "poor_field_vitals",
       entityType: "page",
       entityId: pagePath,
-      severity,
-      confidence: samples >= 10 ? 0.85 : 0.65,
-      evidence: {
-        page_path: pagePath,
-        device: asString(row.device),
-        source: asString(row.source),
-        current_lcp: currentLcp,
-        baseline_lcp: Math.round(baselineLcp),
-        regression_ratio: Math.round(ratio * 100) / 100,
-        baseline_samples: samples,
-        measured_at: asString(row.measured_at),
-      },
+      severity: "high",
+      // Chrome publishes a page only when it has enough visits to say something.
+      confidence: visits === null || visits >= 100 ? 0.85 : 0.7,
+      evidence: { page_path: pagePath, ...vitalEvidence(metric, value, row) },
       groupKey: pagePath,
     });
   },
@@ -1018,6 +1135,9 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   keywordDropExtractor,
   pageExperienceExtractor,
   lcpRegressionExtractor,
+  inpRegressionExtractor,
+  clsRegressionExtractor,
+  poorFieldVitalsExtractor,
   citationRateExtractor,
   competitorCitationExtractor,
   prospectReadyExtractor,

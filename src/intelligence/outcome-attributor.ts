@@ -33,10 +33,21 @@ import { currentPrimaryMarketSql, rankingMarketKeySql } from "../services/search
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
 import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
+import {
+  compareVitals,
+  isVitalTarget,
+  VITALS_MIN_READINGS,
+  type VitalsBasis,
+  type VitalTargetMetric,
+} from "./vitals-comparison.js";
 
 const logger = createModuleLogger("intelligence:attribution");
 
-export type TargetMetric = "serp_position" | "page_exit_rate" | "aeo_citation_rate";
+export type TargetMetric =
+  | "serp_position"
+  | "page_exit_rate"
+  | "aeo_citation_rate"
+  | VitalTargetMetric;
 
 export interface WindowSpec {
   readonly baselineStart: Date;
@@ -75,6 +86,8 @@ export interface MetricComparison {
   /** Checks that read the results and did not find the client in them. No average includes them. */
   readonly unrankedBaseline?: number;
   readonly unrankedMeasured?: number;
+  /** Vitals only: the one source, device and pair of releases the numbers are of. */
+  readonly basis?: VitalsBasis;
 }
 
 export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconclusive";
@@ -121,6 +134,9 @@ const METRIC_RULES: Readonly<
   serp_position: { lowerIsBetter: true, minSamples: 3, minRelativeChange: 0.05 },
   page_exit_rate: { lowerIsBetter: true, minSamples: 2, minRelativeChange: 0.05 },
   aeo_citation_rate: { lowerIsBetter: false, minSamples: 3, minRelativeChange: 0.1 },
+  page_lcp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
+  page_inp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
+  page_cls: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
 };
 
 /** Human-readable learning, written to `action_outcomes.learnings`. */
@@ -135,7 +151,7 @@ export function summarizeExperiment(input: {
   const deltaText = delta === null ? "n/a" : round(delta);
   const numbers =
     baseline !== null && measured !== null
-      ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})`
+      ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})${describeBasis(input.comparison)}`
       : "insufficient data";
 
   switch (input.verdict) {
@@ -148,6 +164,10 @@ export function summarizeExperiment(input: {
     default:
       return `INCONCLUSIVE: ${input.targetMetric} on ${input.entityId} ${whyInconclusive(input.comparison)} (${numbers}). No learning recorded.`;
   }
+}
+
+function describeBasis({ basis }: MetricComparison): string {
+  return basis ? ` in ${basis.source} readings on ${basis.device}` : "";
 }
 
 function whyInconclusive(comparison: MetricComparison): string {
@@ -165,7 +185,7 @@ function round(value: number): number {
 // ─── Measurement queries ─────────────────────────────────────────────────────
 
 async function compareMetric(
-  metric: TargetMetric,
+  metric: Exclude<TargetMetric, VitalTargetMetric>,
   clientId: string,
   entityId: string,
   windows: WindowSpec,
@@ -524,13 +544,16 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       };
       const marketKey =
         metric === "serp_position" ? await marketOfDecision(experiment.decisionId) : null;
-      const comparison = await compareMetric(
-        metric,
-        experiment.clientId,
-        experiment.entityId,
-        windows,
-        marketKey,
-      );
+      const { clientId, entityId } = experiment;
+      const comparison = isVitalTarget(metric)
+        ? await compareVitals(
+            metric,
+            clientId,
+            entityId,
+            windows,
+            releaseOf(experiment.result).release_contract_id ?? null,
+          )
+        : await compareMetric(metric, clientId, entityId, windows, marketKey);
 
       const verdict = judgeComparison(comparison, rules);
       const learnings = summarizeExperiment({

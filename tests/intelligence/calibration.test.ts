@@ -91,8 +91,8 @@ const WORST_CASE: Record<string, () => (SignalCandidate | null)[]> = {
     lcpRegressionExtractor.mapRow(
       {
         page_path: "/roofing",
-        current_lcp: "12000",
-        baseline_lcp: "900",
+        current: "12000",
+        baseline: "900",
         sample_size: "5000",
         baseline_sample_size: "5000",
       },
