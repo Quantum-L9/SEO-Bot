@@ -509,3 +509,51 @@ describe("previousWeekPeriod", () => {
     expect(previousWeekPeriod(d("2026-11-22T23:59:59Z"))).toEqual({ from, to });
   });
 });
+
+describe("rankings of a client measured in several markets", () => {
+  const row = (location: string, primaryMarket: boolean, position: number, at: string) => ({
+    keyword: "ai consulting",
+    position,
+    url: null,
+    device: "desktop",
+    marketKey: `${location.toLowerCase()}|english|desktop`,
+    locationName: location,
+    primaryMarket,
+    checkedAt: d(at),
+  });
+  const TN = "Tennessee,United States";
+  const KY = "Kentucky,United States";
+
+  it("compares each market with itself and headlines the primary one", () => {
+    const input = emptyInput({ targetKeywords: [{ keyword: "ai consulting", priority: "high" }] });
+    input.rankingsBefore = [
+      row(TN, true, 8, "2026-11-07T06:00:00Z"),
+      row(KY, false, 40, "2026-11-08T06:00:00Z"),
+    ];
+    input.rankings = [
+      row(TN, true, 6, "2026-11-10T06:00:00Z"),
+      row(KY, false, 45, "2026-11-12T06:00:00Z"),
+    ];
+    const report = buildOutcomeReport(input);
+    expect(report.rankings.data).toMatchObject({
+      location: TN,
+      summary: { withData: 1, improved: 1, declined: 0 },
+      keywords: [{ position: 6, startPosition: 8, delta: 2, observations: 1 }],
+      otherMarkets: [{ location: KY, keywords: [{ position: 45, startPosition: 40, delta: -5 }] }],
+    });
+    const text = renderOutcomeReportMarkdown(report);
+    expect(text).toContain("Searched from Tennessee: 1/1 keywords checked");
+    expect(text).toContain("Searched from Kentucky:");
+  });
+
+  it("starts a new series when the client's market changes, instead of reporting a drop", () => {
+    const input = emptyInput();
+    input.rankingsBefore = [
+      { ...row(TN, true, 3, "2026-11-08T06:00:00Z"), marketKey: null, locationName: null },
+    ];
+    input.rankings = [row(TN, true, 30, "2026-11-10T06:00:00Z")];
+    expect(buildOutcomeReport(input).rankings.data?.keywords).toMatchObject([
+      { position: 30, startPosition: 30, delta: 0 },
+    ]);
+  });
+});

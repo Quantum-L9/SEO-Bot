@@ -20,6 +20,7 @@ import nodemailer from "nodemailer";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { placeLabel, primaryMarketRows, storedLocationName } from "./search-markets.js";
 
 const logger = createModuleLogger("weekly-report");
 
@@ -37,6 +38,8 @@ interface WeeklyReportData {
     declined: Array<{ keyword: string; from: number; to: number }>;
     stable: number;
     avgPosition: number;
+    /** Where these positions were read. Null when nothing was checked. */
+    location: string | null;
   };
   vitals: {
     lcp: { value: number; rating: string; trend: string };
@@ -109,8 +112,9 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
 
   const clientConfig = (client.config as { ownerEmail?: string; dailyTokenBudget?: number }) || {};
 
-  // Rankings
-  const rankings = await db
+  // Rankings, of the client's primary market only: positions of two places have no
+  // common average, and a keyword would be counted once per place.
+  const checked = await db
     .select()
     .from(schema.serpRankings)
     .where(
@@ -120,6 +124,7 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
       ),
     )
     .orderBy(desc(schema.serpRankings.checkedAt));
+  const rankings = primaryMarketRows(checked);
 
   const improved = rankings
     .filter((r) => r.previousPosition && r.position && r.position < r.previousPosition)
@@ -223,6 +228,7 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
       declined,
       stable: rankings.length - improved.length - declined.length,
       avgPosition: Math.round(avgPosition * 10) / 10,
+      location: rankings[0] ? storedLocationName(rankings[0]) : null,
     },
     vitals: {
       lcp: { value: latestVital?.lcp || 0, rating: latestVital?.rating || "unknown", trend: "→" },
@@ -356,7 +362,7 @@ function generateHtmlReport(data: WeeklyReportData): string {
 
   <!-- Rankings Summary -->
   <div style="background: #f8f9fa; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
-    <h2 style="margin: 0 0 12px 0; font-size: 18px;">Rankings</h2>
+    <h2 style="margin: 0 0 12px 0; font-size: 18px;">Rankings${rankings.location ? ` in ${placeLabel(rankings.location)}` : ""}</h2>
     <div style="display: flex; gap: 20px;">
       <div style="text-align: center;">
         <div style="font-size: 28px; font-weight: bold; color: #28a745;">${rankings.improved.length}</div>

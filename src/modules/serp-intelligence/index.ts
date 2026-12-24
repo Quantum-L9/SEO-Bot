@@ -22,7 +22,8 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import type { Job } from "bullmq";
+import { searchMarketKey } from "@quantum-l9/bot-interop";
+import { type Job, UnrecoverableError } from "bullmq";
 import { and, desc, eq } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
@@ -36,11 +37,20 @@ import {
   failOnSpendRefusal,
   isSpendRefusal,
   overKeywordCap,
+  rotateKeywords,
   scheduledDataForSeo,
 } from "../../services/scheduled-dataforseo.js";
+import {
+  type ClientSearchMarkets,
+  clientSearchMarkets,
+  primaryMarketRows,
+  rankingMarketKeySql,
+  storedLocationName,
+} from "../../services/search-markets.js";
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
 import { registerDiscoverabilitySerpHandlers } from "./discoverability-monitor.js";
 import { loadKeywordAttempts, recordKeywordAttempts } from "./keyword-attempts.js";
+import { planRankingChecks, type RankingCheck } from "./ranking-checks.js";
 
 const logger = createModuleLogger("serp-intelligence");
 
@@ -70,32 +80,66 @@ export function competitorAnalysisKeywords(
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+type ResolvedMarkets = Extract<ClientSearchMarkets, { status: "resolved" }>;
+
+/**
+ * The client's markets, or a failed job. Measuring somewhere else instead would
+ * store positions of a place the client does not serve, and pay for them.
+ */
+function marketsOrFail(clientConfig: unknown): ResolvedMarkets {
+  const markets = clientSearchMarkets(clientConfig);
+  if (markets.status === "resolved") return markets;
+  throw new UnrecoverableError(
+    `SEARCH_MARKET_UNRESOLVED: ${markets.reason}. Nothing was checked: declare the client's geography`,
+  );
+}
+
 interface KeywordRun {
-  readonly keywords: TargetKeyword[];
-  /** Remember which keywords this run got through. */
+  readonly checks: RankingCheck[];
+  /** Remember which checks this run got through. */
   readonly recordAttempts: (attempted: readonly string[]) => Promise<void>;
 }
 
 /**
- * The keywords of one run, at most SERP_MAX_KEYWORDS_PER_RUN. Over the cap, runs
- * rotate by last attempt; at or under it, nothing is read or recorded.
+ * The checks of one run: at most SERP_MAX_KEYWORDS_PER_RUN, and never more than
+ * the client has keywords. A client with further declared markets gives a share of
+ * them to those (planRankingChecks). Runs that cannot cover everything rotate by
+ * last attempt; otherwise nothing is read or recorded.
  */
-async function keywordsForRun(
+async function checksForRun(
   clientId: string,
   jobName: string,
   keywords: TargetKeyword[],
+  markets: ResolvedMarkets,
 ): Promise<KeywordRun> {
   const cap = getConfig().SERP_MAX_KEYWORDS_PER_RUN;
-  if (!overKeywordCap(keywords, cap)) return { keywords, recordAttempts: async () => undefined };
+  const plan = planRankingChecks(keywords, markets, cap);
+  if (plan.otherSlots === 0 && !overKeywordCap(keywords, cap))
+    return { checks: plan.primary, recordAttempts: async () => undefined };
   const previous = await loadKeywordAttempts(clientId, jobName);
-  const known = keywords.map((k) => k.keyword);
+  const known = [...plan.primary, ...plan.others].map((c) => c.attemptKey);
+  const context = { clientId, jobName, setting: "SERP_MAX_KEYWORDS_PER_RUN" };
+  // Over the cap the dropped keywords are a warning. Under it, a share given to
+  // other markets is the plan, not a loss, and is said once per run.
+  const primary = overKeywordCap(keywords, cap)
+    ? capScheduledKeywords(plan.primary, plan.primarySlots, context, previous.lastAttempt)
+    : rotateKeywords(plan.primary, plan.primarySlots, previous.lastAttempt);
+  const others = rotateKeywords(plan.others, plan.otherSlots, previous.lastAttempt);
+  if (others.length > 0)
+    logger.info(
+      {
+        clientId,
+        jobName,
+        primaryMarket: markets.primary.location_name,
+        primaryChecks: primary.length,
+        otherMarkets: markets.others.length,
+        otherChecks: others.length,
+        otherPairs: plan.others.length,
+      },
+      "Part of this run checks the client's other declared markets, in rotation",
+    );
   return {
-    keywords: capScheduledKeywords(
-      keywords,
-      cap,
-      { clientId, jobName, setting: "SERP_MAX_KEYWORDS_PER_RUN" },
-      previous.lastAttempt,
-    ),
+    checks: [...primary, ...others],
     // Logged, never thrown: a spend refusal may be on its way out of the job.
     recordAttempts: (attempted) =>
       recordKeywordAttempts({ clientId, jobName, previous, attempted, known }).catch(
@@ -106,28 +150,35 @@ async function keywordsForRun(
 }
 
 /**
- * Do `work` for each keyword. One that fails is logged and passed over. A spend
+ * Do `work` for each check. One that fails is logged and passed over. A spend
  * refusal ends the job, and the keyword it hit does not count as attempted. A run
  * in which every keyword failed is a failed job, not a completed one.
  */
 async function forEachKeyword(
   run: KeywordRun,
   labels: { done: string; failure: string },
-  work: (keyword: TargetKeyword) => Promise<void>,
+  work: (check: RankingCheck) => Promise<void>,
 ): Promise<void> {
-  const total = run.keywords.length;
+  const total = run.checks.length;
   const attempted: string[] = [];
   const failures: string[] = [];
   try {
-    for (const kw of run.keywords) {
+    for (const check of run.checks) {
       try {
-        await work(kw);
+        await work(check);
       } catch (error: unknown) {
         failOnSpendRefusal(error, `${attempted.length} of ${total} keywords ${labels.done}`);
         failures.push(errorText(error));
-        logger.error({ keyword: kw.keyword, error: errorText(error) }, labels.failure);
+        logger.error(
+          {
+            keyword: check.keyword,
+            location: check.market.location_name,
+            error: errorText(error),
+          },
+          labels.failure,
+        );
       }
-      attempted.push(kw.keyword);
+      attempted.push(check.attemptKey);
     }
   } finally {
     await run.recordAttempts(attempted);
@@ -142,20 +193,28 @@ type SerpResult = Awaited<ReturnType<DataForSeoClient["getRankings"]>>;
 /**
  * Record one SERP result: the client's ranking, its top five competitors, and an
  * alert on a significant drop. The alert belongs to the write, because the next
- * check compares against the row stored here.
+ * check compares against the row stored here. Each row names the market it was
+ * read in, and is compared with the last one of that market only.
  */
 async function recordSerpResult(
   clientId: string,
   clientDomain: string,
   keyword: string,
   result: SerpResult,
+  isPrimary: boolean,
 ): Promise<void> {
   const db = getDb();
+  const { location_name: locationName, language_name: languageName, device } = result.market;
+  const marketKey = searchMarketKey(result.market);
   const [previous] = await db
     .select()
     .from(schema.serpRankings)
     .where(
-      and(eq(schema.serpRankings.clientId, clientId), eq(schema.serpRankings.keyword, keyword)),
+      and(
+        eq(schema.serpRankings.clientId, clientId),
+        eq(schema.serpRankings.keyword, keyword),
+        eq(rankingMarketKeySql(), marketKey),
+      ),
     )
     .orderBy(desc(schema.serpRankings.checkedAt))
     .limit(1);
@@ -170,6 +229,11 @@ async function recordSerpResult(
     previousPosition,
     url: result.url,
     serpFeatures: result.serpFeatures,
+    device,
+    marketKey,
+    locationName,
+    languageName,
+    primaryMarket: isPrimary,
   });
 
   for (const comp of result.competitors.slice(0, 5)) {
@@ -181,6 +245,8 @@ async function recordSerpResult(
       url: comp.url,
       title: comp.title,
       snippet: comp.snippet,
+      marketKey,
+      locationName,
     });
   }
 
@@ -188,11 +254,11 @@ async function recordSerpResult(
   if (positionChange < -3 && previousPosition && previousPosition <= 10) {
     await getNotificationService().sendAlert({
       title: `Rank Drop: "${keyword}"`,
-      message: `Position dropped from #${previousPosition} to #${result.position} (${positionChange} spots)`,
+      message: `Position dropped from #${previousPosition} to #${result.position} (${positionChange} spots) in ${locationName}`,
       severity: positionChange < -5 ? "critical" : "warning",
       clientDomain,
       module: "serp-intelligence",
-      data: { keyword, previousPosition, currentPosition: result.position },
+      data: { keyword, previousPosition, currentPosition: result.position, location: locationName },
     });
   }
 }
@@ -203,17 +269,28 @@ async function checkRankings(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return;
 
+  const keywords: TargetKeyword[] = clientConfig?.targetKeywords || [];
+  if (keywords.length === 0) return;
+  const markets = marketsOrFail(clientConfig);
   const client = scheduledDataForSeo(job.data, RANKINGS_JOB);
-  const run = await keywordsForRun(clientId, RANKINGS_JOB, clientConfig?.targetKeywords || []);
+  const run = await checksForRun(clientId, RANKINGS_JOB, keywords, markets);
 
-  logger.info({ clientDomain, keywordCount: run.keywords.length }, "Checking rankings");
+  logger.info(
+    {
+      clientDomain,
+      checks: run.checks.length,
+      primaryMarket: markets.primary.location_name,
+      marketBasis: markets.basis,
+    },
+    "Checking rankings",
+  );
 
   await forEachKeyword(
     run,
     { done: "checked", failure: "Failed to check ranking" },
-    async ({ keyword }) => {
-      const result = await client.getRankings(keyword, clientDomain);
-      await recordSerpResult(clientId, clientDomain, keyword, result);
+    async ({ keyword, market, primary }) => {
+      const result = await client.getRankings(keyword, clientDomain, market);
+      await recordSerpResult(clientId, clientDomain, keyword, result, primary);
 
       // Rate limit: 1 request per 2 seconds
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -238,7 +315,7 @@ async function keepPaidSerp(
   serp: SerpResult,
 ): Promise<void> {
   try {
-    await recordSerpResult(clientId, clientDomain, keyword, serp);
+    await recordSerpResult(clientId, clientDomain, keyword, serp, true);
   } catch (error: unknown) {
     logger.error({ keyword, error: errorText(error) }, "Storing the paid SERP result failed");
   }
@@ -359,14 +436,18 @@ and leave the backlinks dimension out when either side is null.`,
     known || !Array.isArray(scored) ? scored : scored.filter((g) => g?.dimension !== "backlinks");
 
   // Store gap analysis
-  await getDb().insert(schema.gapAnalyses).values({
-    clientId: client.id,
-    keyword,
-    clientUrl: serp.url,
-    competitorUrl: topCompetitor.url,
-    gaps,
-    status: "pending",
-  });
+  await getDb()
+    .insert(schema.gapAnalyses)
+    .values({
+      clientId: client.id,
+      keyword,
+      clientUrl: serp.url,
+      competitorUrl: topCompetitor.url,
+      gaps,
+      status: "pending",
+      marketKey: searchMarketKey(serp.market),
+      locationName: serp.market.location_name,
+    });
 }
 
 async function analyzeCompetitors(job: Job): Promise<void> {
@@ -386,19 +467,27 @@ async function analyzeCompetitors(job: Job): Promise<void> {
     );
   }
 
+  if (selected.length === 0) return;
+
+  // The primary market only: a gap costs a SERP, two pages and two backlink
+  // profiles. The competitors of the other markets are recorded by the rank checks.
+  const markets = marketsOrFail(clientConfig);
   const dataForSeo = scheduledDataForSeo(job.data, COMPETITOR_JOB);
   const backlinks = new BacklinkLookups(dataForSeo);
-  const run = await keywordsForRun(clientId, COMPETITOR_JOB, selected);
+  const run = await checksForRun(clientId, COMPETITOR_JOB, selected, { ...markets, others: [] });
 
-  logger.info({ clientDomain, keywordCount: run.keywords.length }, "Analyzing competitors");
+  logger.info(
+    { clientDomain, keywordCount: run.checks.length, market: markets.primary.location_name },
+    "Analyzing competitors",
+  );
 
   try {
     await forEachKeyword(
       run,
       { done: "analysed", failure: "Competitor analysis failed" },
-      async ({ keyword }) => {
+      async ({ keyword, market }) => {
         // Get current SERP state
-        const serp = await dataForSeo.getRankings(keyword, clientDomain);
+        const serp = await dataForSeo.getRankings(keyword, clientDomain, market);
         if (!serp.competitors.length) return;
         try {
           const client = { id: clientId, domain: clientDomain };
@@ -448,6 +537,7 @@ Return valid JSON: an array of objects with: priority (1-5), action (specific ta
 Maximum 5 actions. Prioritize high-impact, low-effort, autonomous actions first.`,
         `Client domain: ${clientDomain}
 Keyword: ${gap.keyword}
+Search location: ${storedLocationName(gap)}
 Client URL: ${gap.clientUrl}
 Competitor URL: ${gap.competitorUrl}
 Gap Analysis:
@@ -509,7 +599,8 @@ async function generateWeeklyReport(job: Job): Promise<void> {
     .from(schema.serpRankings)
     .where(and(eq(schema.serpRankings.clientId, clientId)))
     .orderBy(desc(schema.serpRankings.checkedAt))
-    .limit(50);
+    .limit(200);
+  const latest = primaryMarketRows(rankings).slice(0, 10);
 
   const recentGaps = await db
     .select()
@@ -523,7 +614,8 @@ async function generateWeeklyReport(job: Job): Promise<void> {
     "serp-analysis",
     "Generate a concise weekly SEO report summary in HTML format. Include key metrics, wins, and action items.",
     `Client: ${clientDomain}
-Rankings data (latest): ${JSON.stringify(rankings.slice(0, 10).map((r) => ({ keyword: r.keyword, position: r.position, prev: r.previousPosition })))}
+Search location of the rankings: ${latest[0] ? storedLocationName(latest[0]) : "none measured"}
+Rankings data (latest): ${JSON.stringify(latest.map((r) => ({ keyword: r.keyword, position: r.position, prev: r.previousPosition })))}
 Gap analyses: ${recentGaps.length} pending
 Generate a brief HTML report.`,
     { clientId, module: "serp-intelligence", purpose: "weekly-report-generation" },

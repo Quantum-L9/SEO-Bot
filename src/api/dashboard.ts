@@ -42,6 +42,12 @@ import type { OpportunityType } from "../intelligence/types.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
 import { getRefreshStatus } from "../reporting/refresh.js";
+import {
+  currentPrimaryMarketSql,
+  placeLabel,
+  rankingMarketKeySql,
+  storedLocationName,
+} from "../services/search-markets.js";
 
 const logger = createModuleLogger("dashboard");
 
@@ -220,7 +226,13 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
             avgPos: sql<number>`AVG(position)`,
           })
           .from(schema.serpRankings)
-          .where(eq(schema.serpRankings.clientId, client.id));
+          .where(
+            and(
+              eq(schema.serpRankings.clientId, client.id),
+              // One market: positions of two places have no common average.
+              sql`${rankingMarketKeySql()} = ${currentPrimaryMarketSql(client.id)}`,
+            ),
+          );
 
         const clientPending = await db
           .select({
@@ -638,6 +650,7 @@ interface DashboardRankingRow {
   keyword: string;
   position: number | null;
   previousPosition: number | null;
+  locationName?: string | null;
 }
 
 interface DashboardActionRow {
@@ -751,6 +764,7 @@ function renderClientDetail(
       (r) => `
     <tr>
       <td>${esc(r.keyword)}</td>
+      <td>${esc(placeLabel(storedLocationName(r)))}</td>
       <td>${r.position || "—"}</td>
       <td>${r.previousPosition || "—"}</td>
       <td style="color: ${rankDeltaColor(r.position ?? undefined, r.previousPosition ?? undefined)}">
@@ -784,7 +798,7 @@ function renderClientDetail(
 
     <h3 style="margin-bottom: 12px; color: #f8fafc;">Rankings (Last 7 Days)</h3>
     <table>
-      <thead><tr><th>Keyword</th><th>Position</th><th>Previous</th><th>Change</th></tr></thead>
+      <thead><tr><th>Keyword</th><th>Searched from</th><th>Position</th><th>Previous</th><th>Change</th></tr></thead>
       <tbody>${rankingRows || '<tr><td colspan="4" style="color: #94a3b8;">No ranking data yet</td></tr>'}</tbody>
     </table>
 

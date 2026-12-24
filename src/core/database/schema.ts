@@ -57,6 +57,13 @@ export const serpRankings = pgTable(
     url: text("url"),
     serpFeatures: jsonb("serp_features").default([]),
     device: varchar("device", { length: 10 }).default("desktop"),
+    // The search market this position was read in (ADR-0023). Null on a row older
+    // than migration 0009, which is United States, English, desktop.
+    marketKey: varchar("market_key", { length: 320 }),
+    locationName: varchar("location_name", { length: 255 }),
+    languageName: varchar("language_name", { length: 50 }),
+    /** Whether it was the client's primary market when it was checked. */
+    primaryMarket: boolean("primary_market"),
     checkedAt: timestamp("checked_at").notNull().defaultNow(),
   },
   (table) => ({
@@ -78,6 +85,8 @@ export const competitorSnapshots = pgTable("competitor_snapshots", {
   url: text("url"),
   title: text("title"),
   snippet: text("snippet"),
+  marketKey: varchar("market_key", { length: 320 }),
+  locationName: varchar("location_name", { length: 255 }),
   checkedAt: timestamp("checked_at").notNull().defaultNow(),
 });
 
@@ -94,6 +103,8 @@ export const gapAnalyses = pgTable("gap_analyses", {
   gaps: jsonb("gaps").notNull().default([]),
   surpassPlan: jsonb("surpass_plan").notNull().default([]),
   status: varchar("status", { length: 50 }).default("pending"),
+  marketKey: varchar("market_key", { length: 320 }),
+  locationName: varchar("location_name", { length: 255 }),
   generatedAt: timestamp("generated_at").notNull().defaultNow(),
 });
 

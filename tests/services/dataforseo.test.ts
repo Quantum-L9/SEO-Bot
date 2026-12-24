@@ -658,7 +658,12 @@ describe('DataForSeoClient.getRankings: a failed task is not "not ranking"', () 
   const organic = (url: string) => ({ type: "organic", url, rank_absolute: 4 });
   const answer = (task: Record<string, unknown>) =>
     post.mockResolvedValueOnce({ data: { status_code: 20000, tasks: [task] } });
-  const rankings = () => new DataForSeoClient().getRankings("roofing", "client.example");
+  const rankings = () =>
+    new DataForSeoClient().getRankings("roofing", "client.example", {
+      location_name: "Tennessee,United States",
+      language_name: "English",
+      device: "desktop",
+    });
 
   it.each([
     ["a failed task", { status_code: 40501, status_message: "Invalid Field.", result: null }],
@@ -675,6 +680,19 @@ describe('DataForSeoClient.getRankings: a failed task is not "not ranking"', () 
   it("keeps a position a partial SERP does show", async () => {
     answer({ status_code: 40106, result: [{ items: [organic("https://client.example/a")] }] });
     await expect(rankings()).resolves.toMatchObject({ position: 4 });
+  });
+
+  it("reports the best listing of a domain that is listed twice", async () => {
+    const at = (path: string, rank_absolute: number) => ({
+      ...organic(`https://client.example/${path}`),
+      rank_absolute,
+    });
+    answer({ status_code: 20000, result: [{ items: [at("best", 3), at("second", 11)] }] });
+    await expect(rankings()).resolves.toMatchObject({
+      position: 3,
+      url: "https://client.example/best",
+      market: { location_name: "Tennessee,United States" },
+    });
   });
 
   it("reports null only for a SERP that was read and does not show the domain", async () => {

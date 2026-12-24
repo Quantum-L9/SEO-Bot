@@ -551,6 +551,106 @@ describe("keyword cap per scheduled run", () => {
   });
 });
 
+describe("search market of a scheduled check", () => {
+  const geography = (over: Record<string, unknown>) => ({
+    schema: "l9.client-geography/v1",
+    countries: ["US"],
+    states_served: [],
+    service_areas: [],
+    physical_locations: [],
+    source_refs: [],
+    ...over,
+  });
+  const nineStates = geography({
+    service_area_model: "state_based",
+    primary_state: "TN",
+    states_served: ["TN", "KY", "VA", "NC", "GA", "AL", "MS", "AR", "MO"],
+  });
+  const sent = () =>
+    state.post.mock.calls
+      .filter(([url]) => String(url).endsWith(ORGANIC))
+      .map(([, body]) => (body as Array<{ keyword: string; location_name: string }>)[0])
+      .map((task) => `${task?.keyword} @ ${task?.location_name.split(",")[0]}`);
+
+  it("sends the client's city, and stores the market beside the position", async () => {
+    await run("serp:check-rankings", {
+      targetKeywords: keywords(["roof repair"]),
+      geography: geography({
+        service_area_model: "local",
+        primary_city: { city: "Charlotte", state: "NC" },
+      }),
+    });
+    const location = "Charlotte,North Carolina,United States";
+    expect(state.post.mock.calls[0]?.[1]).toMatchObject([
+      { location_name: location, language_name: "English", device: "desktop" },
+    ]);
+    const market = {
+      marketKey: "charlotte,north carolina,united states|english|desktop",
+      locationName: location,
+    };
+    const stored = (table: string) => state.inserts.find((i) => i.table === table)?.values;
+    expect(stored("serpRankings")).toMatchObject({ ...market, primaryMarket: true });
+    expect(stored("competitorSnapshots")).toMatchObject({
+      ...market,
+      competitorDomain: "rival.example",
+    });
+  });
+
+  it("competitor analysis asks in the primary market only, and its gap names it", async () => {
+    await run("serp:competitor-analysis", {
+      targetKeywords: keywords(["k1", "k2"], "high"),
+      geography: nineStates,
+    });
+    expect(sent()).toEqual(["k1 @ Tennessee", "k2 @ Tennessee"]);
+    const gaps = state.inserts.filter((i) => i.table === "gapAnalyses");
+    expect(gaps.map((g) => g.values.locationName)).toEqual(
+      Array(2).fill("Tennessee,United States"),
+    );
+  });
+
+  it("adds no paid call for nine states, and still reaches every keyword in each", async () => {
+    const targetKeywords = keywords(["k1", "k2", "k3", "k4"]);
+    const seen = new Set<string>();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let day = 1; day <= 32; day++) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, day)));
+      state.post.mockClear();
+      await run("serp:check-rankings", { targetKeywords, geography: nineStates });
+      expect(sent()).toHaveLength(targetKeywords.length);
+      for (const pair of sent()) seen.add(pair);
+    }
+    vi.useRealTimers();
+    expect(seen.size).toBe(targetKeywords.length * 9);
+    const others = state.inserts.filter(
+      (i) => i.table === "serpRankings" && i.values.primaryMarket === false,
+    );
+    expect(others).toHaveLength(32);
+  });
+
+  it("holds the cap on keyword-market pairs", async () => {
+    state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
+    await run("serp:check-rankings", {
+      targetKeywords: keywords(["k1", "k2", "k3"]),
+      geography: nineStates,
+    });
+    expect(sent()).toEqual(["k1 @ Tennessee", "k1 @ Kentucky"]);
+  });
+
+  it.each(["serp:check-rankings", "serp:competitor-analysis", "serp:discoverability-rank-monitor"])(
+    "%s pays nothing and fails by name when the market cannot be resolved",
+    async (jobName) => {
+      await expect(
+        run(jobName, {
+          targetKeywords: keywords(["k1"], "high"),
+          geography: geography({ service_area_model: "national", countries: ["CA"] }),
+        }),
+      ).rejects.toThrow(/SEARCH_MARKET_UNRESOLVED: .*country CA/);
+      expect(state.post).not.toHaveBeenCalled();
+      expect(state.inserts).toEqual([]);
+    },
+  );
+});
+
 describe("competitor analysis for a client with no critical or high keyword", () => {
   const list = keywords(["k1", "k2", "k3", "k4", "k5"]);
 

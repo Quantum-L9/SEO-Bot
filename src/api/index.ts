@@ -23,6 +23,7 @@ import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { getScheduler, isTriggerableJob, TRIGGERABLE_JOBS } from "../core/scheduler.js";
 import { getDailyLlmSpend } from "../llm/index.js";
+import { primaryMarketRows, storedLocationName } from "../services/search-markets.js";
 import { registerBuildIntelligenceRoutes } from "./build-intelligence.js";
 import { projectClientForApi } from "./client-projection.js";
 import { registerClientRoutes } from "./clients/register.js";
@@ -257,7 +258,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
     const db = getDb();
     const { clientId } = request.params;
     const oneWeekAgo = new Date(Date.now() - 7 * 86400000);
-    const rankings = await db
+    const checked = await db
       .select()
       .from(schema.serpRankings)
       .where(
@@ -267,6 +268,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
         ),
       )
       .orderBy(desc(schema.serpRankings.checkedAt));
+    const rankings = primaryMarketRows(checked);
     const improved = rankings.filter(
       (r) => r.previousPosition && r.position && r.position < r.previousPosition,
     );
@@ -305,6 +307,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
     return {
       period: { from: oneWeekAgo.toISOString(), to: new Date().toISOString() },
       rankings: {
+        location: rankings[0] ? storedLocationName(rankings[0]) : null,
         total: rankings.length,
         improved: improved.length,
         declined: declined.length,

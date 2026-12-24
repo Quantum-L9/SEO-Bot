@@ -29,6 +29,7 @@
 import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { currentPrimaryMarketSql, rankingMarketKeySql } from "../services/search-markets.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
 import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
@@ -171,6 +172,10 @@ async function compareMetric(
 ): Promise<MetricComparison> {
   const db = getDb();
 
+  // Positions are read in one search market, the client's current primary one. When
+  // that market changed inside the windows, one of them has no sample and the
+  // experiment is inconclusive: two places are not a before and an after.
+  //
   // Exit rates were once read from an event property PostHog does not send, and
   // stored as 0 for every page. Such rows look like a page nobody leaves, so they
   // must not be anyone's baseline. That reader could never store more than 0, and
@@ -187,6 +192,7 @@ async function compareMetric(
         count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_unranked
       FROM serp_rankings
       WHERE client_id = ${clientId}::uuid AND keyword = ${entityId}
+        AND ${rankingMarketKeySql()} = ${currentPrimaryMarketSql(clientId)}
     `,
     page_exit_rate: sql`
       SELECT

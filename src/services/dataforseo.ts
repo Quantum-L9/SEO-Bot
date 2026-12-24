@@ -25,6 +25,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import type { SearchMarket } from "@quantum-l9/bot-interop";
 import axios from "axios";
 import { BudgetExhaustedError } from "../build-intelligence/deepseek-llm.js";
 import { getConfig } from "../core/config.js";
@@ -771,13 +772,16 @@ export class DataForSeoClient {
    * The client's position and its competitors for one query. `position: null`
    * means the SERP was read and the domain is not on it. A failed task throws,
    * and so does a partial one (40106) that does not show the domain: the pages it
-   * is missing could.
+   * is missing could. The market is required: a position without the place it was
+   * read in cannot be compared with anything. A domain listed more than once has
+   * the position and page of its best listing.
    */
   async getRankings(
     keyword: string,
     domain: string,
-    location: string = "United States",
+    market: SearchMarket,
   ): Promise<{
+    market: SearchMarket;
     position: number | null;
     url: string | null;
     serpFeatures: string[];
@@ -792,9 +796,9 @@ export class DataForSeoClient {
     const result = await this.request("/serp/google/organic/live/advanced", [
       {
         keyword,
-        location_name: location,
-        language_name: "English",
-        device: "desktop",
+        location_name: market.location_name,
+        language_name: market.language_name,
+        device: market.device,
         depth: 20,
       },
     ]);
@@ -833,8 +837,10 @@ export class DataForSeoClient {
       const itemDomain = new URL(itemUrl).hostname.replace("www.", "");
 
       if (itemDomain === domain.replace("www.", "")) {
-        position = itemRank;
-        url = itemUrl;
+        if (position === null || itemRank < position) {
+          position = itemRank;
+          url = itemUrl;
+        }
       } else {
         competitors.push({
           domain: itemDomain,
@@ -847,7 +853,7 @@ export class DataForSeoClient {
     }
 
     if (partial && position === null) throw taskError();
-    return { position, url, serpFeatures, competitors };
+    return { market, position, url, serpFeatures, competitors };
   }
 
   /**

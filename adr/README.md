@@ -46,6 +46,9 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 > acknowledged proposal may be read by Website-Bot and measured after its
 > release. SEO-Bot still writes no site.
 
+> ADR-0023 (accepted 2026-12-24): every ranking names the search market it was
+> read in, and nothing compares two markets.
+
 ## Format
 
 All ADRs must follow the standard format defined in `CONTRIBUTING.md`, including Title, Status, Date, Context, Decision, Rationale, Consequences, Alternatives Considered, Validation/Evidence, Related Artifacts, and Open Questions.

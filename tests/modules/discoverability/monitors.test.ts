@@ -64,6 +64,12 @@ function serpFixture(items: Array<{ url: string; rank: number }>) {
 
 beforeEach(() => post.mockReset());
 
+const MARKET = {
+  location_name: "Charlotte,North Carolina,United States",
+  language_name: "English",
+  device: "desktop",
+} as const;
+
 describe("rank monitoring — production origin", () => {
   it("flags a keyword whose ranking URL is on a stale host of the client domain", async () => {
     post
@@ -74,6 +80,7 @@ describe("rank monitoring — production origin", () => {
       ["crm consulting", "revops partner"],
       5,
       new DataForSeoClient(),
+      MARKET,
     );
     expect(result.observations).toEqual([
       {
@@ -99,6 +106,7 @@ describe("rank monitoring — production origin", () => {
       ["a", "b", "c", "d"],
       2,
       new DataForSeoClient(),
+      MARKET,
     );
     expect(post).toHaveBeenCalledTimes(2);
     expect(result.observations.map((o) => o.onProductionOrigin)).toEqual([null, null]);
