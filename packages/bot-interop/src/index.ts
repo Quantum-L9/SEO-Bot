@@ -5,6 +5,7 @@ export * from "./converged-rules.js";
 export * from "./geography.js";
 export * from "./handoff.js";
 export * from "./improvement-proposal.js";
+export * from "./internal-links.js";
 export * from "./judge-report.js";
 export * from "./posthog-events.js";
 export * from "./rendered-content-rules.js";

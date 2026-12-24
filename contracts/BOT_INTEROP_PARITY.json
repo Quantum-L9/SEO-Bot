@@ -5,7 +5,7 @@
   "canonical_source_set": "packages/bot-interop/src/*.ts",
   "derived_identity": "packages/bot-interop/src/contract-identity.ts",
   "algorithm": "sha256",
-  "set_digest": "3caaed2a485111b4a3765ca293af962a5f4d97dba89ce026ae1c7f43919027ba",
+  "set_digest": "40c3ed4cc6a0ebcbc11462b77b9c08ba71970cc0d3073623c8e3f33ee9b8d02d",
   "files": {
     "ack.ts": "0c6d64afc5a038fcd1b2f5d48ac3463b52caf6f641476f82200dca4b3f5d2f6a",
     "content-rules.ts": "45774a061f47fca012ec8ff5e90accc8c8b77202c073dafa50943d5408af9813",
@@ -13,15 +13,16 @@
     "geography.ts": "008fb54b264108d25db39ddccab22a61e2d4a81dff28a6c9b3fc859f6719e574",
     "handoff.ts": "bb67e04390f6a794f7db93eae03b9443c4592d1c337a003a93c7e69d2e09d7a7",
     "improvement-proposal.ts": "b1919325aa26acd9c37da36118d577c993f858bc71cfd25460817999ab29e5d7",
-    "index.ts": "e2c9f4b185c0ee5aa69febf6cbbb811ddcd339c4e689e042763a927d87fbc3a3",
+    "index.ts": "5509c468cf6abc23a1b1089834e30f61bef91195ebd2027e7cf748e5158b52cf",
+    "internal-links.ts": "511b54e9f9e6dde4225e9af153a43d523a1fbd086d21ed1d1a42405d1850465f",
     "judge-report.ts": "293a9496ed03750babfecdfbd8df51091278ed38907831f8d0063041af0ac63b",
     "posthog-events.ts": "de753249339d34a6d90d9da91e2e136f1a8f850b419555d221363ffd088b397d",
     "rendered-content-rules.ts": "4ba8c87005c876c115840f4f86490dc2554af1cb13f78e1c15572e0d25f6f324",
-    "seo-blueprint-request.ts": "50b043953b820b9f556bc691512bebc14c4e3931a43a874332c8d165a1ab74b8",
-    "website-intelligence.ts": "b44fe2a52606009649425034781560ccf7d20f44bf6ad228cc2a0d7876549c4e"
+    "seo-blueprint-request.ts": "518d1b184633a2a3594ac6a7a0709b83b3ee217940721ecf848cdaa67b0377cb",
+    "website-intelligence.ts": "e5afcad4b4dcd3d841bcc35b135750b794bb38820658492c0565d347a7a01bea"
   },
   "shared_contracts": {
-    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "6e6e1d892fec34979001620f0c8d4d7226e5646ebbf937e5e77b72a301535ef8",
+    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "a6e25ac6028e1b380e4f33cace0bd0599fe61293a14c6b6c2c753e9a04812cfe",
     "contracts/golden/improvement-release.ack.json": "a32ecfc5ee4f4c174658ec7b824893aff710ba8715ae5e521eeb0f30597876dc",
     "contracts/golden/improvement-release.handoff.json": "877d4ada79e1d24c4adbb3c48466961cabdcb280e9b06164ea98aa45427f5cf7"
   }

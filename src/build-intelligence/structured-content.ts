@@ -73,6 +73,13 @@ import {
   validateRouteDeterministic,
   validateRouteWithJudge,
 } from "./content-validator.js";
+import {
+  contextualLinkFindings,
+  dropImpossibleLinks,
+  knownRoutes,
+  unplaceableTargets,
+  withContextualLinks,
+} from "./contextual-links.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
 import { DEFAULT_JUDGE_ENFORCEMENT, type JudgeEnforcement } from "./judge-enforcement.js";
 import { byCodeUnit } from "./ordering.js";
@@ -400,6 +407,7 @@ export async function createStructuredContentPackageWithEvidence(
           now(),
           specFacts,
           renderedRuleInputsFor(contract, contractRoute.route_id),
+          contract.routes,
         )
       : null;
     let produced: ProducedRoute;
@@ -487,7 +495,8 @@ export async function createStructuredContentPackageWithEvidence(
     // findContentReport intends, not a finding.
     accepted.push(...contentUnits(produced.route, contractRoute));
 
-    routes.push(produced.route);
+    // Located last, in the exact copy that was accepted.
+    routes.push(withContextualLinks(produced.route, contractRoute, contract.routes));
     faqProvenanceByRoute.push(faqProvenance(produced.route, questionEvidence, contractRoute));
     verdicts.push(produced.verdict);
     if (produced.repaired) repairedRouteIds.push(contractRoute.route_id);
@@ -631,6 +640,7 @@ function resumedRoute(
   now: Date,
   specFacts: SpecFactIndex,
   renderedRules: RenderedContentRuleInputs,
+  siteRoutes: readonly PageContentContractRoute[],
 ): { record: AcceptedRouteRecord; produced: ProducedRoute } | null {
   const { record, miss } = store.load(lookup, now);
   if (!record) {
@@ -649,6 +659,7 @@ function resumedRoute(
   if (
     validateRouteDeterministic(route, contractRoute).length > 0 ||
     findContentFindings(route, contractRoute, accepted, specFacts, renderedRules).length > 0 ||
+    contextualLinkFindings(route, contractRoute, siteRoutes).length > 0 ||
     !routePassed(route, contractRoute, verdict)
   ) {
     logger.warn(
@@ -770,8 +781,11 @@ async function produceRoute(args: {
   // Deterministic duplicate / copy-hygiene gate (checker parity). Its findings
   // are repair evidence alongside the verdict, and never pass through the
   // verdict's heuristic filters.
-  const contentFindings = (route: StructuredContentRoute): string[] =>
-    findContentFindings(route, contractRoute, accepted, specFacts, renderedRules);
+  const siteRoutes = request.page_content_contract.payload.routes;
+  const contentFindings = (route: StructuredContentRoute): string[] => [
+    ...findContentFindings(route, contractRoute, accepted, specFacts, renderedRules),
+    ...contextualLinkFindings(route, contractRoute, siteRoutes),
+  ];
   // Per-route counters. THIS route's generation spend is owned by THIS route:
   // the package total is the sum of them, never their source.
   const generationCalls: LlmCallCounter = { value: 0 };
@@ -1122,6 +1136,8 @@ function sectionsToChange(
   const checklist = routeRequirementChecklist(contractRoute);
   const named = new Set<string>();
   for (const failure of failures) {
+    // Any section may gain the sentence, whatever the target's purpose text happens to say.
+    if (failure.startsWith("CONTEXTUAL_LINK: ")) return {};
     const located = new Set<string>();
     for (const item of repairEvidence([failure], checklist)) {
       for (const id of item.section_ids) located.add(id);
@@ -1281,6 +1297,16 @@ function assertContractUsable(request: StructuredContentRequest): void {
     throw new PageContentContractInvalidError(
       `CONTENT_REQUIREMENT_CONTRADICTION: ${conflicts.length} requirement(s) no copy can satisfy: ` +
         conflicts.map(describeRequirementConflict).join("; "),
+    );
+  }
+  // The same for a link in the copy of a page that has no copy to put it in.
+  const unplaceable = routes.flatMap((route) =>
+    unplaceableTargets(route).map((target) => `"${route.route_id}" to "${target}"`),
+  );
+  if (unplaceable.length > 0) {
+    throw new PageContentContractInvalidError(
+      "CONTENT_REQUIREMENT_CONTRADICTION: a contextual link needs a section of prose, and the " +
+        `route has only forms, calls to action or FAQs: ${unplaceable.join("; ")}`,
     );
   }
 }
@@ -1490,7 +1516,12 @@ async function generateRoute(
     schemaRepairAttempts: 0,
     callCounter: generationCalls,
     recorder,
-    validate: (value) => reconcileStructuredRoute(value, contractRoute),
+    validate: (value) =>
+      dropImpossibleLinks(
+        reconcileStructuredRoute(value, contractRoute),
+        contractRoute,
+        knownRoutes(request.page_content_contract.payload.routes),
+      ),
   });
 }
 
@@ -1622,7 +1653,19 @@ export function renderRequirementChecklist(
   route_instructions.push(...factPlacement);
   if (checklist.internal_link_targets.length > 0) {
     route_instructions.push(
-      `Include an internal link to each of these route ids: ${quoteList(checklist.internal_link_targets)}.`,
+      `Include an internal link to each of these route ids: ${quoteList(checklist.internal_link_targets)}.` +
+        (checklist.descriptive_anchors
+          ? ' Each anchor_text says what that page is about; never write "click here", "learn more" or "our services" alone.'
+          : ""),
+    );
+  }
+  for (const link of checklist.contextual_links) {
+    route_instructions.push(
+      `Name route ${JSON.stringify(link.target_route_id)} (${link.purpose}) in the body copy: in one paragraph or ` +
+        "list item of a section that is not a form, a call to action or the FAQ, write a natural sentence that says " +
+        `that page's subject once, in two to ${checklist.presentation_limits.anchor_text} words, and give exactly ` +
+        "those words, copied letter for letter, as the anchor_text of its internal_links entry. Those words become " +
+        'the link, so the sentence must read well without one; never write "click here" or "learn more".',
     );
   }
   return {
@@ -1788,6 +1831,8 @@ function repairTarget(
       );
     case "heading_restated":
     case "internal_label":
+    case "contextual_link":
+    case "generic_anchor":
     case "rendered_content_rule":
       // The finding already names the exact location, the repeated text and
       // what to do; it is the evidence.
