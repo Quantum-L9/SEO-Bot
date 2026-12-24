@@ -1,5 +1,5 @@
 <!-- L9_META: layer=architecture, role=local_visibility_adr, status=accepted, version=1.0.0 -->
-# ADR-0024: Local Results Are a Surface of Their Own
+# ADR-0026: Local Results Are a Surface of Their Own
 
 ## Status
 Accepted by the operator on 2026-12-24, with the plan of campaign WB-SEO-LOCAL-INTELLIGENCE-01. It amends no earlier ADR.

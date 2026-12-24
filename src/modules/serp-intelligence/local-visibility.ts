@@ -5,7 +5,7 @@
  */
 
 /**
- * Local pack and Maps observations (ADR-0024). They have a table of their own, so
+ * Local pack and Maps observations (ADR-0026). They have a table of their own, so
  * nothing that reads organic positions can count one of them.
  */
 

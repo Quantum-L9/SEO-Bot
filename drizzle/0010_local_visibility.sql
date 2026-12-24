@@ -1,5 +1,5 @@
 -- ═══════════════════════════════════════════════════════════════════════════════
--- Local pack and Maps observations (ADR-0024).
+-- Local pack and Maps observations (ADR-0026).
 --
 -- A table of their own: serp_rankings holds organic positions, and every report,
 -- alert, experiment and benchmark reads it as such. A search whose local results
