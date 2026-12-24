@@ -126,9 +126,9 @@ curl http://localhost:3100/health
 
 ### Module 3: AEO/GEO (AI Search Optimization)
 - 40-60 word extractable answer blocks
-- FAQPage schema injection
-- Self-query feedback loop (checks Perplexity/ChatGPT citations)
-- Statistical density scoring
+- FAQ drafts for the page that owns each un-cited question, from its verified facts only
+- Self-query feedback loop: checks what Perplexity's API cites, over a fixed question set.
+  No other answer engine is observed (ADR-0014)
 - Monthly content freshness updates
 
 ### Module 4: Link Building

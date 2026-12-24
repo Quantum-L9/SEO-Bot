@@ -33,7 +33,7 @@ vi.mock("axios", () => {
     const host = new URL(url).hostname;
     state.hosts.push(host);
     if (host === "api.hunter.io") return { data: { data: { emails: [] } } };
-    if (host === "api.perplexity.ai") return { data: { choices: [], citations: [] } };
+    if (host === "api.perplexity.ai") return { data: { status: "completed", output: [] } };
     const items = [
       {
         type: "organic",
@@ -217,8 +217,8 @@ const FIXTURES: Record<string, Fixture> = {
   },
   "serp:discoverability-rank-monitor": { hosts: [DATAFORSEO] },
   "reports:weekly-summary": { hosts: [DEEPSEEK], reply: "<p>r</p>" },
-  // No declared queries, so the job first generates them with the LLM.
-  "aeo:check-citations": { hosts: [PERPLEXITY, DEEPSEEK], reply: '{"queries":["q"]}' },
+  // Its questions are read from configuration or the content plan, never generated.
+  "aeo:check-citations": { hosts: [PERPLEXITY] },
   "aeo:optimize-faqs": {
     hosts: [DEEPSEEK],
     reply: "[]",

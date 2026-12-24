@@ -22,12 +22,15 @@ import { getNotificationService } from "../../services/notifications.js";
 import { capabilityGate } from "../web-vitals/discoverability-job.js";
 import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
 import { type AnswerEngineObservationPort, getAnswerEnginePort } from "./answer-engine-port.js";
+import { bareHosts, isClientCitation } from "./citation-attribution.js";
+import { citationQuerySet } from "./citation-queries.js";
 
 const logger = createModuleLogger("discoverability-aeo");
 
 export const CITATION_MONITOR_JOB = "aeo:discoverability-citation-monitor";
 
-export interface CitationObservation {
+/** Where the client is cited for one query: on its production origin, or elsewhere of its own. */
+export interface OriginCitationObservation {
   query: string;
   citedProductionOrigin: boolean;
   offOriginCitations: string[];
@@ -35,34 +38,14 @@ export interface CitationObservation {
 
 export type CitationMonitorResult =
   | { status: "not_configured"; engine: string }
-  | { status: "observed"; engine: string; origin: string; observations: CitationObservation[] };
-
-/**
- * Hosts that are the client's but not its production origin: the apex/www twin of
- * the production host plus the client's declared `aliases`. Ownership is
- * declared, never inferred from domain labels (a label heuristic misreads public
- * suffixes such as co.uk and shared hosts such as vercel.app).
- */
-function clientAliasHosts(origin: URL, declaredAliases: string[]): Set<string> {
-  const host = origin.hostname.toLowerCase();
-  const twin = host.startsWith("www.") ? host.slice(4) : `www.${host}`;
-  return new Set([twin, ...declaredAliases.map((h) => h.toLowerCase())]);
-}
-
-function classify(
-  origin: URL,
-  aliases: Set<string>,
-  citation: string,
-): "origin" | "off_origin" | "other" {
-  let cited: URL;
-  try {
-    cited = new URL(citation);
-  } catch {
-    return "other";
-  }
-  if (cited.origin === origin.origin) return "origin";
-  return aliases.has(cited.hostname.toLowerCase()) ? "off_origin" : "other";
-}
+  | {
+      status: "observed";
+      engine: string;
+      origin: string;
+      observations: OriginCitationObservation[];
+      /** Queries the engine's citations could not be read for. They claim nothing. */
+      unobserved?: Array<{ query: string; reason: string }>;
+    };
 
 export async function monitorAiCitations(
   productionOrigin: string,
@@ -73,31 +56,32 @@ export async function monitorAiCitations(
 ): Promise<CitationMonitorResult> {
   if (!port.isConfigured()) return { status: "not_configured", engine: port.engine };
   const origin = new URL(productionOrigin);
-  const aliases = clientAliasHosts(origin, hostAliases);
-  const observations: CitationObservation[] = [];
+  const ownHosts = bareHosts([productionOrigin, ...hostAliases]);
+  const observations: OriginCitationObservation[] = [];
+  const unobserved: Array<{ query: string; reason: string }> = [];
   for (const query of queries.slice(0, maxQueries)) {
-    const { citations } = await port.observe(query);
-    const classes = citations.map((c) => ({ c, kind: classify(origin, aliases, c) }));
+    let citations: string[];
+    try {
+      ({ citations } = await port.observe(query));
+    } catch (error: unknown) {
+      unobserved.push({ query, reason: error instanceof Error ? error.message : String(error) });
+      continue;
+    }
+    const own = citations.filter((citation) => isClientCitation(citation, ownHosts));
+    const onOrigin = (citation: string) => new URL(citation).origin === origin.origin;
     observations.push({
       query,
-      citedProductionOrigin: classes.some((x) => x.kind === "origin"),
-      offOriginCitations: classes.filter((x) => x.kind === "off_origin").map((x) => x.c),
+      citedProductionOrigin: own.some(onOrigin),
+      offOriginCitations: own.filter((citation) => !onOrigin(citation)),
     });
   }
-  return { status: "observed", engine: port.engine, origin: origin.origin, observations };
-}
-
-function citationQueries(clientConfig: unknown): string[] {
-  const cfg = (clientConfig ?? {}) as {
-    aeoQueries?: unknown;
-    targetKeywords?: Array<{ keyword?: unknown }>;
+  return {
+    status: "observed",
+    engine: port.engine,
+    origin: origin.origin,
+    observations,
+    ...(unobserved.length > 0 ? { unobserved } : {}),
   };
-  const declared = Array.isArray(cfg.aeoQueries) ? cfg.aeoQueries : [];
-  const fromKeywords = Array.isArray(cfg.targetKeywords)
-    ? cfg.targetKeywords.map((k) => k.keyword)
-    : [];
-  const source = declared.length > 0 ? declared : fromKeywords;
-  return source.filter((q): q is string => typeof q === "string" && q.trim() !== "");
 }
 
 async function citationMonitor(job: Job): Promise<void> {
@@ -106,13 +90,16 @@ async function citationMonitor(job: Job): Promise<void> {
   const site = monitoringTargetFromClient(clientDomain, clientConfig);
   const result = await monitorAiCitations(
     site.productionOrigin,
-    citationQueries(clientConfig),
+    citationQuerySet(clientConfig, undefined)?.queries.map(({ query }) => query) ?? [],
     getConfig().DISCOVERABILITY_MAX_KEYWORDS,
     getAnswerEnginePort("perplexity"),
     site.hostAliases,
   );
   logger.info({ clientId, status: result.status }, "AI citation origin check");
   if (result.status !== "observed") return;
+  if (result.unobserved) {
+    logger.error({ clientId, unobserved: result.unobserved }, "Queries left unobserved");
+  }
   const offOrigin = result.observations.filter((o) => o.offOriginCitations.length > 0);
   if (offOrigin.length === 0) return;
   await getNotificationService().sendAlert({

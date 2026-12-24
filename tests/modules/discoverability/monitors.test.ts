@@ -167,4 +167,16 @@ describe("AI-citation monitoring — production origin", () => {
     ]);
     expect(result.status === "observed" && result.observations[0]?.offOriginCitations).toEqual([]);
   });
+
+  it("reports a query the engine could not answer as unobserved and goes on", async () => {
+    const port = fakePort(true, { ok: ["https://www.site.example/"] });
+    port.observe.mockRejectedValueOnce(new Error("upstream 503"));
+    expect(await monitorAiCitations("https://www.site.example", ["bad", "ok"], 5, port)).toEqual({
+      status: "observed",
+      engine: "perplexity",
+      origin: "https://www.site.example",
+      observations: [{ query: "ok", citedProductionOrigin: true, offOriginCitations: [] }],
+      unobserved: [{ query: "bad", reason: "upstream 503" }],
+    });
+  });
 });
