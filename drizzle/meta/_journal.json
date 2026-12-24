@@ -71,6 +71,13 @@
       "when": 1798131000000,
       "tag": "0009_ranking_markets",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798131060000,
+      "tag": "0010_local_visibility",
+      "breakpoints": true
     }
   ]
 }

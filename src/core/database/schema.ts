@@ -23,6 +23,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import type { LocalListing, LocalOutcome, LocalSurface } from "../../services/local-results.js";
 
 // ─── Clients (Tenants) ──────────────────────────────────────────────────────
 
@@ -69,6 +70,41 @@ export const serpRankings = pgTable(
   (table) => ({
     clientKeywordIdx: index("idx_serp_client_keyword").on(table.clientId, table.keyword),
     checkedAtIdx: index("idx_serp_checked_at").on(table.checkedAt),
+  }),
+);
+
+// ─── Local Visibility ────────────────────────────────────────────────────────
+// The local pack and Google Maps, apart from organic rankings (ADR-0024). The
+// allowed values and "only a ranking has a position" are CHECKs in migration 0010.
+
+export const localVisibility = pgTable(
+  "local_visibility",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    keyword: varchar("keyword", { length: 500 }).notNull(),
+    surface: varchar("surface", { length: 20 }).$type<LocalSurface>().notNull(),
+    marketKey: varchar("market_key", { length: 320 }).notNull(),
+    locationName: varchar("location_name", { length: 255 }).notNull(),
+    languageName: varchar("language_name", { length: 50 }).notNull(),
+    device: varchar("device", { length: 10 }).notNull(),
+    primaryMarket: boolean("primary_market").notNull(),
+    outcome: varchar("outcome", { length: 20 }).$type<LocalOutcome>().notNull(),
+    position: integer("position"),
+    matchedListing: jsonb("matched_listing").$type<LocalListing | null>(),
+    listings: jsonb("listings").$type<LocalListing[]>().notNull().default([]),
+    checkedAt: timestamp("checked_at").notNull().defaultNow(),
+  },
+  (table) => ({
+    latestIdx: index("idx_local_visibility_latest").on(
+      table.clientId,
+      table.surface,
+      table.keyword,
+      table.marketKey,
+      table.checkedAt,
+    ),
   }),
 );
 

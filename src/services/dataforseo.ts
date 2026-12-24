@@ -30,6 +30,7 @@ import axios from "axios";
 import { BudgetExhaustedError } from "../build-intelligence/deepseek-llm.js";
 import { getConfig } from "../core/config.js";
 import { paidCallsOff } from "../core/paid-calls.js";
+import { type LocalListing, readLocalListings } from "./local-results.js";
 
 /** A single organic SERP result, normalized for ranking-truth consumers. */
 export interface OrganicSerpItem {
@@ -277,6 +278,11 @@ export const DATAFORSEO_PRICE_TABLE = {
       unit: "Live mode, per SERP of up to 10 results; +1 base per further 10 results of depth (rounded up); x5 per search operator used (reserved as 5^n for n operators); +1 base each for calculate_rectangles, load_async_ai_overview, resolve_poisoned_results; +$0.00015 per people_also_ask click",
       source: "https://dataforseo.com/pricing/google-serp/google-organic-serp-api",
     },
+    "/serp/google/maps/live/advanced": {
+      base_usd: 0.002,
+      unit: "Live mode, per SERP of up to 100 results; reserved at +1 base per further 100 results of depth and x5 per search operator, as the organic endpoint is",
+      source: "https://dataforseo.com/pricing/google-serp/google-maps-serp-api",
+    },
     "/on_page/instant_pages": {
       base_usd: 0.00015,
       unit: "per task (page); load_resources +$0.0003, enable_javascript +$0.00135, enable_browser_rendering $0.0051 total, enable_content_parsing +$0.00015, calculate_keyword_density +$0.00015",
@@ -353,6 +359,15 @@ function organicTaskUsd(task: Record<string, unknown>): number | null {
   return usd * multiplier;
 }
 
+/** Up to 100 results are one SERP. An undecodable keyword is unpriced. */
+function mapsTaskUsd(task: Record<string, unknown>): number | null {
+  const depth = typeof task.depth === "number" && task.depth > 0 ? task.depth : 100;
+  const keyword = typeof task.keyword === "string" ? decodedKeyword(task.keyword) : null;
+  if (keyword === null) return null;
+  const base = DATAFORSEO_PRICE_TABLE.endpoints["/serp/google/maps/live/advanced"].base_usd;
+  return base * Math.ceil(depth / 100) * operatorMultiplier(keyword);
+}
+
 function instantPageUsd(task: Record<string, unknown>): number {
   if (task.enable_browser_rendering === true) return 0.0051 + extraParsingUsd(task);
   let usd = DATAFORSEO_PRICE_TABLE.endpoints["/on_page/instant_pages"].base_usd;
@@ -392,6 +407,7 @@ export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): n
     const task = raw as Record<string, unknown>;
     let usd: number | null;
     if (endpoint === "/serp/google/organic/live/advanced") usd = organicTaskUsd(task);
+    else if (endpoint === "/serp/google/maps/live/advanced") usd = mapsTaskUsd(task);
     else if (endpoint === "/on_page/instant_pages") usd = instantPageUsd(task);
     else if (endpoint === "/backlinks/summary/live") usd = backlinksSummaryUsd();
     else if (endpoint === "/backlinks/backlinks/live") usd = backlinksTaskUsd(task);
@@ -775,6 +791,9 @@ export class DataForSeoClient {
    * is missing could. The market is required: a position without the place it was
    * read in cannot be compared with anything. A domain listed more than once has
    * the position and page of its best listing.
+   *
+   * `localPack` is the pack of businesses on the same page, already paid for: an
+   * empty list when Google showed none, null when it was not observed.
    */
   async getRankings(
     keyword: string,
@@ -785,6 +804,7 @@ export class DataForSeoClient {
     position: number | null;
     url: string | null;
     serpFeatures: string[];
+    localPack: LocalListing[] | null;
     competitors: Array<{
       domain: string;
       position: number;
@@ -793,27 +813,11 @@ export class DataForSeoClient {
       snippet: string;
     }>;
   }> {
-    const result = await this.request("/serp/google/organic/live/advanced", [
-      {
-        keyword,
-        location_name: market.location_name,
-        language_name: market.language_name,
-        device: market.device,
-        depth: 20,
-      },
-    ]);
-
-    const task = result.tasks?.[0];
-    const status = task?.status_code;
-    const partial = status === PARTIAL_RESULT_TASK_STATUS;
-    const taskError = () =>
-      new DataForSeoTaskError(
-        `DataForSEO task error for the ranking of "${keyword}": ${task?.status_message ?? "no result returned"} (status ${status ?? "unknown"})`,
-        status,
-      );
-    const readable = status === undefined || status === 20000 || partial;
-    const serp = readable ? task?.result?.[0] : undefined;
-    if (!serp) throw taskError();
+    const { serp, partial, taskError } = await this.marketSerp(
+      "/serp/google/organic/live/advanced",
+      keyword,
+      market,
+    );
     const items = serp.items || [];
     const serpFeatures = serp.item_types || [];
 
@@ -853,7 +857,57 @@ export class DataForSeoClient {
     }
 
     if (partial && position === null) throw taskError();
-    return { market, position, url, serpFeatures, competitors };
+    const pack = readLocalListings(items, "local_pack", serpFeatures);
+    // A partial page that shows no pack may be missing the part that had it.
+    const localPack = partial && pack?.length === 0 ? null : pack;
+    return { market, position, url, serpFeatures, localPack, competitors };
+  }
+
+  /**
+   * The businesses Google Maps lists for one query in one market, best first: a
+   * separate paid search, not the pack of the organic page. Null when the answer
+   * is partial or a listing of it cannot be read.
+   */
+  async getMapsListings(keyword: string, market: SearchMarket): Promise<LocalListing[] | null> {
+    const { serp, partial } = await this.marketSerp(
+      "/serp/google/maps/live/advanced",
+      keyword,
+      market,
+    );
+    return partial ? null : readLocalListings(serp.items ?? [], "maps_search");
+  }
+
+  /** One paid search of one market. A failed task throws; it is never "nothing found". */
+  private async marketSerp(
+    endpoint: string,
+    keyword: string,
+    market: SearchMarket,
+  ): Promise<{
+    serp: DataForSeoTaskResult;
+    partial: boolean;
+    taskError: () => DataForSeoTaskError;
+  }> {
+    const result = await this.request(endpoint, [
+      {
+        keyword,
+        location_name: market.location_name,
+        language_name: market.language_name,
+        device: market.device,
+        depth: 20,
+      },
+    ]);
+    const task = result.tasks?.[0];
+    const status = task?.status_code;
+    const partial = status === PARTIAL_RESULT_TASK_STATUS;
+    const taskError = () =>
+      new DataForSeoTaskError(
+        `DataForSEO task error for the ranking of "${keyword}": ${task?.status_message ?? "no result returned"} (status ${status ?? "unknown"})`,
+        status,
+      );
+    const readable = status === undefined || status === 20000 || partial;
+    const serp = readable ? task?.result?.[0] : undefined;
+    if (!serp) throw taskError();
+    return { serp, partial, taskError };
   }
 
   /**

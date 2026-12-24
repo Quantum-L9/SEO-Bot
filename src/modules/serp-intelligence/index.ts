@@ -50,6 +50,7 @@ import {
 import type { GapDimension, SurpassAction, TargetKeyword } from "../../types/index.js";
 import { registerDiscoverabilitySerpHandlers } from "./discoverability-monitor.js";
 import { loadKeywordAttempts, recordKeywordAttempts } from "./keyword-attempts.js";
+import { type LocalClient, localClient, recordLocalVisibility } from "./local-visibility.js";
 import { planRankingChecks, type RankingCheck } from "./ranking-checks.js";
 
 const logger = createModuleLogger("serp-intelligence");
@@ -62,6 +63,8 @@ const logger = createModuleLogger("serp-intelligence");
 // call is reserved on the spend ledger before it is sent.
 
 const RANKINGS_JOB = "serp:check-rankings";
+/** Names the Maps rotation; the lookups run and are paid for inside RANKINGS_JOB. */
+const MAPS_LOOKUPS = "serp:check-maps";
 const COMPETITOR_JOB = "serp:competitor-analysis";
 
 /**
@@ -197,12 +200,12 @@ type SerpResult = Awaited<ReturnType<DataForSeoClient["getRankings"]>>;
  * read in, and is compared with the last one of that market only.
  */
 async function recordSerpResult(
-  clientId: string,
-  clientDomain: string,
+  client: LocalClient,
   keyword: string,
   result: SerpResult,
   isPrimary: boolean,
 ): Promise<void> {
+  const { clientId, domain: clientDomain } = client;
   const db = getDb();
   const { location_name: locationName, language_name: languageName, device } = result.market;
   const marketKey = searchMarketKey(result.market);
@@ -234,6 +237,15 @@ async function recordSerpResult(
     locationName,
     languageName,
     primaryMarket: isPrimary,
+  });
+
+  // On the same page and already paid for, but not an organic position.
+  await recordLocalVisibility(client, {
+    keyword,
+    surface: "local_pack",
+    market: result.market,
+    primary: isPrimary,
+    listings: result.localPack,
   });
 
   for (const comp of result.competitors.slice(0, 5)) {
@@ -273,6 +285,7 @@ async function checkRankings(job: Job): Promise<void> {
   if (keywords.length === 0) return;
   const markets = marketsOrFail(clientConfig);
   const client = scheduledDataForSeo(job.data, RANKINGS_JOB);
+  const business = await localClient(clientId, clientDomain);
   const run = await checksForRun(clientId, RANKINGS_JOB, keywords, markets);
 
   logger.info(
@@ -290,14 +303,66 @@ async function checkRankings(job: Job): Promise<void> {
     { done: "checked", failure: "Failed to check ranking" },
     async ({ keyword, market, primary }) => {
       const result = await client.getRankings(keyword, clientDomain, market);
-      await recordSerpResult(clientId, clientDomain, keyword, result, primary);
+      await recordSerpResult(business, keyword, result, primary);
 
       // Rate limit: 1 request per 2 seconds
       await new Promise((resolve) => setTimeout(resolve, 2000));
     },
   );
 
+  await checkMaps(client, business, keywords, markets);
+
   logger.info({ clientDomain }, "Rankings check complete");
+}
+
+/**
+ * Google Maps for a few keywords in the primary market. Off unless
+ * SERP_MAPS_KEYWORDS_PER_RUN is set: it is a further paid search per keyword. A
+ * whole country has no map position worth the price, so a national client is
+ * passed over. A failure is logged and never fails the job: that would buy the
+ * rankings above again. A spend refusal ends it, as everywhere.
+ */
+async function checkMaps(
+  client: DataForSeoClient,
+  business: LocalClient,
+  keywords: TargetKeyword[],
+  markets: ResolvedMarkets,
+): Promise<void> {
+  const max = getConfig().SERP_MAPS_KEYWORDS_PER_RUN;
+  if (max === 0 || !markets.primary.location_name.includes(",")) return;
+  const { clientId } = business;
+  const plan = planRankingChecks(keywords, { ...markets, others: [] }, keywords.length);
+  const previous = await loadKeywordAttempts(clientId, MAPS_LOOKUPS);
+  const checks = rotateKeywords(plan.primary, max, previous.lastAttempt);
+  const attempted: string[] = [];
+  try {
+    for (const { keyword, market, attemptKey } of checks) {
+      try {
+        const listings = await client.getMapsListings(keyword, market);
+        await recordLocalVisibility(business, {
+          keyword,
+          surface: "maps",
+          market,
+          primary: true,
+          listings,
+        });
+      } catch (error: unknown) {
+        failOnSpendRefusal(error, `${attempted.length} of ${checks.length} keywords mapped`);
+        logger.error({ clientId, keyword, error: errorText(error) }, "Maps lookup failed");
+      }
+      attempted.push(attemptKey);
+    }
+  } finally {
+    await recordKeywordAttempts({
+      clientId,
+      jobName: MAPS_LOOKUPS,
+      previous,
+      attempted,
+      known: plan.primary.map((c) => c.attemptKey),
+    }).catch((error: unknown) =>
+      logger.error({ clientId, error: errorText(error) }, "Maps attempts not recorded"),
+    );
+  }
 }
 
 // ─── Handler: Analyze Competitors (FAST LLM for scoring) ─────────────────────
@@ -315,7 +380,7 @@ async function keepPaidSerp(
   serp: SerpResult,
 ): Promise<void> {
   try {
-    await recordSerpResult(clientId, clientDomain, keyword, serp, true);
+    await recordSerpResult(await localClient(clientId, clientDomain), keyword, serp, true);
   } catch (error: unknown) {
     logger.error({ keyword, error: errorText(error) }, "Storing the paid SERP result failed");
   }

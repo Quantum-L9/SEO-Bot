@@ -695,6 +695,13 @@ describe('DataForSeoClient.getRankings: a failed task is not "not ranking"', () 
     });
   });
 
+  it("a partial SERP without a pack is not a page without a pack", async () => {
+    answer({ status_code: 40106, result: [{ items: [organic("https://client.example/a")] }] });
+    await expect(rankings()).resolves.toMatchObject({ localPack: null });
+    answer({ status_code: 20000, result: [{ items: [organic("https://client.example/a")] }] });
+    await expect(rankings()).resolves.toMatchObject({ localPack: [] });
+  });
+
   it("reports null only for a SERP that was read and does not show the domain", async () => {
     answer({ status_code: 20000, result: [{ items: [organic("https://rival.example/")] }] });
     await expect(rankings()).resolves.toMatchObject({ position: null });

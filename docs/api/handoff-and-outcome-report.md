@@ -210,7 +210,8 @@ Lead form attempts count only the canonical event (the site also sends the legac
 Apply migrations 0007 and 0008 with this version. Without 0007 only the `searchConsole` and
 `referringDomains` sections are `no_data`, with a note naming the migration.
 
-Apply migration 0009 before deploying this version: ranking checks write its columns and the
+Apply migrations 0009 and 0010 before deploying this version. 0010 adds the `local_visibility`
+table, which every ranking check writes to. Of 0009, ranking checks write its columns and the
 attribution of experiments reads its view. It rebuilds `reporting.mv_weekly_keyword_movements`
 and keeps the grants of the reporting roles. Old rows are not changed.
 
