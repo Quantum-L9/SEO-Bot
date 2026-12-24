@@ -74,7 +74,7 @@ export const serpRankings = pgTable(
 );
 
 // ─── Local Visibility ────────────────────────────────────────────────────────
-// The local pack and Google Maps, apart from organic rankings (ADR-0024). The
+// The local pack and Google Maps, apart from organic rankings (ADR-0026). The
 // allowed values and "only a ranking has a position" are CHECKs in migration 0010.
 
 export const localVisibility = pgTable(

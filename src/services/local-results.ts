@@ -7,7 +7,7 @@
 /**
  * Local results: the pack of businesses Google shows inside an organic result
  * page, and Google Maps. Each is its own surface, and neither is an organic
- * ranking: a business can lead one and be missing from the other (ADR-0024).
+ * ranking: a business can lead one and be missing from the other (ADR-0026).
  *
  * What is recorded is what was seen. A listing is the client's when its website
  * is the client's domain. A listing that only shares the client's name is

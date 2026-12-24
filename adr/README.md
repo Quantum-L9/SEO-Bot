@@ -49,7 +49,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 > ADR-0023 (accepted 2026-12-24): every ranking names the search market it was
 > read in, and nothing compares two markets.
 
-> ADR-0024 (accepted 2026-12-24): the local pack and Google Maps are stored apart
+> ADR-0026 (accepted 2026-12-24): the local pack and Google Maps are stored apart
 > from organic rankings. Maps is a paid search and is off by default.
 
 ## Format

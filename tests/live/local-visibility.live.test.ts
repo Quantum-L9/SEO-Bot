@@ -5,7 +5,7 @@
  */
 
 /**
- * Local results on the migrated schema (ADR-0024): what the module writes is
+ * Local results on the migrated schema (ADR-0026): what the module writes is
  * stored apart from organic rankings, and Postgres refuses a contradictory row.
  */
 
