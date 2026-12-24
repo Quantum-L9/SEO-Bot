@@ -135,14 +135,15 @@ function build({
 
 // ─── Extractors ──────────────────────────────────────────────────────────────
 
-/** A tracked keyword lost five or more positions in the last seven days. */
+/** A tracked keyword lost five or more positions in the last seven days, in the client's primary market. */
 export const keywordDropExtractor: SignalExtractor = {
   signalType: "keyword_drop",
   description: "Keywords that lost five or more positions in the last seven days.",
   query: (clientId) => sql`
-    SELECT keyword, device, previous_position, current_position, position_delta, url, checked_at
+    SELECT keyword, device, previous_position, current_position, position_delta, url, checked_at,
+           market_key, location_name
     FROM reporting.keyword_drops_7d
-    WHERE client_id = ${clientId}::uuid
+    WHERE client_id = ${clientId}::uuid AND primary_market
     ORDER BY position_delta DESC
     LIMIT 100
   `,
@@ -171,6 +172,8 @@ export const keywordDropExtractor: SignalExtractor = {
         url,
         page_path: pageKey,
         checked_at: asString(row.checked_at),
+        market_key: asString(row.market_key),
+        location_name: asString(row.location_name),
       },
       // Group on the ranking page when we know it, so a ranking drop and a page
       // experience problem on the same URL become ONE opportunity.
@@ -418,7 +421,7 @@ export const competitorCitationExtractor: SignalExtractor = {
              max(position_delta)::numeric AS position_delta,
              (array_agg(url ORDER BY position_delta DESC) FILTER (WHERE url IS NOT NULL))[1] AS url
       FROM reporting.keyword_drops_7d
-      WHERE client_id = ${clientId}::uuid
+      WHERE client_id = ${clientId}::uuid AND primary_market
       GROUP BY 1
     ),
     by_platform AS (

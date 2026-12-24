@@ -89,7 +89,8 @@ export function failOnSpendRefusal(error: unknown, progress: string): void {
   }
 }
 
-type CappedKeyword = { keyword: string; priority?: string };
+/** `attemptKey` is what `lastAttempt` knows the entry by; the keyword when absent. */
+type CappedKeyword = { keyword: string; priority?: string; attemptKey?: string };
 
 const isRanked = (k: CappedKeyword) => k.priority === "critical" || k.priority === "high";
 
@@ -98,7 +99,7 @@ export const overKeywordCap = (keywords: readonly unknown[], max: number): boole
   keywords.length > max;
 
 /**
- * At most `max` keywords. At or under the cap the list is returned as it is.
+ * At most `max` entries. At or under the cap the list is returned as it is.
  *
  * Over it, critical and high keywords come first, and inside each group the
  * least recently attempted come first (never attempted before all), so successive
@@ -106,8 +107,24 @@ export const overKeywordCap = (keywords: readonly unknown[], max: number): boole
  * run, a tenth of it (at least one keyword, if the cap is above one) still goes
  * to the others, so none waits forever. The order returned is the order to
  * check in: a run that a budget refusal cuts short leaves the most recently
- * checked for the next one. The dropped keywords are named in a warning.
+ * checked for the next one.
  */
+export function rotateKeywords<T extends CappedKeyword>(
+  keywords: T[],
+  max: number,
+  lastAttempt: ReadonlyMap<string, Date>,
+): T[] {
+  if (!overKeywordCap(keywords, max)) return keywords;
+  const at = (k: T) => lastAttempt.get(k.attemptKey ?? k.keyword)?.getTime() ?? 0;
+  const oldestFirst = [...keywords].sort((a, b) => at(a) - at(b));
+  const ranked = oldestFirst.filter(isRanked);
+  const others = oldestFirst.filter((k) => !isRanked(k));
+  const shared = max > 1 ? Math.max(1, Math.floor(max / 10)) : 0;
+  const forOthers = Math.min(others.length, Math.max(max - ranked.length, shared));
+  return [...ranked.slice(0, max - forOthers), ...others.slice(0, forOthers)];
+}
+
+/** `rotateKeywords`, naming the dropped keywords in a warning. */
 export function capScheduledKeywords<T extends CappedKeyword>(
   keywords: T[],
   max: number,
@@ -115,13 +132,7 @@ export function capScheduledKeywords<T extends CappedKeyword>(
   lastAttempt: ReadonlyMap<string, Date> = new Map(),
 ): T[] {
   if (!overKeywordCap(keywords, max)) return keywords;
-  const at = (k: T) => lastAttempt.get(k.keyword)?.getTime() ?? 0;
-  const oldestFirst = [...keywords].sort((a, b) => at(a) - at(b));
-  const ranked = oldestFirst.filter(isRanked);
-  const others = oldestFirst.filter((k) => !isRanked(k));
-  const shared = max > 1 ? Math.max(1, Math.floor(max / 10)) : 0;
-  const forOthers = Math.min(others.length, Math.max(max - ranked.length, shared));
-  const kept = [...ranked.slice(0, max - forOthers), ...others.slice(0, forOthers)];
+  const kept = rotateKeywords(keywords, max, lastAttempt);
   const keptSet = new Set(kept);
   logger.warn(
     {

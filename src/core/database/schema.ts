@@ -23,6 +23,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import type { LocalListing, LocalOutcome, LocalSurface } from "../../services/local-results.js";
 
 // ─── Clients (Tenants) ──────────────────────────────────────────────────────
 
@@ -57,11 +58,53 @@ export const serpRankings = pgTable(
     url: text("url"),
     serpFeatures: jsonb("serp_features").default([]),
     device: varchar("device", { length: 10 }).default("desktop"),
+    // The search market this position was read in (ADR-0023). Null on a row older
+    // than migration 0009, which is United States, English, desktop.
+    marketKey: varchar("market_key", { length: 320 }),
+    locationName: varchar("location_name", { length: 255 }),
+    languageName: varchar("language_name", { length: 50 }),
+    /** Whether it was the client's primary market when it was checked. */
+    primaryMarket: boolean("primary_market"),
     checkedAt: timestamp("checked_at").notNull().defaultNow(),
   },
   (table) => ({
     clientKeywordIdx: index("idx_serp_client_keyword").on(table.clientId, table.keyword),
     checkedAtIdx: index("idx_serp_checked_at").on(table.checkedAt),
+  }),
+);
+
+// ─── Local Visibility ────────────────────────────────────────────────────────
+// The local pack and Google Maps, apart from organic rankings (ADR-0026). The
+// allowed values and "only a ranking has a position" are CHECKs in migration 0010.
+
+export const localVisibility = pgTable(
+  "local_visibility",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    keyword: varchar("keyword", { length: 500 }).notNull(),
+    surface: varchar("surface", { length: 20 }).$type<LocalSurface>().notNull(),
+    marketKey: varchar("market_key", { length: 320 }).notNull(),
+    locationName: varchar("location_name", { length: 255 }).notNull(),
+    languageName: varchar("language_name", { length: 50 }).notNull(),
+    device: varchar("device", { length: 10 }).notNull(),
+    primaryMarket: boolean("primary_market").notNull(),
+    outcome: varchar("outcome", { length: 20 }).$type<LocalOutcome>().notNull(),
+    position: integer("position"),
+    matchedListing: jsonb("matched_listing").$type<LocalListing | null>(),
+    listings: jsonb("listings").$type<LocalListing[]>().notNull().default([]),
+    checkedAt: timestamp("checked_at").notNull().defaultNow(),
+  },
+  (table) => ({
+    latestIdx: index("idx_local_visibility_latest").on(
+      table.clientId,
+      table.surface,
+      table.keyword,
+      table.marketKey,
+      table.checkedAt,
+    ),
   }),
 );
 
@@ -78,6 +121,8 @@ export const competitorSnapshots = pgTable("competitor_snapshots", {
   url: text("url"),
   title: text("title"),
   snippet: text("snippet"),
+  marketKey: varchar("market_key", { length: 320 }),
+  locationName: varchar("location_name", { length: 255 }),
   checkedAt: timestamp("checked_at").notNull().defaultNow(),
 });
 
@@ -94,6 +139,8 @@ export const gapAnalyses = pgTable("gap_analyses", {
   gaps: jsonb("gaps").notNull().default([]),
   surpassPlan: jsonb("surpass_plan").notNull().default([]),
   status: varchar("status", { length: 50 }).default("pending"),
+  marketKey: varchar("market_key", { length: 320 }),
+  locationName: varchar("location_name", { length: 255 }),
   generatedAt: timestamp("generated_at").notNull().defaultNow(),
 });
 
@@ -116,11 +163,11 @@ export const webVitals = pgTable(
     rating: varchar("rating", { length: 20 }),
     device: varchar("device", { length: 10 }).default("mobile"),
     measuredAt: timestamp("measured_at").notNull().defaultNow(),
-    // Migration 0009. What the reading is of and over (modules/web-vitals/assessment.ts).
+    // Migration 0011. What the reading is of and over (modules/web-vitals/assessment.ts).
     /** `measured`, `no_data` or `failed`. Only a measured row carries a value. */
     status: varchar("status", { length: 20 }).notNull().default("measured"),
     statusReason: varchar("status_reason", { length: 60 }),
-    /** `page` or `origin`. Null on a row from before 0009 whose scope is unknown. */
+    /** `page` or `origin`. Null on a row from before 0011 whose scope is unknown. */
     scope: varchar("scope", { length: 10 }),
     /** 75 for field data; null for a lab run. */
     percentile: integer("percentile"),

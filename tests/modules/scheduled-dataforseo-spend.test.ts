@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
     DATAFORSEO_TIMEOUT_MS: 90_000,
     SERP_MAX_KEYWORDS_PER_RUN: 100,
     SERP_UNRANKED_COMPETITOR_KEYWORDS: 0,
+    SERP_MAPS_KEYWORDS_PER_RUN: 0,
     DISCOVERABILITY_MAX_KEYWORDS: 2,
     DEFAULT_CLIENT_MONTHLY_BUDGET: 200,
     DEFAULT_CLIENT_WEEKLY_CEILING: 100,
@@ -178,6 +179,7 @@ beforeEach(() => {
   state.attempts = [];
   state.info.mockReset();
   state.config.SERP_UNRANKED_COMPETITOR_KEYWORDS = 0;
+  state.config.SERP_MAPS_KEYWORDS_PER_RUN = 0;
   state.previousRanking = [];
   state.sendAlert.mockReset();
   state.config.SERP_MAX_KEYWORDS_PER_RUN = 100;
@@ -368,6 +370,10 @@ describe("a refused budget stops the job", () => {
         values: expect.objectContaining({ clientId: CLIENT, keyword: "a", position: null }),
       },
       {
+        table: "localVisibility",
+        values: expect.objectContaining({ surface: "local_pack", outcome: "not_shown" }),
+      },
+      {
         table: "competitorSnapshots",
         values: expect.objectContaining({ keyword: "a", competitorDomain: "rival.example" }),
       },
@@ -548,6 +554,209 @@ describe("keyword cap per scheduled run", () => {
     await run("serp:check-rankings", { targetKeywords: keywords(["a", "b"]) });
     expect(sentKeywords()).toEqual(["a", "b"]);
     expect(state.warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("search market of a scheduled check", () => {
+  const geography = (over: Record<string, unknown>) => ({
+    schema: "l9.client-geography/v1",
+    countries: ["US"],
+    states_served: [],
+    service_areas: [],
+    physical_locations: [],
+    source_refs: [],
+    ...over,
+  });
+  const nineStates = geography({
+    service_area_model: "state_based",
+    primary_state: "TN",
+    states_served: ["TN", "KY", "VA", "NC", "GA", "AL", "MS", "AR", "MO"],
+  });
+  const sent = () =>
+    state.post.mock.calls
+      .filter(([url]) => String(url).endsWith(ORGANIC))
+      .map(([, body]) => (body as Array<{ keyword: string; location_name: string }>)[0])
+      .map((task) => `${task?.keyword} @ ${task?.location_name.split(",")[0]}`);
+
+  it("sends the client's city, and stores the market beside the position", async () => {
+    await run("serp:check-rankings", {
+      targetKeywords: keywords(["roof repair"]),
+      geography: geography({
+        service_area_model: "local",
+        primary_city: { city: "Charlotte", state: "NC" },
+      }),
+    });
+    const location = "Charlotte,North Carolina,United States";
+    expect(state.post.mock.calls[0]?.[1]).toMatchObject([
+      { location_name: location, language_name: "English", device: "desktop" },
+    ]);
+    const market = {
+      marketKey: "charlotte,north carolina,united states|english|desktop",
+      locationName: location,
+    };
+    const stored = (table: string) => state.inserts.find((i) => i.table === table)?.values;
+    expect(stored("serpRankings")).toMatchObject({ ...market, primaryMarket: true });
+    expect(stored("competitorSnapshots")).toMatchObject({
+      ...market,
+      competitorDomain: "rival.example",
+    });
+  });
+
+  it("competitor analysis asks in the primary market only, and its gap names it", async () => {
+    await run("serp:competitor-analysis", {
+      targetKeywords: keywords(["k1", "k2"], "high"),
+      geography: nineStates,
+    });
+    expect(sent()).toEqual(["k1 @ Tennessee", "k2 @ Tennessee"]);
+    const gaps = state.inserts.filter((i) => i.table === "gapAnalyses");
+    expect(gaps.map((g) => g.values.locationName)).toEqual(
+      Array(2).fill("Tennessee,United States"),
+    );
+  });
+
+  it("adds no paid call for nine states, and still reaches every keyword in each", async () => {
+    const targetKeywords = keywords(["k1", "k2", "k3", "k4"]);
+    const seen = new Set<string>();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let day = 1; day <= 32; day++) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, day)));
+      state.post.mockClear();
+      await run("serp:check-rankings", { targetKeywords, geography: nineStates });
+      expect(sent()).toHaveLength(targetKeywords.length);
+      for (const pair of sent()) seen.add(pair);
+    }
+    vi.useRealTimers();
+    expect(seen.size).toBe(targetKeywords.length * 9);
+    const others = state.inserts.filter(
+      (i) => i.table === "serpRankings" && i.values.primaryMarket === false,
+    );
+    expect(others).toHaveLength(32);
+  });
+
+  it("holds the cap on keyword-market pairs", async () => {
+    state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
+    await run("serp:check-rankings", {
+      targetKeywords: keywords(["k1", "k2", "k3"]),
+      geography: nineStates,
+    });
+    expect(sent()).toEqual(["k1 @ Tennessee", "k1 @ Kentucky"]);
+  });
+
+  it.each(["serp:check-rankings", "serp:competitor-analysis", "serp:discoverability-rank-monitor"])(
+    "%s pays nothing and fails by name when the market cannot be resolved",
+    async (jobName) => {
+      await expect(
+        run(jobName, {
+          targetKeywords: keywords(["k1"], "high"),
+          geography: geography({ service_area_model: "national", countries: ["CA"] }),
+        }),
+      ).rejects.toThrow(/SEARCH_MARKET_UNRESOLVED: .*country CA/);
+      expect(state.post).not.toHaveBeenCalled();
+      expect(state.inserts).toEqual([]);
+    },
+  );
+});
+
+describe("local pack and Maps", () => {
+  const MAPS = "/serp/google/maps/live/advanced";
+  const charlotte = {
+    schema: "l9.client-geography/v1",
+    service_area_model: "local",
+    countries: ["US"],
+    states_served: ["NC"],
+    primary_state: "NC",
+    primary_city: { city: "Charlotte", state: "NC" },
+    service_areas: [],
+    physical_locations: [],
+    source_refs: [],
+  };
+  const business = (type: string, rank_group: number, domain: string) => ({
+    type,
+    rank_group,
+    rank_absolute: rank_group + 1,
+    title: domain,
+    domain,
+  });
+  const answer = (items: Array<{ type: string }>) => ({
+    data: {
+      status_code: 20000,
+      cost: 0.002,
+      tasks: [{ status_code: 20000, result: [{ item_types: items.map((i) => i.type), items }] }],
+    },
+  });
+  const mapsCalls = () =>
+    state.post.mock.calls
+      .filter(([url]) => String(url).endsWith(MAPS))
+      .map(([, body]) => (body as Array<{ keyword: string }>)[0]?.keyword);
+  const seen = () => state.inserts.filter((i) => i.table === "localVisibility");
+  const check = (names: string[], geography: unknown = charlotte) =>
+    run("serp:check-rankings", { targetKeywords: keywords(names), geography });
+
+  it("keeps the pack of a page already paid for apart from the organic position", async () => {
+    state.post.mockImplementation(async () =>
+      answer([
+        business("local_pack", 1, "rival.example"),
+        business("local_pack", 2, "client.example"),
+      ]),
+    );
+    await check(["roof repair"]);
+    expect(state.post).toHaveBeenCalledTimes(1);
+    expect(seen().map((i) => i.values)).toEqual([
+      expect.objectContaining({
+        surface: "local_pack",
+        outcome: "ranked",
+        position: 2,
+        locationName: "Charlotte,North Carolina,United States",
+        primaryMarket: true,
+      }),
+    ]);
+    const organic = state.inserts.find((i) => i.table === "serpRankings");
+    expect(organic?.values.position).toBeNull();
+  });
+
+  it("buys no Maps search unless the operator turns it on", async () => {
+    await check(["k1", "k2"]);
+    expect(mapsCalls()).toEqual([]);
+  });
+
+  it("looks up at most the set number, in rotation, on the client's ledger", async () => {
+    state.config.SERP_MAPS_KEYWORDS_PER_RUN = 1;
+    state.post.mockImplementation(async (url: string) =>
+      answer([business(url.endsWith(MAPS) ? "maps_search" : "organic", 1, "client.example")]),
+    );
+    await check(["k1", "k2"]);
+    expect(mapsCalls()).toEqual(["k1"]);
+    expect(seen().at(-1)?.values).toMatchObject({
+      surface: "maps",
+      outcome: "ranked",
+      position: 1,
+    });
+    expect(spend("serp:check-rankings").actual_usd).toBeCloseTo(0.006, 6);
+  });
+
+  it("never buys one for a whole country", async () => {
+    state.config.SERP_MAPS_KEYWORDS_PER_RUN = 5;
+    await check(["k1"], { ...charlotte, service_area_model: "national" });
+    expect(mapsCalls()).toEqual([]);
+  });
+
+  it("a failed Maps search records nothing and leaves the rankings job completed", async () => {
+    state.config.SERP_MAPS_KEYWORDS_PER_RUN = 5;
+    const page = await state.post(ORGANIC);
+    state.post.mockImplementation(async (url: string) =>
+      url.endsWith(MAPS)
+        ? { data: { status_code: 20000, tasks: [{ status_code: 40501, result: null }] } }
+        : page,
+    );
+    await check(["k1"]);
+    expect(seen().map((i) => i.values.surface)).toEqual(["local_pack"]);
+  });
+
+  it("a refused budget stops Maps as it stops every paid call", async () => {
+    state.config.SERP_MAPS_KEYWORDS_PER_RUN = 5;
+    state.config.DEFAULT_CLIENT_WEEKLY_CEILING = 0.005;
+    await expect(check(["k1"])).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(mapsCalls()).toEqual([]);
   });
 });
 

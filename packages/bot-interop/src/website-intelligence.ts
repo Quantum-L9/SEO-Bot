@@ -95,11 +95,22 @@ export interface IntelligenceArtifact<TType extends IntelligenceArtifactType, TP
 export const RESEARCH_CONTEXT_SCHEMA = "l9.research-context/v1" as const;
 
 /**
- * How the client serves its market. Local, contractor and near-me query
- * expansions run only for `local` and `regional`. It is declared by the
- * caller and never inferred from the market niche string.
+ * How the client serves its market. It is declared by the caller and never
+ * inferred from the market niche string.
+ *
+ * `state_based` (1.11.0): the client serves whole states, as a licensed insurer
+ * does. The place matters to a search for it, but it is neither a contractor nor
+ * "near me", so those query expansions run only for `local` and `regional`.
  */
-export type ServiceAreaModel = "local" | "regional" | "national" | "remote_first";
+export const SERVICE_AREA_MODELS = [
+  "local",
+  "regional",
+  "state_based",
+  "national",
+  "remote_first",
+] as const;
+
+export type ServiceAreaModel = (typeof SERVICE_AREA_MODELS)[number];
 
 /**
  * Optional competitive-landscape request field. When present, research seeds

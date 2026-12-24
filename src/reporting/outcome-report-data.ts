@@ -219,6 +219,9 @@ export async function loadOutcomeReportInput(
     position: schema.serpRankings.position,
     url: schema.serpRankings.url,
     device: schema.serpRankings.device,
+    marketKey: schema.serpRankings.marketKey,
+    locationName: schema.serpRankings.locationName,
+    primaryMarket: schema.serpRankings.primaryMarket,
     checkedAt: schema.serpRankings.checkedAt,
   };
   const vitalsColumns = {

@@ -119,15 +119,32 @@ JOIN "reporting"."clients_safe" c
 -- The benchmark averaged every stored LCP: lab and field, phone and desktop. A
 -- client's figure then depended on which sources answered for it. The phone lab
 -- run is the one reading every client has, so it is the one that is compared.
--- Everything else is migration 0004's text.
+-- Everything else is migration 0009's text.
 CREATE OR REPLACE VIEW "reporting"."client_period_metrics" AS
-WITH positions AS (
+WITH market_checks AS (
   SELECT
     client_id,
     date_trunc('month', checked_at)::date AS period,
-    avg(position)::numeric AS avg_position
+    checked_at,
+    position,
+    primary_market,
+    COALESCE(market_key, 'united states|english|desktop') AS market_key
   FROM "public"."serp_rankings"
-  WHERE position IS NOT NULL
+),
+primary_markets AS (
+  SELECT DISTINCT ON (client_id, period) client_id, period, market_key
+  FROM market_checks
+  WHERE primary_market IS NOT FALSE
+  ORDER BY client_id, period, checked_at DESC
+),
+positions AS (
+  SELECT
+    mc.client_id,
+    mc.period,
+    avg(mc.position)::numeric AS avg_position
+  FROM market_checks mc
+  JOIN primary_markets pm USING (client_id, period, market_key)
+  WHERE mc.position IS NOT NULL
   GROUP BY 1, 2
 ),
 vitals AS (
@@ -159,10 +176,8 @@ citations AS (
   FROM "public"."aeo_citations"
   GROUP BY 1, 2
 ),
--- A client contributes to a cohort if it has ANY of the four metrics that month.
--- Intersecting instead would silently shrink every cohort to the clients that
--- happen to have all four, which is how a k-anonymity floor gets satisfied on
--- paper and violated in fact.
+-- A client contributes to a cohort if it has ANY of the four metrics that month
+-- (0004: intersecting would silently shrink every cohort).
 cohort_keys AS (
   SELECT client_id, period FROM positions
   UNION

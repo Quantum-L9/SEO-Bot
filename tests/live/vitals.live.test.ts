@@ -5,7 +5,7 @@
  */
 
 /**
- * Vitals readings in a real Postgres: what migration 0009 made of the rows that
+ * Vitals readings in a real Postgres: what migration 0011 made of the rows that
  * were there, and that the page-experience view and the LCP regression query
  * compare like with like.
  */
