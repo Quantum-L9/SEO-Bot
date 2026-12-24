@@ -3,7 +3,7 @@ import type { ContentBlock, StructuredContentRoute } from "./website-intelligenc
 
 /**
  * Internal links: where a link may sit, how a link in body copy is located, and
- * what a site's link graph looks like. Added in 1.11.0.
+ * what a site's link graph looks like. Added in 1.12.0.
  *
  * SEO-Bot decides which pages link to which and in whose words. Website-Bot
  * compiles those links. Both use the functions here, so a link that one side
@@ -27,7 +27,11 @@ export interface ContextualLink {
   anchor_text: string;
 }
 
-/** Validation errors for a `link_placements` value. `undefined` is valid (field absent). */
+/**
+ * Validation errors for a `link_placements` value. `undefined` is valid (field
+ * absent). `related` is always one of them: a page that carries links can list
+ * them, and a link that does not fit in the copy needs that place.
+ */
 export function linkPlacementsErrors(value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return ["link_placements must be an array"];
@@ -42,6 +46,7 @@ export function linkPlacementsErrors(value: unknown): string[] {
     if (seen.has(placement)) errors.push(`link_placements[${index}] repeats ${placement}`);
     seen.add(placement);
   }
+  if (!seen.has("related")) errors.push("link_placements must include related");
   return errors;
 }
 
@@ -95,7 +100,21 @@ export function isGenericAnchorText(anchor: string): boolean {
   return normalized === "" || GENERIC_ANCHORS.has(normalized);
 }
 
-const WORD_CHARACTER = /[\p{L}\p{N}_]/u;
+/**
+ * Whether a related link's anchor says nothing about its page. "Services" does
+ * say it when the page is `/services`: that is the page's own name.
+ */
+function saysNothing(anchor: string, targetPath: string | undefined): boolean {
+  if (!isGenericAnchorText(anchor)) return false;
+  const own = normalizeAnchor(
+    (targetPath?.split("/").filter(Boolean).at(-1) ?? "").replace(/[-_]+/g, " "),
+  );
+  return own === "" || !` ${normalizeAnchor(anchor)} `.includes(` ${own} `);
+}
+
+const WORD_CHARACTER = /[\p{L}\p{M}\p{N}_]/u;
+const OPENS_WITHIN_WORD = /[\p{L}\p{M}\p{N}_][-\u2010\u2011]?$/u;
+const CLOSES_WITHIN_WORD = /^[-\u2010\u2011]?[\p{L}\p{M}\p{N}_]/u;
 
 /** Where an anchor sits in one text: half-open, in UTF-16 units. */
 export interface AnchorSpan {
@@ -105,6 +124,7 @@ export interface AnchorSpan {
 
 /**
  * Every place `anchor` appears in `text` as whole words, exactly as written.
+ * Part of a hyphenated word is not a whole word: "non-CRM-based" does not say "CRM".
  * Matching is case-sensitive because the anchor must be the copy's own words.
  */
 export function anchorSpans(text: string, anchor: string): AnchorSpan[] {
@@ -115,13 +135,13 @@ export function anchorSpans(text: string, anchor: string): AnchorSpan[] {
     const start = text.indexOf(anchor, from);
     if (start === -1) break;
     const end = start + anchor.length;
-    const before = start === 0 ? "" : text.charAt(start - 1);
-    const after = end === text.length ? "" : text.charAt(end);
+    const before = text.slice(Math.max(0, start - 3), start);
+    const after = text.slice(end, end + 3);
     const opensWord = WORD_CHARACTER.test(anchor.charAt(0));
     const closesWord = WORD_CHARACTER.test(anchor.charAt(anchor.length - 1));
     if (
-      !(opensWord && WORD_CHARACTER.test(before)) &&
-      !(closesWord && WORD_CHARACTER.test(after))
+      !(opensWord && OPENS_WITHIN_WORD.test(before)) &&
+      !(closesWord && CLOSES_WITHIN_WORD.test(after))
     ) {
       spans.push({ start, end });
     }
@@ -177,10 +197,13 @@ export interface InternalLinkRequirement {
  * Compare one content route's links with the contract that asked for them.
  *
  * `internal_links` is the page's list of links; `contextual_links` are links in
- * its body copy. A requirement without `placement` predates 1.11.0 and is met
+ * its body copy. A requirement without `placement` predates 1.12.0 and is met
  * by either. The list may hold a link the contract does not name (a page that
  * summarizes another must link to it); the copy may not, because only the plan
  * decides what a page sends its reader to in mid-sentence.
+ *
+ * An anchor that says nothing is a fault only where the requirement states a
+ * placement, so a contract from before 1.12.0 is judged as it was then.
  */
 export function internalLinkFaults(args: {
   route: Pick<
@@ -188,8 +211,8 @@ export function internalLinkFaults(args: {
     "route_id" | "sections" | "internal_links" | "contextual_links"
   >;
   requirements: readonly InternalLinkRequirement[];
-  /** Every route id of the site. */
-  route_ids: ReadonlySet<string>;
+  /** Every route of the site: its id, and its path where the caller knows it. */
+  site: ReadonlyMap<string, string | undefined>;
 }): InternalLinkFault[] {
   const { route, requirements } = args;
   const faults: InternalLinkFault[] = [];
@@ -201,10 +224,13 @@ export function internalLinkFaults(args: {
   for (const link of route.internal_links) {
     const target = link.target_route_id;
     if (target === route.route_id) add("SELF_LINK", target, "the page links to itself");
-    else if (!args.route_ids.has(target)) add("UNKNOWN_TARGET", target, "no such route");
+    else if (!args.site.has(target)) add("UNKNOWN_TARGET", target, "no such route");
     if (listed.has(target)) add("DUPLICATE_LINK", target, "listed more than once");
     listed.add(target);
-    if (isGenericAnchorText(link.anchor_text))
+    if (
+      requested.get(target)?.placement !== undefined &&
+      saysNothing(link.anchor_text, args.site.get(target))
+    )
       add("GENERIC_ANCHOR", target, `anchor ${JSON.stringify(link.anchor_text)} says nothing`);
   }
 
@@ -216,7 +242,7 @@ export function internalLinkFaults(args: {
       `sections.${link.section_id}.blocks[${link.block_index}]` +
       (link.item_index === undefined ? "" : `.items[${link.item_index}]`);
     if (target === route.route_id) add("SELF_LINK", target, `${place} links to its own page`);
-    else if (!args.route_ids.has(target)) add("UNKNOWN_TARGET", target, `${place}: no such route`);
+    else if (!args.site.has(target)) add("UNKNOWN_TARGET", target, `${place}: no such route`);
     else if (requested.get(target)?.placement !== "contextual")
       add("UNREQUESTED_LINK", target, `${place}: the contract asks for no link in the copy`);
     if (inCopy.has(target)) add("DUPLICATE_LINK", target, `${place}: linked in the copy twice`);

@@ -28,11 +28,11 @@ export interface SEOContentBlueprintRequestRoute {
    */
   available_slots?: ContentSlot[];
   /**
-   * 1.11.0: where this route can present an internal link. Absent means the
+   * 1.12.0: where this route can present an internal link. Absent means the
    * requester did not say, and SEO-Bot asks for no link inside the copy.
    */
   link_placements?: LinkPlacement[];
-  /** 1.11.0: `false` when the page is kept out of search. Absent means indexable. */
+  /** 1.12.0: `false` when the page is kept out of search. Absent means indexable. */
   indexable?: boolean;
 }
 

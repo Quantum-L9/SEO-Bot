@@ -173,3 +173,51 @@ test("rejects a malformed discoverability site spec", () => {
     );
   }
 });
+
+// 1.11.0, additive: where the client does business, and the page a keyword is for.
+test("seals a handoff carrying the client's geography and its keywords' pages", () => {
+  const { integrity: _integrity, ...payload } = contract();
+  const geography = {
+    schema: "l9.client-geography/v1" as const,
+    service_area_model: "state_based" as const,
+    countries: ["US"],
+    primary_state: "TN",
+    states_served: ["TN", "KY", "VA", "NC", "GA", "AL", "MS", "AR", "MO"],
+    service_areas: [],
+    physical_locations: [],
+    source_refs: ["domain_spec:geography.states"],
+  };
+  const carrying = sealWebsiteFactoryHandoff({
+    ...payload,
+    seo: {
+      ...payload.seo,
+      target_keywords: [{ keyword: "example", priority: "high", target_page: "/service-area" }],
+    },
+    geography,
+  });
+  assert.doesNotThrow(() => assertWebsiteFactoryHandoffV3(JSON.parse(JSON.stringify(carrying))));
+  assert.deepEqual(carrying.geography, geography);
+  assert.equal("geography" in contract(), false);
+
+  assert.throws(
+    () =>
+      sealWebsiteFactoryHandoff({
+        ...payload,
+        geography: { ...geography, primary_state: "TX" },
+      }),
+    /primary_state must be one of states_served/,
+  );
+  assert.throws(
+    () =>
+      sealWebsiteFactoryHandoff({
+        ...payload,
+        seo: {
+          ...payload.seo,
+          target_keywords: [
+            { keyword: "example", priority: "high", target_page: "https://example.com/" },
+          ],
+        },
+      }),
+    /target_page must be a route path/,
+  );
+});

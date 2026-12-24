@@ -1010,8 +1010,10 @@ export interface RouteRequirementChecklist {
   section_ids: string[];
   sections: SectionRequirementChecklist[];
   internal_link_targets: string[];
-  /** Links that must sit inside the body copy (bot-interop 1.11.0). */
+  /** Links that must sit inside the body copy (bot-interop 1.12.0). */
   contextual_links: Array<{ target_route_id: string; purpose: string }>;
+  /** Set when the contract states link placements: an anchor that says nothing then fails. */
+  descriptive_anchors: boolean;
   metadata: { title: string[]; description: string[] };
   forbidden_claims: string[];
   placeholder_markers: readonly string[];
@@ -1182,6 +1184,9 @@ export function routeRequirementChecklist(
     })),
     internal_link_targets: contractRoute.internal_link_requirements.map(
       (link) => link.target_route_id,
+    ),
+    descriptive_anchors: contractRoute.internal_link_requirements.some(
+      (link) => link.placement !== undefined,
     ),
     contextual_links: contractRoute.internal_link_requirements
       .filter((link) => link.placement === "contextual")

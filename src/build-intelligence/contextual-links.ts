@@ -5,15 +5,16 @@
  */
 
 /**
- * Links inside body copy (bot-interop 1.11.0): which words of a finished route
+ * Links inside body copy (bot-interop 1.12.0): which words of a finished route
  * link to a page the contract wants linked in context.
  *
  * The writer is asked for a sentence that names the target page and gives those
  * words as the link's anchor. It is never asked for a position: positions are
  * found here, in the exact text that was accepted, so a later deterministic
  * edit cannot leave one pointing at the wrong words. When the writer's anchor
- * is not in the copy, the copy may still name the page in other words — its
- * query, its path or a subject only that page owns — and those are used.
+ * is not in the copy, the copy may still name the page in a phrase of its own —
+ * its query, its path or a subject only that page owns — and that is used. One
+ * ordinary word is never enough: "tell us about your dock" does not name /about.
  * Nothing here writes or changes copy. A target the copy never names is a
  * finding, and goes to the route's one bounded repair.
  */
@@ -112,19 +113,23 @@ function phrasesNaming(
       .map(normalized),
   );
   return subjectPhrases(target).filter(
-    (phrase) => phrase !== "" && !claimedElsewhere.has(normalized(phrase)),
+    (phrase) => wordCount(phrase) > 1 && !claimedElsewhere.has(normalized(phrase)),
   );
 }
 
 const usableAnchor = (phrase: string): boolean =>
   !isGenericAnchorText(phrase) && wordCount(phrase) <= AUTHORED_ANCHOR_TEXT_MAX_WORDS;
 
-/** The copy's own spelling of `phrase`, when the text says it exactly once. */
+/**
+ * The copy's own spelling of `phrase`, when the text says it exactly once. A
+ * single word must be written as given: the label "Contact" is not the
+ * "contact" in "one contact on site".
+ */
 function spellingIn(text: string, phrase: string): { anchor: string; span: AnchorSpan } | null {
   const wanted = phrase.trim();
   // Same length only: a character that changes length in lower case would shift every index.
   const lower = text.toLowerCase();
-  if (lower.length !== text.length) {
+  if (lower.length !== text.length || wordCount(wanted) === 1) {
     const exact = anchorSpans(text, wanted);
     return exact.length === 1 && exact[0] ? { anchor: wanted, span: exact[0] } : null;
   }
@@ -134,14 +139,25 @@ function spellingIn(text: string, phrase: string): { anchor: string; span: Ancho
   return { anchor: text.slice(span.start, span.end), span };
 }
 
-/** Every route id the contract knows: its own routes, and every page it asks one to link to. */
-export function knownRouteIds(siteRoutes: readonly PageContentContractRoute[]): Set<string> {
-  return new Set(
-    siteRoutes.flatMap((route) => [
-      route.route_id,
-      ...route.internal_link_requirements.map((link) => link.target_route_id),
-    ]),
-  );
+/**
+ * Every route the contract knows, with its path: its own routes, and every page
+ * it asks one to link to, whose path it may not state.
+ */
+export function knownRoutes(
+  siteRoutes: readonly PageContentContractRoute[],
+): Map<string, string | undefined> {
+  const known = new Map<string, string | undefined>();
+  for (const link of siteRoutes.flatMap((route) => route.internal_link_requirements))
+    known.set(link.target_route_id, undefined);
+  for (const route of siteRoutes) known.set(route.route_id, route.path);
+  return known;
+}
+
+/** Contextual targets no copy can carry, because the page has no section of prose. */
+export function unplaceableTargets(contractRoute: PageContentContractRoute): string[] {
+  return contractRoute.sections.some(carriesContextualLinks)
+    ? []
+    : contextualTargets(contractRoute);
 }
 
 export interface ContextualLinkBinding {
@@ -195,8 +211,8 @@ export function bindContextualLinks(
 }
 
 /**
- * What is wrong with a draft's links, as repair evidence. Empty for a contract
- * without placements whose anchors all say something.
+ * What is wrong with a draft's links, as repair evidence. Always empty for a
+ * contract that states no placement.
  */
 export function contextualLinkFindings(
   route: StructuredContentRoute,
@@ -207,11 +223,11 @@ export function contextualLinkFindings(
   const purposeOf = new Map(
     contractRoute.internal_link_requirements.map((link) => [link.target_route_id, link.purpose]),
   );
-  const pathOf = new Map(siteRoutes.map((candidate) => [candidate.route_id, candidate.path]));
+  const site = knownRoutes(siteRoutes);
   const findings = unbound.map(
     (target) =>
       `CONTEXTUAL_LINK: the body copy never names route ${JSON.stringify(target)} ` +
-      `(${pathOf.get(target) ?? "unknown path"}; ${purposeOf.get(target) ?? ""}). In one paragraph or list item ` +
+      `(${site.get(target) ?? "unknown path"}; ${purposeOf.get(target) ?? ""}). In one paragraph or list item ` +
       `of a section that is not a form, a call to action or the FAQ, write a natural sentence that names that ` +
       `page's subject once in at most ${AUTHORED_ANCHOR_TEXT_MAX_WORDS} words, and give exactly those words as ` +
       `the anchor_text of its internal_links entry`,
@@ -219,7 +235,7 @@ export function contextualLinkFindings(
   const generic = internalLinkFaults({
     route: { ...route, contextual_links: links },
     requirements: contractRoute.internal_link_requirements,
-    route_ids: knownRouteIds(siteRoutes),
+    site,
   }).filter((fault) => fault.code === "GENERIC_ANCHOR");
   for (const fault of generic) {
     findings.push(
@@ -242,22 +258,26 @@ export function withContextualLinks(
 
 /**
  * Remove links no page can keep: to itself, to a route the site does not have,
- * or to a target already listed. Removal only; the first usable entry of a
- * repeated target stays.
+ * or to a target already listed. Removal only. Of a repeated target, the entry
+ * whose words the copy says stays, then one that names its page, then the first.
  */
 export function dropImpossibleLinks(
   route: StructuredContentRoute,
-  siteRouteIds: ReadonlySet<string>,
+  site: ReadonlyMap<string, string | undefined>,
 ): StructuredContentRoute {
+  const copy = route.sections.flatMap((section) =>
+    section.blocks.flatMap((block) => ("items" in block ? block.items : [block.text])),
+  );
+  const worth = (anchor: string): number => {
+    if (!usableAnchor(anchor)) return 0;
+    return copy.some((text) => spellingIn(text, anchor) !== null) ? 2 : 1;
+  };
   const kept = new Map<string, StructuredContentRoute["internal_links"][number]>();
   for (const link of route.internal_links) {
     const target = link.target_route_id;
-    if (target === route.route_id || !siteRouteIds.has(target)) continue;
+    if (target === route.route_id || !site.has(target)) continue;
     const earlier = kept.get(target);
-    if (
-      earlier === undefined ||
-      (isGenericAnchorText(earlier.anchor_text) && !isGenericAnchorText(link.anchor_text))
-    )
+    if (earlier === undefined || worth(link.anchor_text) > worth(earlier.anchor_text))
       kept.set(target, link);
   }
   return { ...route, internal_links: [...kept.values()] };

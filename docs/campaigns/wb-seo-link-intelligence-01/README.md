@@ -7,7 +7,7 @@ SEO-Bot decides which pages link to which. Website-Bot compiles those links. SEO
 1. This campaign may merge Website-Bot #524, #525 and #526. #527 is not covered.
 2. The Website-Bot template change follows those merges, from `main`.
 3. Step branches are allowed. This campaign's own pull requests are not merged by the agent.
-4. This campaign takes bot-interop 1.11.0.
+4. This campaign takes bot-interop 1.11.0, and the other sessions build on it or take the next version. Superseded by events: the local-SEO session published 1.11.0 first (#249, 16:42 UTC). This campaign takes 1.12.0, on top of that branch, so neither session edits the other's work.
 
 ## File claims
 | Session | Holds |
@@ -20,7 +20,7 @@ SEO-Bot decides which pages link to which. Website-Bot compiles those links. SEO
 ## Slices
 | Slice | Repository | Content |
 |---|---|---|
-| S1 | SEO-Bot | bot-interop 1.11.0, the link plan, contextual placement (ADR-0024) |
+| S1 | SEO-Bot | bot-interop 1.12.0, stacked on #249: the link plan, contextual placement (ADR-0024) |
 | S2 | SEO-Bot | live link graph, link-gap proposals, search submission readiness |
 | W1 | Website-Bot | the same contract, admission and compiled-site link checks |
 | W2 | Website-Bot | links rendered inside body copy; turns on `link_placements` |

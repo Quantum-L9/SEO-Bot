@@ -98,7 +98,7 @@
       "consumers": ["Website-Bot", "SEO-Bot"],
       "additive_surfaces": {
         "internal_links.placement": {
-          "added": "wb-seo-link-intelligence-01 (bot-interop 1.11.0)",
+          "added": "wb-seo-link-intelligence-01 (bot-interop 1.12.0)",
           "owner": "SEO-Bot",
           "note": "Where a planned link belongs: contextual (inside the body copy) or related (the page's list of links). Written only when the request route states link_placements. Website-Bot copies it to the page-content contract's internal_link_requirements."
         }
@@ -124,7 +124,7 @@
       "consumers": ["Website-Bot"],
       "additive_surfaces": {
         "contextual_links": {
-          "added": "wb-seo-link-intelligence-01 (bot-interop 1.11.0)",
+          "added": "wb-seo-link-intelligence-01 (bot-interop 1.12.0)",
           "owner": "SEO-Bot",
           "rule_source": "packages/bot-interop/src/internal-links.ts",
           "note": "Links inside body copy, each naming the section, block and words that become the link. Block text is verbatim. Website-Bot renders the anchor in that place and never chooses a target or an anchor."

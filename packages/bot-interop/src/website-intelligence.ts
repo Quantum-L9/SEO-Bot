@@ -96,11 +96,22 @@ export interface IntelligenceArtifact<TType extends IntelligenceArtifactType, TP
 export const RESEARCH_CONTEXT_SCHEMA = "l9.research-context/v1" as const;
 
 /**
- * How the client serves its market. Local, contractor and near-me query
- * expansions run only for `local` and `regional`. It is declared by the
- * caller and never inferred from the market niche string.
+ * How the client serves its market. It is declared by the caller and never
+ * inferred from the market niche string.
+ *
+ * `state_based` (1.11.0): the client serves whole states, as a licensed insurer
+ * does. The place matters to a search for it, but it is neither a contractor nor
+ * "near me", so those query expansions run only for `local` and `regional`.
  */
-export type ServiceAreaModel = "local" | "regional" | "national" | "remote_first";
+export const SERVICE_AREA_MODELS = [
+  "local",
+  "regional",
+  "state_based",
+  "national",
+  "remote_first",
+] as const;
+
+export type ServiceAreaModel = (typeof SERVICE_AREA_MODELS)[number];
 
 /**
  * Optional competitive-landscape request field. When present, research seeds
@@ -437,7 +448,7 @@ export interface SEOContentBlueprintRoute {
   internal_links: Array<{
     target_route_id: string;
     purpose: string;
-    /** 1.11.0, additive: where the link belongs. Absent when the requester stated no placements. */
+    /** 1.12.0, additive: where the link belongs. Absent when the requester stated no placements. */
     placement?: LinkPlacement;
   }>;
   aeo_geo: {
@@ -556,7 +567,7 @@ export interface PageContentContractRoute {
   internal_link_requirements: Array<{
     target_route_id: string;
     purpose: string;
-    /** 1.11.0, additive: copied from the blueprint. `contextual` must be met in the body copy. */
+    /** 1.12.0, additive: copied from the blueprint. `contextual` must be met in the body copy. */
     placement?: LinkPlacement;
   }>;
   forbidden_claims: string[];
@@ -661,7 +672,7 @@ export interface StructuredContentRoute {
     anchor_text: string;
   }>;
   /**
-   * 1.11.0, additive: links inside the body copy. Each names the block that says
+   * 1.12.0, additive: links inside the body copy. Each names the block that says
    * its anchor. The block text stays verbatim; Website-Bot links the words.
    */
   contextual_links?: ContextualLink[];

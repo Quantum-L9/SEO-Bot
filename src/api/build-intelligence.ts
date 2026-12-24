@@ -48,6 +48,7 @@ import {
   type PageContentContractArtifact,
   RESEARCH_CONTEXT_SCHEMA,
   type SEOContentBlueprintArtifact,
+  SERVICE_AREA_MODELS,
   type VerifiedBusinessFact,
   type WebsiteIntelligenceArtifact,
 } from "@quantum-l9/bot-interop";
@@ -217,7 +218,7 @@ const researchContextSchema = z
           .strict(),
       )
       .max(100),
-    service_area_model: z.enum(["local", "regional", "national", "remote_first"]).optional(),
+    service_area_model: z.enum(SERVICE_AREA_MODELS).optional(),
   })
   .strict();
 
@@ -303,7 +304,7 @@ const routeIdentitySchema = z
           ctx.addIssue({ code: "custom", message });
         }
       }),
-    // bot-interop 1.11.0. `link_placements` says where this route can present a
+    // bot-interop 1.12.0. `link_placements` says where this route can present a
     // link: without it no link is asked for inside the copy.
     link_placements: z
       .array(z.enum(LINK_PLACEMENTS))

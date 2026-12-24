@@ -668,6 +668,7 @@ describe("build-intelligence — seo-content-blueprint admits only verified busi
       { link_placements: ["footer"] },
       { link_placements: ["related", "related"] },
       { link_placements: "related" },
+      { link_placements: ["contextual"] },
       { indexable: "yes" },
     ])
       expect((await send(refused)).statusCode, JSON.stringify(refused)).toBe(400);

@@ -9,6 +9,9 @@
  * The producer runs whole; only the model is a double. No network.
  */
 
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type ArtifactRef,
   internalLinkFaults,
@@ -24,11 +27,16 @@ import {
   bindContextualLinks,
   contextualLinkFindings,
   dropImpossibleLinks,
+  knownRoutes,
 } from "../../src/build-intelligence/contextual-links.js";
 import {
   ContentRequirementUnsatisfiedError,
   createStructuredContentPackageWithEvidence,
 } from "../../src/build-intelligence/structured-content.js";
+import {
+  fileStructuredContentResumeStore,
+  type StructuredContentResumeStore,
+} from "../../src/build-intelligence/structured-content-resume.js";
 import type { LlmService } from "../../src/services/llm.js";
 
 vi.mock("../../src/core/logger.js", () => ({
@@ -190,6 +198,40 @@ describe("bindContextualLinks", () => {
     expect(bindContextualLinks(generic, LINKED, SITE).unbound).toEqual(["pier-repair"]);
   });
 
+  it("never links an ordinary word that happens to be a page's name", () => {
+    for (const [path, topic, copy] of [
+      ["/about", "company", "Tell us about your dock before the first visit."],
+      ["/work", "projects", "Crews work from a barge when the tide allows it."],
+      ["/contact", "support", "You have one contact on site and we support your crew."],
+    ] as const) {
+      const target = contractRoute("t", path, `${topic} page of the firm`);
+      target.search_context.topics = [topic];
+      const from = contractRoute("home", "/", "dock planning help", [
+        { target_route_id: "t", placement: "contextual" },
+      ]);
+      const route = draft(copy);
+      for (const anchor of ["Read more", path.slice(1).replace(/^./, (c) => c.toUpperCase())]) {
+        route.internal_links = [{ target_route_id: "t", anchor_text: anchor }];
+        expect(
+          bindContextualLinks(route, from, [from, target]).unbound,
+          `${copy} ${anchor}`,
+        ).toEqual(["t"]);
+      }
+    }
+  });
+
+  it("never links the FAQ", () => {
+    const withFaq = structuredClone(LINKED);
+    const body = withFaq.sections[1];
+    if (body) {
+      body.component_class = "faq";
+      body.slots = ["faq"];
+    }
+    expect(bindContextualLinks(draft(NAMES_TARGET), withFaq, [withFaq, TARGET]).unbound).toEqual([
+      "pier-repair",
+    ]);
+  });
+
   it("gives two targets separate words", () => {
     const route = contractRoute("home", "/", "dock planning help", [
       { target_route_id: "pier-repair", placement: "contextual" },
@@ -204,7 +246,7 @@ describe("bindContextualLinks", () => {
       internalLinkFaults({
         route: { ...copy, contextual_links: links },
         requirements: route.internal_link_requirements,
-        route_ids: new Set(site.map((entry) => entry.route_id)),
+        site: knownRoutes(site),
       }),
     ).toEqual([]);
   });
@@ -230,14 +272,27 @@ describe("dropImpossibleLinks", () => {
       { target_route_id: "pier-repair", anchor_text: "Learn more" },
       { target_route_id: "pier-repair", anchor_text: "pier repair" },
     ];
-    expect(dropImpossibleLinks(route, new Set(["home", "pier-repair"])).internal_links).toEqual([
+    const site = knownRoutes(SITE);
+    expect(dropImpossibleLinks(route, site).internal_links).toEqual([
       { target_route_id: "pier-repair", anchor_text: "pier repair" },
+    ]);
+    // Both say something; the copy says only one of them.
+    route.internal_links = [
+      { target_route_id: "pier-repair", anchor_text: "Repairing piers" },
+      { target_route_id: "pier-repair", anchor_text: "boards have gone soft" },
+    ];
+    expect(dropImpossibleLinks(route, site).internal_links).toEqual([
+      { target_route_id: "pier-repair", anchor_text: "boards have gone soft" },
     ]);
   });
 });
 
 /** Runs the producer with a model that replies with `replies` for the home page, in order. */
-async function produce(replies: StructuredContentRoute[], site = SITE) {
+async function produce(
+  replies: StructuredContentRoute[],
+  site = SITE,
+  resume: StructuredContentResumeStore | false = false,
+) {
   const prompts: string[] = [];
   const llm = {
     async executePolicyJson(
@@ -280,7 +335,7 @@ async function produce(replies: StructuredContentRoute[], site = SITE) {
   });
   const result = await createStructuredContentPackageWithEvidence(
     { client_id: "harbor", build_id: "b1", page_content_contract: contract },
-    { llm },
+    { llm, resume },
   );
   return { ...result, prompts };
 }
@@ -322,16 +377,80 @@ describe("a contextual requirement in the content producer", () => {
     );
   });
 
-  it("repairs an anchor that says nothing about its page", async () => {
-    const plain = contractRoute("home", "/", "dock planning help", [
-      { target_route_id: "pier-repair" },
+  it("repairs an anchor that says nothing about its page, and warns the writer first", async () => {
+    const listed = contractRoute("home", "/", "dock planning help", [
+      { target_route_id: "pier-repair", placement: "related" },
     ]);
     const { artifact, prompts } = await produce(
       [draft(NAMES_TARGET, "Learn more"), draft(NAMES_TARGET)],
+      [listed, TARGET],
+    );
+    expect(prompts[0]).toContain("says what that page is about");
+    expect(prompts[1]).toContain("GENERIC_ANCHOR: ");
+    expect(artifact.payload.routes[0]).not.toHaveProperty("contextual_links");
+  });
+
+  it("judges a contract without placements as before: same prompt, no repair, same package", async () => {
+    const plain = contractRoute("home", "/", "dock planning help", [
+      { target_route_id: "pier-repair" },
+    ]);
+    const { artifact, prompts, evidence } = await produce(
+      [draft(NAMES_NOTHING, "Our services")],
       [plain, TARGET],
     );
-    expect(prompts[1]).toContain("GENERIC_ANCHOR: ");
-    // No placement in the contract: the package looks as it did before 1.11.0.
+    expect(evidence.repair_attempts).toBe(0);
+    expect(prompts[0]).not.toContain("says what that page is about");
     expect(artifact.payload.routes[0]).not.toHaveProperty("contextual_links");
+    expect(artifact.payload.routes[0]?.internal_links[0]?.anchor_text).toBe("Our services");
+  });
+
+  it("refuses, before any model call, a contextual link on a page without prose", async () => {
+    const form = contractRoute("home", "/", "dock planning help", [
+      { target_route_id: "pier-repair", placement: "contextual" },
+    ]);
+    form.sections = form.sections.filter((section) => section.section_id === "ask");
+    const error = await produce([draft(NAMES_TARGET)], [form, TARGET]).catch((caught) => caught);
+    expect(String(error)).toContain("a contextual link needs a section of prose");
+  });
+
+  it("freezes no section in the repair, whatever the target's purpose says", async () => {
+    const worded = structuredClone(LINKED);
+    for (const link of worded.internal_link_requirements)
+      link.purpose = 'The main internal link of section "hero", see metadata. for more';
+    const { prompts } = await produce(
+      [draft(NAMES_NOTHING), draft(NAMES_TARGET)],
+      [worded, TARGET],
+    );
+    expect(prompts[1]).toContain("CONTEXTUAL_LINK: ");
+    expect(prompts[1]).not.toContain("sections_to_change");
+  });
+
+  it("locates the links again in a stored route, and regenerates one that lost its words", async () => {
+    const files = fileStructuredContentResumeStore(mkdtempSync(join(tmpdir(), "links-resume-")));
+    const kept: StructuredContentResumeStore = {
+      load: (lookup, now) => files.load(lookup, now),
+      save: (input, now) => files.save(input, now),
+      sweepExpired: (now) => files.sweepExpired(now),
+      // As if the first request had failed after its routes were accepted.
+      clear: () => undefined,
+    };
+    const first = await produce([draft(NAMES_TARGET)], SITE, kept);
+    const second = await produce([draft(NAMES_TARGET)], SITE, kept);
+    expect(second.prompts).toEqual([]);
+    expect(second.artifact.payload.routes[0]?.contextual_links).toEqual(
+      first.artifact.payload.routes[0]?.contextual_links,
+    );
+
+    const edited: StructuredContentResumeStore = {
+      ...kept,
+      load: (lookup, now) => {
+        const loaded = files.load(lookup, now);
+        if (loaded.record?.route_id === "home") loaded.record.route = draft(NAMES_NOTHING);
+        return loaded;
+      },
+    };
+    const third = await produce([draft(NAMES_TARGET)], SITE, edited);
+    expect(third.prompts).toHaveLength(1);
+    expect(third.artifact.payload.routes[0]?.contextual_links).toHaveLength(1);
   });
 });

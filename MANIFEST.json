@@ -1182,6 +1182,15 @@
       "source_of_generation": null
     },
     {
+      "path": "packages/bot-interop/src/geography.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "packages/bot-interop/src/handoff.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
@@ -1282,6 +1291,15 @@
     },
     {
       "path": "packages/bot-interop/tests/converged-rules.test.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "Vendored local packages consumed as file: dependencies",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "packages/bot-interop/tests/geography.test.ts",
       "owner": "seo-bot-runtime",
       "purpose": "Vendored local packages consumed as file: dependencies",
       "classification": "runtime",
@@ -4458,6 +4476,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/api/register-geography.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/api/register-monitoring.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -6402,5 +6429,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "2a7ae65485fd308fd804305ae1294a4f8b1fd318f08ec6b5056e7681a26aa997"
+  "inventory_digest": "c82a61522a821891812622efd7f2ad0d05514acd283a8f452e3ac1a140460f1f"
 }
