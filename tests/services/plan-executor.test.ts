@@ -458,6 +458,7 @@ describe("inferActionType", () => {
     expect(inferActionType("Add a meta title that mentions internal links")).toBe(
       "meta_title_update",
     );
+    expect(inferActionType("Add FAQ content and internal links")).toBe("faq_content_update");
     expect(inferActionType("Review internal link depth")).toBe("internal_link_add");
   });
 });

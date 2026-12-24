@@ -255,6 +255,10 @@ export async function executeSurpassPlans(job: Job): Promise<void> {
   }
 }
 
+/** A verb, then internal links as its object: "add 3 contextual internal links to …". */
+const LEADS_WITH_INTERNAL_LINKS =
+  /^\W*(?:add|build|create|include|insert|place)\s+(?:(?!and\b|with\b|that\b|for\b|about\b)[\w-]+\s+){0,3}internal links?\b/;
+
 /**
  * Infer the execution-policy action type from a free-text action description.
  * Maps common patterns to ACTION_TAXONOMY keys.
@@ -263,8 +267,7 @@ export function inferActionType(actionText: string): string {
   const lower = actionText.toLowerCase();
   // What the instruction opens with is what it asks for. The page it names ("… to the
   // content page", "… from the FAQ") must not decide the type.
-  if (/^\W*(?:add|build|create|include|insert|place)\b[\w\s-]{0,30}\binternal links?\b/.test(lower))
-    return "internal_link_add";
+  if (LEADS_WITH_INTERNAL_LINKS.test(lower)) return "internal_link_add";
   if (lower.includes("meta title") || lower.includes("title tag")) return "meta_title_update";
   if (lower.includes("meta description") || lower.includes("description"))
     return "meta_description_update";
