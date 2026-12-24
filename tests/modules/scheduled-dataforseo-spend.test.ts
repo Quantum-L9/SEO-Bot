@@ -627,6 +627,25 @@ describe("search market of a scheduled check", () => {
     expect(others).toHaveLength(32);
   });
 
+  it("measures every declared state for a client with one keyword, still one call a day", async () => {
+    const days: string[] = [];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    for (let day = 1; day <= 32; day++) {
+      vi.setSystemTime(new Date(Date.UTC(2026, 11, day)));
+      state.post.mockClear();
+      await run("serp:check-rankings", {
+        targetKeywords: keywords(["k1"]),
+        geography: nineStates,
+      });
+      expect(sent()).toHaveLength(1);
+      days.push(...sent());
+    }
+    vi.useRealTimers();
+    expect(new Set(days).size).toBe(9);
+    // Three days in four stay with the primary market.
+    expect(days.filter((pair) => pair === "k1 @ Tennessee")).toHaveLength(24);
+  });
+
   it("holds the cap on keyword-market pairs", async () => {
     state.config.SERP_MAX_KEYWORDS_PER_RUN = 2;
     await run("serp:check-rankings", {
