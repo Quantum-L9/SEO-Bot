@@ -225,15 +225,24 @@ const isVitalMetric = (value: string): value is VitalMetric =>
 const isDevice = (value: unknown): value is Exclude<VitalsDevice, "all"> =>
   value === "mobile" || value === "desktop" || value === "tablet";
 
-const first = (value: unknown, limit: number): string | undefined => {
+/**
+ * What a cause may look like. The project key is public, so anyone can send these
+ * texts, and they end up in alerts, proposals and model input. Anything that is not
+ * a plain selector, a plain address or a known timing part is dropped.
+ */
+const SELECTOR = /^[\w#.>:/[\]%-]{1,200}$/;
+const RESOURCE = /^https?:\/\/[\w.-]+(:\d+)?\/[\w./%~@+=,:-]{0,300}$/;
+const TIMING_PART = /^[a-z_]{1,40}$/;
+
+const first = (value: unknown, shape: RegExp): string | undefined => {
   const [text] = Array.isArray(value) ? value : [];
-  return typeof text === "string" && text !== "" ? text.slice(0, limit) : undefined;
+  return typeof text === "string" && shape.test(text) ? text : undefined;
 };
 
 function causeOf(row: readonly unknown[]): VitalCause | undefined {
-  const element = first(row[5], 200);
-  const resource = first(row[6], 500);
-  const slowestPart = first(row[7], 40);
+  const element = first(row[5], SELECTOR);
+  const resource = first(row[6], RESOURCE);
+  const slowestPart = first(row[7], TIMING_PART);
   if (!element && !resource && !slowestPart) return undefined;
   return {
     ...(element ? { element } : {}),
