@@ -11,6 +11,7 @@ import {
 } from "@quantum-l9/bot-interop";
 import { describe, expect, it } from "vitest";
 import {
+  clickLimit,
   MAX_CONTENT_DEPTH,
   MAX_CONTEXTUAL_LINKS_PER_PAGE,
   MAX_LINKS_PER_PAGE,
@@ -143,6 +144,7 @@ describe("planInternalLinks", () => {
     const { evidence } = planInternalLinks(site, requested(site));
     expect(evidence.gaps).toEqual([]);
     expect(evidence.after.orphans).toEqual([]);
+    expect(clickLimit(site.length)).toBe(MAX_CONTENT_DEPTH);
     for (const entry of evidence.after.pages) {
       expect(entry.content_depth).not.toBeNull();
       expect(entry.content_depth ?? 99).toBeLessThanOrEqual(MAX_CONTENT_DEPTH);
@@ -238,6 +240,114 @@ describe("planInternalLinks", () => {
       for (const entry of evidence.after.pages.filter((candidate) => candidate.indexable))
         expect(entry.content_depth ?? 99, label).toBeLessThanOrEqual(MAX_CONTENT_DEPTH);
     }
+  });
+
+  it("keeps the click limit on full sites, where one repair must not undo another", () => {
+    // Low bits of this generator repeat quickly, so only the high ones are used.
+    let seed = 0;
+    const random = (limit: number): number => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor(seed / 65536) % limit;
+    };
+    const stages: Stage[] = ["informational", "commercial", "transactional"];
+    for (const [size, runs] of [
+      [14, 80],
+      [40, 30],
+      [90, 4],
+    ] as const) {
+      const limit = clickLimit(size);
+      for (let run = 0; run < runs; run += 1) {
+        // Run 3010 of 14 pages is the smallest site on which a repair once undid another.
+        seed = (3010 + run) * 7919 + size;
+        const paths = ["/", ...Array.from({ length: size - 1 }, (_, index) => `/p${index}`)];
+        const site = paths.map((path, index) =>
+          page(
+            path,
+            `topic${random(5)} w${index}`,
+            Array.from({ length: 6 }, () => paths[random(size)] ?? "/"),
+            { stage: stages[random(3)] ?? "informational" },
+          ),
+        );
+        const { routes, evidence } = planInternalLinks(site, requested(site));
+        const label = `${size} pages, run ${run}`;
+        expect(evidence.gaps, label).toEqual([]);
+        for (const entry of evidence.after.pages)
+          expect(entry.content_depth ?? 99, label).toBeLessThanOrEqual(limit);
+        // The record of changes is the difference between the proposals and the plan.
+        const planned = new Set(
+          routes.flatMap((route) =>
+            route.internal_links.map((link) => `${route.route_id} ${link.target_route_id}`),
+          ),
+        );
+        for (const change of evidence.added)
+          expect(planned.has(`${change.from} ${change.to}`), label).toBe(true);
+      }
+    }
+  });
+
+  it("allows more clicks only where four links a page cannot reach every page in three", () => {
+    expect([1, 42, 43, 170, 171].map(clickLimit)).toEqual([3, 3, 4, 4, 5]);
+  });
+
+  it("never takes away a page's only link, or its only path from home", () => {
+    // Every page is full. /only is linked from /a alone, and /a is the one page close to /new.
+    const site = [
+      page("/", "start here", ["/a", "/b", "/c", "/d"]),
+      page("/a", "garden pond care", ["/only", "/b", "/c", "/d"]),
+      page("/b", "roof tiles", ["/a", "/c", "/d", "/"]),
+      page("/c", "window glass", ["/a", "/b", "/d", "/"]),
+      page("/d", "door frames", ["/a", "/b", "/c", "/"]),
+      page("/only", "fish food", ["/a", "/b", "/c", "/d"]),
+      page("/new", "garden pond care winter", ["/a", "/b", "/c", "/d"]),
+    ];
+    const { routes, evidence } = planInternalLinks(site, requested(site));
+    const linking = (target: string) =>
+      routes
+        .filter((route) => route.internal_links.some((link) => link.target_route_id === target))
+        .map((route) => route.route_id);
+    // The closest page gives up a link another page also carries.
+    expect(linking("/new")).toEqual(["/a"]);
+    expect(linking("/only")).toEqual(["/a"]);
+    expect(evidence.gaps).toEqual([]);
+  });
+
+  it("starts from a home page that is kept out of search", () => {
+    const site = [page("/", "home"), page("/a", "one"), page("/b", "two"), page("/c", "three")];
+    const request = requested(site).map((route) =>
+      route.path === "/" ? { ...route, indexable: false } : route,
+    );
+    const { routes, evidence } = planInternalLinks(site, request);
+    expect(evidence.gaps).toEqual([]);
+    expect(evidence.after.unreachable).toEqual([]);
+    expect(routes[0]?.internal_links.length).toBeGreaterThan(0);
+  });
+
+  it("neither counts nor uses a page kept out of search as a linking page", () => {
+    // /hidden has the closest subject to both: it could link to /b, and is all that links to /c.
+    const site = [
+      page("/", "home", ["/a"]),
+      page("/a", "roof tiles"),
+      page("/hidden", "garden pond care", ["/c"]),
+      page("/b", "garden pond"),
+      page("/c", "garden pond fish"),
+    ];
+    const request = requested(site).map((route) =>
+      route.path === "/hidden" ? { ...route, indexable: false } : route,
+    );
+    const { evidence } = planInternalLinks(site, request);
+    expect(new Set(evidence.added.map((change) => change.to))).toEqual(new Set(["/b", "/c"]));
+    expect(evidence.added.map((change) => change.from)).not.toContain("/hidden");
+  });
+
+  it("links from the page whose subject is closest", () => {
+    const site = [
+      page("/", "home", ["/tiles", "/pond"]),
+      page("/tiles", "roof tile repair"),
+      page("/pond", "garden pond care"),
+      page("/fish", "garden pond fish care"),
+    ];
+    const { evidence } = planInternalLinks(site, requested(site));
+    expect(evidence.added.find((change) => change.to === "/fish")?.from).toBe("/pond");
   });
 
   it("handles a one-page site and a two-page site", () => {

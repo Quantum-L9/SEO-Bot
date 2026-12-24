@@ -18,11 +18,13 @@
  *  - every indexable page gets a link from another page's content, and
  *    commercial and transactional pages get two where the site is big enough;
  *  - every indexable page can be reached from home through content links within
- *    MAX_CONTENT_DEPTH clicks;
+ *    the site's click limit (`clickLimit`: three, and more only when four links
+ *    a page cannot reach that many pages in three);
  *  - an added link comes from the page whose subject is closest to the target,
  *    measured with the same terms the duplication gate uses.
  *
- * What cannot be satisfied is reported as a gap, never hidden.
+ * Gaps are read from the finished graph, so what could not be satisfied, or was
+ * undone by a later step, is reported and never hidden.
  */
 
 import {
@@ -38,12 +40,28 @@ import { informationCoverage, queryTerms } from "./content-duplication.js";
 export const MAX_LINKS_PER_PAGE = 4;
 /** Of those, how many sit inside the body copy. */
 export const MAX_CONTEXTUAL_LINKS_PER_PAGE = 2;
-/** Clicks from home, through content links, within which every page is reachable. */
+/** Clicks from home, through content links, within which every page of a normal site is reachable. */
 export const MAX_CONTENT_DEPTH = 3;
 /** A commercial or transactional page wants this many linking pages, site size permitting. */
 const PRIORITY_INBOUND = 2;
 /** Below this many indexable pages, one linking page is enough for every page. */
 const PRIORITY_INBOUND_MIN_PAGES = 4;
+
+/**
+ * The click limit for a site of this many pages. MAX_LINKS_PER_PAGE links reach
+ * at most 1 + 4 + 16 + 64 = 85 pages in three clicks, and only if no page is
+ * linked twice. The limit is the smallest one whose tree could hold twice the
+ * site, which leaves room for links chosen by subject.
+ */
+export function clickLimit(pageCount: number): number {
+  let limit = 1;
+  let reachable = 1 + MAX_LINKS_PER_PAGE;
+  while (limit < MAX_CONTENT_DEPTH || reachable < 2 * pageCount) {
+    limit += 1;
+    reachable += MAX_LINKS_PER_PAGE ** limit;
+  }
+  return limit;
+}
 
 type Link = SEOContentBlueprintRoute["internal_links"][number];
 
@@ -57,7 +75,9 @@ export interface InternalLinkChange {
 export interface InternalLinkPlanEvidence {
   before: LinkGraphReport;
   after: LinkGraphReport;
+  /** Links in the plan that the model did not propose. */
   added: InternalLinkChange[];
+  /** Proposals that are not in the plan. */
   removed: InternalLinkChange[];
   /** Pages the plan could not serve, each with the reason. */
   gaps: Array<{ route_id: string; reason: string }>;
@@ -127,7 +147,6 @@ export function planInternalLinks(
   const requestById = new Map(requested.map((route) => [route.route_id, route]));
   const added: InternalLinkChange[] = [];
   const removed: InternalLinkChange[] = [];
-  const gaps: InternalLinkPlanEvidence["gaps"] = [];
 
   const pages = routes.map((route, index): PlannedPage => {
     const request = requestById.get(route.route_id);
@@ -152,28 +171,29 @@ export function planInternalLinks(
 
   for (const page of pages) keepProposals(page, byId, removed);
 
-  const inbound = (target: PlannedPage): number =>
-    pages.filter((page) => page.indexable && linksTo(page, target)).length;
   const indexable = pages.filter((page) => page.indexable);
+  // Every visit can start at home, so its links count even on a site that hides it from search.
+  const sources = pages.filter((page) => page.indexable || page.route.path === "/");
+  const limit = clickLimit(indexable.length);
+  const inbound = (target: PlannedPage): number =>
+    sources.filter((page) => linksTo(page, target)).length;
   const wanted = (page: PlannedPage): number => {
     if (page.route.path === "/") return 0;
     const target =
       isPriority(page) && indexable.length >= PRIORITY_INBOUND_MIN_PAGES ? PRIORITY_INBOUND : 1;
-    return Math.min(target, indexable.length - 1);
+    return Math.min(target, sources.filter((source) => source !== page).length);
   };
 
   const add = (source: PlannedPage, target: PlannedPage, reason: string): void => {
-    source.links.push({
-      target_route_id: target.route.route_id,
-      purpose: `Next step for this reader: ${target.route.targets.primary_query}`,
-    });
+    source.links.push(linkTo(target));
     added.push({ from: source.route.route_id, to: target.route.route_id, reason });
   };
 
   /**
    * The best page among `candidates` to link to `target`, with room made if
    * needed. Room is made only by dropping a link whose target keeps the
-   * linking pages it wants without it, and never the last path to a page.
+   * linking pages it wants without it, and never one that a page needs to stay
+   * reachable or within the click limit.
    */
   const linkFrom = (
     candidates: readonly PlannedPage[],
@@ -181,7 +201,7 @@ export function planInternalLinks(
     reason: string,
   ): boolean => {
     const usable = candidates
-      .filter((page) => page !== target && page.indexable && !linksTo(page, target))
+      .filter((page) => page !== target && !linksTo(page, target))
       .sort(
         (left, right) =>
           relevance(right, target) - relevance(left, target) ||
@@ -194,20 +214,23 @@ export function planInternalLinks(
       add(open, target, reason);
       return true;
     }
+    const depths = contentDepths(pages);
     for (const page of usable) {
       const spare = [...page.links]
         .reverse()
         .map((link) => ({ link, page: byId.get(link.target_route_id) }))
         .filter((entry) => entry.page !== undefined && inbound(entry.page) > wanted(entry.page))
         .sort((a, b) => relevance(page, a.page!) - relevance(page, b.page!))
-        .find((entry) => !strands(pages, page, entry.link));
+        .find((entry) => !strands(pages, page, entry.link, target, depths, limit));
       if (!spare) continue;
+      const from = page.route.route_id;
+      const to = spare.link.target_route_id;
       page.links = page.links.filter((link) => link !== spare.link);
-      removed.push({
-        from: page.route.route_id,
-        to: spare.link.target_route_id,
-        reason: `made room for a link to ${target.route.route_id}`,
-      });
+      // A link this plan added and then took back never existed.
+      const own = added.findIndex((change) => change.from === from && change.to === to);
+      if (own === -1)
+        removed.push({ from, to, reason: `made room for a link to ${target.route.route_id}` });
+      else added.splice(own, 1);
       add(page, target, reason);
       return true;
     }
@@ -224,37 +247,54 @@ export function planInternalLinks(
   for (let round = 1; round <= PRIORITY_INBOUND; round += 1) {
     for (const target of order) {
       if (wanted(target) < round || inbound(target) >= round) continue;
-      const reason =
-        round === 1 ? "no other page linked to it" : "a page that sells or converts wants two";
-      if (!linkFrom(indexable, target, reason))
-        gaps.push({
-          route_id: target.route.route_id,
-          reason: `${reason}, and no page has room for another link`,
-        });
+      linkFrom(
+        sources,
+        target,
+        round === 1 ? "no other page linked to it" : "a page that sells or converts wants two",
+      );
     }
   }
 
-  // Reachable from home within MAX_CONTENT_DEPTH clicks. Each added link fixes
-  // at least the page it targets, so the loop ends.
+  // Within reach of home. A page once within the limit stays there (`strands`),
+  // so every added link leaves fewer pages outside it and the loop ends.
   const hasHome = pages.some((page) => page.route.path === "/");
+  const near = (page: PlannedPage, depths: ReadonlyMap<string, number>, within: number): boolean =>
+    (depths.get(page.route.route_id) ?? Number.POSITIVE_INFINITY) <= within;
+  for (let progress = hasHome; progress; ) {
+    progress = false;
+    for (const target of order) {
+      const depths = contentDepths(pages);
+      if (near(target, depths, limit)) continue;
+      const linked = linkFrom(
+        sources.filter((page) => near(page, depths, limit - 1)),
+        target,
+        `not reachable from home within ${limit} clicks`,
+      );
+      progress ||= linked;
+    }
+  }
+
+  const depths = contentDepths(pages);
+  const gaps: InternalLinkPlanEvidence["gaps"] = [];
   if (!hasHome && pages.length > 1)
     gaps.push({
       route_id: "/",
       reason: "the site has no home page, so click depth is not planned",
     });
-  for (const target of hasHome ? order : []) {
-    const depths = contentDepths(pages);
-    const depth = depths.get(target.route.route_id);
-    if (target.route.path === "/" || (depth !== undefined && depth <= MAX_CONTENT_DEPTH)) continue;
-    const near = indexable.filter((page) => {
-      const at = depths.get(page.route.route_id);
-      return at !== undefined && at < MAX_CONTENT_DEPTH;
-    });
-    const reason = `not reachable from home within ${MAX_CONTENT_DEPTH} clicks`;
-    if (!linkFrom(near, target, reason))
+  for (const page of order) {
+    const { route_id } = page.route;
+    const links = inbound(page);
+    if (links < wanted(page))
       gaps.push({
-        route_id: target.route.route_id,
-        reason: `${reason}, and no page near home has room for another link`,
+        route_id,
+        reason: `${links} page(s) link to it and it wants ${wanted(page)}; no page has room`,
+      });
+    if (hasHome && !near(page, depths, limit))
+      gaps.push({
+        route_id,
+        reason:
+          `${depths.has(route_id) ? `${depths.get(route_id)} clicks from home` : "not reachable from home"}` +
+          `; the limit is ${limit}, and no page near home has room for a link to it`,
       });
   }
 
@@ -300,13 +340,33 @@ function contentDepths(pages: readonly PlannedPage[]): Map<string, number> {
   );
 }
 
-/** Whether removing one link leaves a page that was reachable from home without a path. */
-function strands(pages: readonly PlannedPage[], from: PlannedPage, dropped: Link): boolean {
-  const without = graphOf(pages, (page) =>
-    page === from ? page.links.filter((link) => link !== dropped) : page.links,
+function linkTo(target: PlannedPage): Link {
+  return {
+    target_route_id: target.route.route_id,
+    purpose: `Next step for this reader: ${target.route.targets.primary_query}`,
+  };
+}
+
+/**
+ * Whether swapping one link for a link to `target` takes a page's path from
+ * home away, or puts a page that is within the click limit outside it.
+ */
+function strands(
+  pages: readonly PlannedPage[],
+  from: PlannedPage,
+  dropped: Link,
+  target: PlannedPage,
+  depths: ReadonlyMap<string, number>,
+  limit: number,
+): boolean {
+  const after = graphOf(pages, (page) =>
+    page === from ? [...page.links.filter((link) => link !== dropped), linkTo(target)] : page.links,
   );
-  const reached = contentDepths(pages);
-  return without.unreachable.some((id) => reached.has(id));
+  return after.pages.some((page) => {
+    const before = depths.get(page.route_id);
+    if (before === undefined || !page.indexable) return false;
+    return page.content_depth === null || (before <= limit && page.content_depth > limit);
+  });
 }
 
 /**

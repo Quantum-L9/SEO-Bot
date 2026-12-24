@@ -76,7 +76,8 @@ import {
 import {
   contextualLinkFindings,
   dropImpossibleLinks,
-  knownRouteIds,
+  knownRoutes,
+  unplaceableTargets,
   withContextualLinks,
 } from "./contextual-links.js";
 import { type BuildIntelligenceLlm, getDeepSeekBuildIntelligenceLlm } from "./deepseek-llm.js";
@@ -1135,6 +1136,8 @@ function sectionsToChange(
   const checklist = routeRequirementChecklist(contractRoute);
   const named = new Set<string>();
   for (const failure of failures) {
+    // Any section may gain the sentence, whatever the target's purpose text happens to say.
+    if (failure.startsWith("CONTEXTUAL_LINK: ")) return {};
     const located = new Set<string>();
     for (const item of repairEvidence([failure], checklist)) {
       for (const id of item.section_ids) located.add(id);
@@ -1294,6 +1297,16 @@ function assertContractUsable(request: StructuredContentRequest): void {
     throw new PageContentContractInvalidError(
       `CONTENT_REQUIREMENT_CONTRADICTION: ${conflicts.length} requirement(s) no copy can satisfy: ` +
         conflicts.map(describeRequirementConflict).join("; "),
+    );
+  }
+  // The same for a link in the copy of a page that has no copy to put it in.
+  const unplaceable = routes.flatMap((route) =>
+    unplaceableTargets(route).map((target) => `"${route.route_id}" to "${target}"`),
+  );
+  if (unplaceable.length > 0) {
+    throw new PageContentContractInvalidError(
+      "CONTENT_REQUIREMENT_CONTRADICTION: a contextual link needs a section of prose, and the " +
+        `route has only forms, calls to action or FAQs: ${unplaceable.join("; ")}`,
     );
   }
 }
@@ -1506,7 +1519,7 @@ async function generateRoute(
     validate: (value) =>
       dropImpossibleLinks(
         reconcileStructuredRoute(value, contractRoute),
-        knownRouteIds(request.page_content_contract.payload.routes),
+        knownRoutes(request.page_content_contract.payload.routes),
       ),
   });
 }
@@ -1639,7 +1652,10 @@ export function renderRequirementChecklist(
   route_instructions.push(...factPlacement);
   if (checklist.internal_link_targets.length > 0) {
     route_instructions.push(
-      `Include an internal link to each of these route ids: ${quoteList(checklist.internal_link_targets)}.`,
+      `Include an internal link to each of these route ids: ${quoteList(checklist.internal_link_targets)}.` +
+        (checklist.descriptive_anchors
+          ? ' Each anchor_text says what that page is about; never write "click here", "learn more" or "our services" alone.'
+          : ""),
     );
   }
   for (const link of checklist.contextual_links) {

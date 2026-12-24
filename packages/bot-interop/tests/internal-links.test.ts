@@ -12,7 +12,12 @@ import {
   type StructuredContentRoute,
 } from "../src/index.js";
 
-const ROUTES = new Set(["home", "crm", "revops", "contact"]);
+const SITE = new Map([
+  ["home", "/"],
+  ["crm", "/crm"],
+  ["revops", "/revops"],
+  ["contact", "/contact"],
+]);
 
 function route(over: Partial<StructuredContentRoute> = {}): StructuredContentRoute {
   return {
@@ -48,10 +53,7 @@ const inCopy = (over: Partial<ContextualLink> = {}): ContextualLink => ({
 const codes = (
   content: StructuredContentRoute,
   requirements: Parameters<typeof internalLinkFaults>[0]["requirements"],
-) =>
-  internalLinkFaults({ route: content, requirements, route_ids: ROUTES }).map(
-    (fault) => fault.code,
-  );
+) => internalLinkFaults({ route: content, requirements, site: SITE }).map((fault) => fault.code);
 
 const CONTEXTUAL_CRM = [{ target_route_id: "crm", placement: "contextual" }] as const;
 
@@ -61,10 +63,14 @@ test("link_placements is optional and holds each placement once", () => {
   assert.equal(linkPlacementsErrors("related").length, 1);
   assert.deepEqual(linkPlacementsErrors(["footer"]), [
     "link_placements[0] is not a link placement: footer",
+    "link_placements must include related",
   ]);
   assert.deepEqual(linkPlacementsErrors(["related", "related"]), [
     "link_placements[1] repeats related",
   ]);
+  // A link that does not fit in the copy needs the page's list.
+  for (const without of [[], ["contextual"]])
+    assert.deepEqual(linkPlacementsErrors(without), ["link_placements must include related"]);
 });
 
 test("a generic or blank anchor is recognized whole, never inside a phrase", () => {
@@ -81,6 +87,10 @@ test("an anchor is found as whole words, exactly as written", () => {
   assert.equal(anchorSpans("RevOps, then RevOps", "RevOps").length, 2);
   assert.deepEqual(anchorSpans("anything", " "), []);
   assert.deepEqual(anchorSpans("Café crème", "Café"), [{ start: 0, end: 4 }]);
+  // An accent written as its own character, and a part of a hyphenated word.
+  assert.deepEqual(anchorSpans("the cafe\u0301 opens", "cafe"), []);
+  assert.deepEqual(anchorSpans("a non-CRM-based tool", "CRM"), []);
+  assert.equal(anchorSpans("our CRM - and more", "CRM").length, 1);
 });
 
 test("a contextual requirement is met only by a link in the copy", () => {
@@ -146,6 +156,26 @@ test("a contract without placements is judged by its required targets only", () 
   assert.deepEqual(codes(route({ internal_links: [] }), [{ target_route_id: "crm" }]), [
     "MISSING_REQUIRED_LINK",
   ]);
+  // Anchors that passed before 1.12.0 still pass.
+  const generic = route({
+    internal_links: [{ target_route_id: "crm", anchor_text: "Learn more" }],
+  });
+  assert.deepEqual(codes(generic, [{ target_route_id: "crm" }]), []);
+});
+
+test("a page's own name is never a generic anchor for it", () => {
+  const judge = (anchor_text: string, path: string) =>
+    internalLinkFaults({
+      route: route({ internal_links: [{ target_route_id: "s", anchor_text }] }),
+      requirements: [{ target_route_id: "s", placement: "related" }],
+      site: new Map([
+        ["home", "/"],
+        ["s", path],
+      ]),
+    }).map((fault) => fault.code);
+  assert.deepEqual(judge("Our services", "/services/"), []);
+  assert.deepEqual(judge("Our services", "/pricing"), ["GENERIC_ANCHOR"]);
+  assert.deepEqual(judge("", "/services"), ["GENERIC_ANCHOR"]);
 });
 
 const NODES: LinkGraphNode[] = [

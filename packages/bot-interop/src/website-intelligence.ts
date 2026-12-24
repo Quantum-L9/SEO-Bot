@@ -437,7 +437,7 @@ export interface SEOContentBlueprintRoute {
   internal_links: Array<{
     target_route_id: string;
     purpose: string;
-    /** 1.11.0, additive: where the link belongs. Absent when the requester stated no placements. */
+    /** 1.12.0, additive: where the link belongs. Absent when the requester stated no placements. */
     placement?: LinkPlacement;
   }>;
   aeo_geo: {
@@ -556,7 +556,7 @@ export interface PageContentContractRoute {
   internal_link_requirements: Array<{
     target_route_id: string;
     purpose: string;
-    /** 1.11.0, additive: copied from the blueprint. `contextual` must be met in the body copy. */
+    /** 1.12.0, additive: copied from the blueprint. `contextual` must be met in the body copy. */
     placement?: LinkPlacement;
   }>;
   forbidden_claims: string[];
@@ -661,7 +661,7 @@ export interface StructuredContentRoute {
     anchor_text: string;
   }>;
   /**
-   * 1.11.0, additive: links inside the body copy. Each names the block that says
+   * 1.12.0, additive: links inside the body copy. Each names the block that says
    * its anchor. The block text stays verbatim; Website-Bot links the words.
    */
   contextual_links?: ContextualLink[];

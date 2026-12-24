@@ -303,7 +303,7 @@ const routeIdentitySchema = z
           ctx.addIssue({ code: "custom", message });
         }
       }),
-    // bot-interop 1.11.0. `link_placements` says where this route can present a
+    // bot-interop 1.12.0. `link_placements` says where this route can present a
     // link: without it no link is asked for inside the copy.
     link_placements: z
       .array(z.enum(LINK_PLACEMENTS))

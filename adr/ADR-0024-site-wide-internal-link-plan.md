@@ -14,12 +14,12 @@ Every link rendered as a list under the page ("Related pages"). None could sit i
 
 ## Decision
 1. **SEO-Bot plans the site's links once, after every batch is merged** (`src/build-intelligence/internal-link-plan.ts`). The plan is deterministic and makes no model call. The model's proposals stay as the editorial judgement; the plan removes what no page should carry and adds what the site is missing:
-   - every indexable page has a link from another page's content;
+   - every indexable page other than home has a link from another page's content;
    - commercial and transactional pages have two, on a site of four or more indexable pages;
-   - every indexable page is within three clicks of home through content links;
+   - every indexable page is within three clicks of home through content links. Four links a page reach at most 85 pages in three clicks, so a site of more than 42 pages is allowed four and one of more than 170 five (`clickLimit`);
    - a page carries at most four content links.
-2. **A link has a placement, `contextual` or `related`** (bot-interop 1.11.0). SEO-Bot states placements only for a route whose request says it can present them (`link_placements`). At most two of a page's links are contextual.
-3. **The writer supplies words, never positions.** For a contextual link it writes a sentence that names the target and gives those words as the anchor. SEO-Bot finds them in the accepted copy (`src/build-intelligence/contextual-links.ts`) and seals section, block and words. The copy is not changed. A target the copy never names goes to the route's one bounded repair, and fails the route typed after it.
+2. **A link has a placement, `contextual` or `related`** (bot-interop 1.12.0). SEO-Bot states placements only for a route whose request says it can present them (`link_placements`, which always includes `related`). At most two of a page's links are contextual.
+3. **The writer supplies words, never positions.** For a contextual link it writes a sentence that names the target and gives those words as the anchor. SEO-Bot finds them in the accepted copy (`src/build-intelligence/contextual-links.ts`) and seals section, block and words. The copy is not changed. Copy that names the target in a phrase of two or more words of its own also counts; one ordinary word never does. A target the copy never names goes to the route's one bounded repair, and fails the route typed after it.
 4. **Both bots judge links with the same functions** (`packages/bot-interop/src/internal-links.ts`).
 5. **SEO-Bot still writes no site** (ADR-0001, ADR-0021). Website-Bot renders the links.
 
@@ -30,6 +30,8 @@ Every link rendered as a list under the page ("Related pages"). None could sit i
 - `link_placements` lets the contract ship before the renderer: until Website-Bot sends it, no contextual link is requested.
 
 ## Consequences
+- A contract without placements is judged exactly as before: same prompt, same checks, same package.
+- A contextual link asked of a page without a section of prose is refused before any model call.
 - A site's blueprint can carry links the model did not propose, and can drop proposals. The blueprint evidence records every change and the graph before and after (`internal_link_plan`).
 - A page can fail its build because its copy never names a page it must link to. The prompt states the rule, and a phrase only the target page owns also counts, so this should be rare. How rare is unmeasured until live builds run.
 - Both bots must be deployed with the same bot-interop version, as for every contract change.
@@ -42,7 +44,7 @@ Every link rendered as a list under the page ("Related pages"). None could sit i
 - **Fall back to the list when no anchor is found.** Rejected: the contract would then say `contextual` and mean nothing.
 
 ## Validation / Evidence
-- `tests/build-intelligence/internal-link-plan.test.ts`: the recorded QAP graph, and 120 generated sites that all keep the guarantees.
+- `tests/build-intelligence/internal-link-plan.test.ts`: the recorded QAP graph, and 234 generated sites of up to 90 pages that all keep the guarantees.
 - `tests/build-intelligence/contextual-links.test.ts`: binding, the repair path and the typed failure, through the whole producer.
 - `packages/bot-interop/tests/internal-links.test.ts`: every fault code.
 - No ranking or traffic effect is claimed. None has been measured.
@@ -53,4 +55,4 @@ Every link rendered as a list under the page ("Related pages"). None could sit i
 - ADR-0001, ADR-0020, ADR-0021
 
 ## Open Questions
-- Whether the limits (four links, two contextual, three clicks) fit sites much larger than those built so far.
+- Whether four links and two contextual links a page fit sites much larger than those built so far.
