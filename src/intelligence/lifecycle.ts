@@ -500,9 +500,31 @@ export function attributionEntityFromStored(
   return null;
 }
 
+/**
+ * The search market an opportunity's keyword was observed in, from the signal that
+ * names it. Null for one recorded without a market, which is measured in the
+ * client's primary one.
+ */
+export function attributionMarketFromStored(row: {
+  targetKeyword: string | null;
+  evidence: unknown;
+}): string | null {
+  const signals = (row.evidence as { signals?: unknown })?.signals;
+  if (!Array.isArray(signals)) return null;
+  for (const signal of signals) {
+    const evidence = (signal as { evidence?: { keyword?: unknown; market_key?: unknown } })
+      ?.evidence;
+    if (evidence?.keyword !== row.targetKeyword) continue;
+    return typeof evidence?.market_key === "string" ? evidence.market_key : null;
+  }
+  return null;
+}
+
 interface MeasurementPlan {
   readonly targetMetric: TargetMetric;
   readonly entityId: string;
+  /** Set for a position observed in a named search market. */
+  readonly marketKey?: string;
   readonly hypothesis: string;
 }
 
@@ -554,7 +576,14 @@ function declaredMeasurement(row: ApprovedRow): MeasurementPlan | null {
   if (!template) return null;
   const entityId = attributionEntityFromStored(template.targetMetric, row);
   if (!entityId) return null;
-  return { targetMetric: template.targetMetric, entityId, hypothesis: template.hypothesis };
+  const marketKey =
+    template.targetMetric === "serp_position" ? attributionMarketFromStored(row) : null;
+  return {
+    targetMetric: template.targetMetric,
+    entityId,
+    hypothesis: template.hypothesis,
+    ...(marketKey ? { marketKey } : {}),
+  };
 }
 
 interface OpenedMeasurement {
@@ -593,6 +622,8 @@ async function findSharedExperiment(
         eq(experiments.clientId, clientId),
         eq(experiments.targetMetric, plan.targetMetric),
         eq(experiments.entityId, plan.entityId),
+        // A position in another market is another measurement.
+        sql`${experiments.result} ->> 'market_key' IS NOT DISTINCT FROM ${plan.marketKey ?? null}`,
         sql`${experiments.result} -> 'withdrawn' IS NULL`,
         or(
           eq(experiments.baselineEnd, new Date(release.releasedAt)),
@@ -665,6 +696,7 @@ async function openMeasurement(
           entityId: plan.entityId,
           executedAt,
           releaseContractId: release.contractId,
+          ...(plan.marketKey ? { marketKey: plan.marketKey } : {}),
           baselineDays: config.INTELLIGENCE_BASELINE_DAYS,
           measurementDays: config.INTELLIGENCE_MEASUREMENT_DAYS,
         },

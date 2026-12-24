@@ -30,6 +30,10 @@ export const SIGNAL_TYPES = [
   "prospect_high_dr_ready",
   "llm_budget_pressure",
   "job_failure_cluster",
+  "market_visibility_gap",
+  "local_competitor_advantage",
+  "ranking_page_mismatch",
+  "undeclared_place_keyword",
 ] as const;
 
 export type SignalType = (typeof SIGNAL_TYPES)[number];
@@ -63,7 +67,10 @@ export type OpportunityType =
   | "answer_engine_gap"
   | "link_outreach_batch"
   | "budget_review"
-  | "pipeline_repair";
+  | "pipeline_repair"
+  | "service_area_visibility"
+  | "keyword_page_mismatch"
+  | "geographic_claim_review";
 
 export interface ScoredOpportunity {
   readonly clientId: string;

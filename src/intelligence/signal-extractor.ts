@@ -28,9 +28,11 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { searchMarketKey, US_STATE_NAMES } from "@quantum-l9/bot-interop";
 import { type SQL, sql } from "drizzle-orm";
 import { getDb } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { clientSearchMarkets, LEGACY_MARKET_KEY, placeLabel } from "../services/search-markets.js";
 import {
   normalizePageKey,
   type SignalCandidate,
@@ -694,6 +696,310 @@ export const jobFailureExtractor: SignalExtractor = {
   },
 };
 
+// ─── Geography (ADR-0025) ────────────────────────────────────────────────────
+// Findings about the places a client declared it serves. Each names its search
+// market, and each needs repeated observations over several weeks: a page that was
+// published last week has not failed anywhere. A market nobody has read has no
+// rows, so it raises nothing.
+
+/** Weeks of observation before a page can be called weak in a place. */
+const SETTLED_DAYS = 28;
+
+/** The client's tracked keywords with the page each is declared for. */
+const trackedKeywords = (clientId: string): SQL => sql`
+  tracked AS (
+    SELECT k ->> 'keyword' AS keyword,
+           min(k ->> 'targetPage') AS target_page,
+           (array_agg(c.config -> 'geography'))[1] AS geography
+    FROM clients c
+    CROSS JOIN LATERAL jsonb_array_elements(
+      CASE WHEN jsonb_typeof(c.config -> 'targetKeywords') = 'array'
+           THEN c.config -> 'targetKeywords' ELSE '[]'::jsonb END
+    ) AS k
+    WHERE c.id = ${clientId}::uuid AND k ->> 'keyword' IS NOT NULL
+    GROUP BY 1
+  )`;
+
+/**
+ * The declared place a row was observed in, or null: a client that declared no
+ * geography, a market it no longer declares, or a whole country, which is not a
+ * place to improve a page for.
+ */
+function declaredPlace(row: Row): { marketKey: string; place: string; primary: boolean } | null {
+  if (!row.geography) return null;
+  const markets = clientSearchMarkets({ geography: row.geography });
+  if (markets.status !== "resolved") return null;
+  const key = asString(row.market_key);
+  const market = [markets.primary, ...markets.others].find((m) => searchMarketKey(m) === key);
+  if (!key || !market?.location_name.includes(",")) return null;
+  return {
+    marketKey: key,
+    place: placeLabel(market.location_name),
+    primary: market === markets.primary,
+  };
+}
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(asString).filter((v): v is string => v !== null) : [];
+
+/** Two checks are thin evidence; three are a pattern. */
+const confidenceOfChecks = (checks: number): number => byThreshold(checks, [[3, 0.85]], 0.7);
+
+/** A keyword that stays off the first page of a declared place, week after week. */
+export const marketVisibilityExtractor: SignalExtractor = {
+  signalType: "market_visibility_gap",
+  description: "Keywords that stay off the first page in a place the client declared.",
+  query: (clientId) => sql`
+    WITH ${trackedKeywords(clientId)},
+    checks AS (
+      SELECT keyword, position, url, checked_at, COALESCE(market_key, ${LEGACY_MARKET_KEY}) AS market_key,
+             row_number() OVER (
+               PARTITION BY keyword, COALESCE(market_key, ${LEGACY_MARKET_KEY}) ORDER BY checked_at DESC
+             ) AS age
+      FROM serp_rankings
+      WHERE client_id = ${clientId}::uuid AND checked_at >= now() - interval '90 days'
+    ),
+    latest AS (
+      SELECT keyword, market_key,
+             count(*) FILTER (WHERE age <= 3) AS checks,
+             min(position) FILTER (WHERE age <= 3) AS best_position,
+             (array_agg(url ORDER BY checked_at DESC) FILTER (WHERE url IS NOT NULL))[1] AS url,
+             max(checked_at) AS last_checked,
+             min(checked_at) AS first_checked
+      FROM checks
+      GROUP BY 1, 2
+    )
+    SELECT l.*, t.target_page, t.geography,
+           ARRAY(
+             SELECT s.competitor_domain
+             FROM competitor_snapshots s
+             WHERE s.client_id = ${clientId}::uuid AND s.keyword = l.keyword
+               AND s.market_key = l.market_key AND s.checked_at >= l.last_checked - interval '1 hour'
+             ORDER BY s.position LIMIT 3
+           ) AS competitors
+    FROM latest l
+    JOIN tracked t USING (keyword)
+    WHERE l.checks >= 2
+      AND (l.best_position IS NULL OR l.best_position > 10)
+      AND l.first_checked <= now() - make_interval(days => ${SETTLED_DAYS})
+      AND l.last_checked >= now() - interval '45 days'
+    ORDER BY l.last_checked DESC
+    LIMIT 100
+  `,
+  mapRow: (row, clientId) => {
+    const keyword = asString(row.keyword);
+    const where = declaredPlace(row);
+    // Without a page there is nothing to improve, and a page per place is not the answer.
+    const page = normalizePageKey(asString(row.target_page) ?? asString(row.url));
+    const checks = asNumber(row.checks) ?? 0;
+    const best = asNumber(row.best_position);
+    if (!keyword || !where || !page || checks < 2 || (best !== null && best <= 10)) return null;
+    return build({
+      clientId,
+      signalType: "market_visibility_gap",
+      entityType: "keyword",
+      entityId: `${keyword} in ${where.place}`,
+      severity: best === null ? "high" : "medium",
+      confidence: confidenceOfChecks(checks),
+      evidence: {
+        keyword,
+        page_path: page,
+        market_key: where.marketKey,
+        place: where.place,
+        primary_market: where.primary,
+        surface: "organic",
+        // Null: read, and not among the results that were read.
+        best_position: best,
+        checks,
+        competitors: strings(row.competitors),
+        last_checked: asString(row.last_checked),
+      },
+      groupKey: page,
+    });
+  },
+};
+
+/** Google shows a local pack or Maps results in a declared place, without the client. */
+export const localCompetitorExtractor: SignalExtractor = {
+  signalType: "local_competitor_advantage",
+  description: "Local results of a declared place that keep listing competitors, not the client.",
+  query: (clientId) => sql`
+    WITH ${trackedKeywords(clientId)},
+    checks AS (
+      SELECT *, row_number() OVER (
+               PARTITION BY keyword, surface, market_key ORDER BY checked_at DESC
+             ) AS age
+      FROM local_visibility
+      WHERE client_id = ${clientId}::uuid AND checked_at >= now() - interval '90 days'
+    ),
+    latest AS (
+      SELECT keyword, surface, market_key,
+             count(*) FILTER (WHERE age <= 3) AS checks,
+             bool_and(outcome = 'absent') FILTER (WHERE age <= 3) AS always_absent,
+             (array_agg(listings ORDER BY checked_at DESC))[1] AS listings,
+             max(checked_at) AS last_checked,
+             min(checked_at) AS first_checked
+      FROM checks
+      GROUP BY 1, 2, 3
+    )
+    SELECT l.*, t.target_page, t.geography,
+           ARRAY(
+             SELECT item ->> 'domain'
+             FROM jsonb_array_elements(l.listings) WITH ORDINALITY AS entry(item, place)
+             WHERE item ->> 'domain' IS NOT NULL
+             ORDER BY entry.place LIMIT 3
+           ) AS competitors
+    FROM latest l
+    JOIN tracked t USING (keyword)
+    WHERE l.checks >= 2 AND l.always_absent
+      AND l.first_checked <= now() - make_interval(days => ${SETTLED_DAYS})
+      AND l.last_checked >= now() - interval '45 days'
+    ORDER BY l.last_checked DESC
+    LIMIT 100
+  `,
+  mapRow: (row, clientId) => {
+    const keyword = asString(row.keyword);
+    const surface = asString(row.surface);
+    const where = declaredPlace(row);
+    const page = normalizePageKey(asString(row.target_page));
+    const checks = asNumber(row.checks) ?? 0;
+    if (!keyword || !surface || !where || !page || checks < 2) return null;
+    return build({
+      clientId,
+      signalType: "local_competitor_advantage",
+      entityType: "keyword",
+      entityId: `${keyword} in ${where.place} (${surface === "maps" ? "Google Maps" : "local pack"})`,
+      severity: "medium",
+      confidence: confidenceOfChecks(checks),
+      evidence: {
+        keyword,
+        page_path: page,
+        market_key: where.marketKey,
+        place: where.place,
+        primary_market: where.primary,
+        surface,
+        outcome: "absent",
+        checks,
+        competitors: strings(row.competitors),
+        last_checked: asString(row.last_checked),
+      },
+      groupKey: page,
+    });
+  },
+};
+
+/** Google keeps ranking another page than the one declared for the keyword. */
+export const rankingPageExtractor: SignalExtractor = {
+  signalType: "ranking_page_mismatch",
+  description: "Keywords that rank in a declared place with another page than the declared one.",
+  query: (clientId) => sql`
+    WITH ${trackedKeywords(clientId)},
+    checks AS (
+      SELECT keyword, position, url, checked_at, COALESCE(market_key, ${LEGACY_MARKET_KEY}) AS market_key,
+             row_number() OVER (
+               PARTITION BY keyword, COALESCE(market_key, ${LEGACY_MARKET_KEY}) ORDER BY checked_at DESC
+             ) AS age
+      FROM serp_rankings
+      WHERE client_id = ${clientId}::uuid AND url IS NOT NULL
+        AND checked_at >= now() - interval '90 days'
+    )
+    SELECT c.keyword, c.market_key, t.target_page, t.geography,
+           array_agg(c.url ORDER BY c.checked_at DESC) AS urls,
+           min(c.position) AS best_position,
+           max(c.checked_at) AS last_checked
+    FROM checks c
+    JOIN tracked t USING (keyword)
+    WHERE c.age <= 3 AND t.target_page IS NOT NULL
+    GROUP BY 1, 2, 3, 4
+    HAVING count(*) >= 2 AND max(c.checked_at) >= now() - interval '45 days'
+    ORDER BY max(c.checked_at) DESC
+    LIMIT 100
+  `,
+  mapRow: (row, clientId) => {
+    const keyword = asString(row.keyword);
+    const where = declaredPlace(row);
+    const declared = normalizePageKey(asString(row.target_page));
+    const pages = strings(row.urls).map(normalizePageKey);
+    const ranking = pages[0];
+    // Other markets repeat the same page; the primary one speaks for the keyword.
+    if (!keyword || !where?.primary || !declared || !ranking || pages.length < 2) return null;
+    if (ranking === declared || pages.some((page) => page !== ranking)) return null;
+    return build({
+      clientId,
+      signalType: "ranking_page_mismatch",
+      entityType: "keyword",
+      entityId: `${keyword} in ${where.place}`,
+      severity: "medium",
+      confidence: confidenceOfChecks(pages.length),
+      evidence: {
+        keyword,
+        page_path: declared,
+        ranking_page: ranking,
+        market_key: where.marketKey,
+        place: where.place,
+        best_position: asNumber(row.best_position),
+        checks: pages.length,
+        last_checked: asString(row.last_checked),
+      },
+      groupKey: declared,
+    });
+  },
+};
+
+/** State names, longest first, so "West Virginia" is not read as "Virginia". */
+const STATES_BY_LENGTH = Object.entries(US_STATE_NAMES)
+  .map(([code, name]) => ({ code, name: name.toLowerCase() }))
+  .sort((a, b) => b.name.length - a.name.length);
+
+/** Codes of the US states a keyword names in full. "Kansas City" names a city. */
+export function statesNamedIn(keyword: string): string[] {
+  let rest = ` ${keyword.toLowerCase().replace(/[^a-z]+/g, " ")} `;
+  const codes: string[] = [];
+  for (const { code, name } of STATES_BY_LENGTH) {
+    const cleared = rest.replaceAll(` ${name} city `, " ").replaceAll(` ${name} dc `, " ");
+    rest = cleared.replaceAll(` ${name} `, "  ");
+    if (rest !== cleared) codes.push(code);
+  }
+  return codes.sort((a, b) => a.localeCompare(b));
+}
+
+/** A tracked keyword that promises a state the client never declared it serves. */
+export const undeclaredPlaceExtractor: SignalExtractor = {
+  signalType: "undeclared_place_keyword",
+  description: "Tracked keywords naming a US state outside the client's declared service area.",
+  query: (clientId) => sql`
+    WITH ${trackedKeywords(clientId)}
+    SELECT keyword, target_page, geography FROM tracked WHERE geography IS NOT NULL
+    ORDER BY keyword LIMIT 500
+  `,
+  mapRow: (row, clientId) => {
+    const keyword = asString(row.keyword);
+    const geography = row.geography as { service_area_model?: string; states_served?: string[] };
+    const served = geography?.states_served ?? [];
+    const model = geography?.service_area_model;
+    // A national or remote business serves every state; one that lists none said nothing.
+    if (!keyword || served.length === 0 || model === "national" || model === "remote_first")
+      return null;
+    const undeclared = statesNamedIn(keyword).filter((code) => !served.includes(code));
+    if (undeclared.length === 0) return null;
+    return build({
+      clientId,
+      signalType: "undeclared_place_keyword",
+      entityType: "keyword",
+      entityId: keyword,
+      severity: "medium",
+      confidence: 0.9,
+      evidence: {
+        keyword,
+        target_page: normalizePageKey(asString(row.target_page)),
+        undeclared_states: undeclared,
+        states_served: served,
+      },
+      groupKey: "client:geographic_claims",
+    });
+  },
+};
+
 /** All extractors that need no configuration. */
 export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   keywordDropExtractor,
@@ -703,6 +1009,10 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   competitorCitationExtractor,
   prospectReadyExtractor,
   jobFailureExtractor,
+  marketVisibilityExtractor,
+  localCompetitorExtractor,
+  rankingPageExtractor,
+  undeclaredPlaceExtractor,
 ];
 
 export function allExtractors(monthlyBudgetUsd: number): SignalExtractor[] {

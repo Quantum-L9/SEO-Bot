@@ -169,11 +169,12 @@ async function compareMetric(
   clientId: string,
   entityId: string,
   windows: WindowSpec,
+  marketKey?: string,
 ): Promise<MetricComparison> {
   const db = getDb();
 
-  // Positions are read in one search market, the client's current primary one. When
-  // that market changed inside the windows, one of them has no sample and the
+  // Positions are read in one search market: the one the opportunity was about, else
+  // the client's current primary one. When that market changed inside the windows, one of them has no sample and the
   // experiment is inconclusive: two places are not a before and an after.
   //
   // Exit rates were once read from an event property PostHog does not send, and
@@ -192,7 +193,7 @@ async function compareMetric(
         count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_unranked
       FROM serp_rankings
       WHERE client_id = ${clientId}::uuid AND keyword = ${entityId}
-        AND ${rankingMarketKeySql()} = ${currentPrimaryMarketSql(clientId)}
+        AND ${rankingMarketKeySql()} = ${marketKey ?? currentPrimaryMarketSql(clientId)}
     `,
     page_exit_rate: sql`
       SELECT
@@ -251,6 +252,8 @@ export interface OpenExperimentInput {
   readonly executedAt: Date;
   /** The release that shipped it. Kept on the row: one release, one experiment. */
   readonly releaseContractId: string;
+  /** The search market a position is about; absent, the client's primary one. */
+  readonly marketKey?: string;
   readonly baselineDays: number;
   readonly measurementDays: number;
 }
@@ -282,7 +285,10 @@ export async function openExperiment(
       measurementStart: windows.measurementStart,
       measurementEnd: windows.measurementEnd,
       status: "measuring",
-      result: { release_contract_id: input.releaseContractId },
+      result: {
+        release_contract_id: input.releaseContractId,
+        ...(input.marketKey ? { market_key: input.marketKey } : {}),
+      },
     })
     .returning({ id: schema.intelligenceExperiments.id });
 
@@ -311,10 +317,15 @@ export interface MeasuredExperiment {
   readonly opportunityStatus: OpportunityStatus | null;
 }
 
-/** The release an experiment row belongs to, to carry over when `result` is rewritten. */
-function releaseOf(result: unknown): { release_contract_id?: string } {
-  const id = (result as { release_contract_id?: unknown } | null)?.release_contract_id;
-  return typeof id === "string" ? { release_contract_id: id } : {};
+/** What an experiment row was opened for, to carry over when `result` is rewritten. */
+function openedFor(result: unknown): { release_contract_id?: string; market_key?: string } {
+  const stored = (result ?? {}) as { release_contract_id?: unknown; market_key?: unknown };
+  return {
+    ...(typeof stored.release_contract_id === "string"
+      ? { release_contract_id: stored.release_contract_id }
+      : {}),
+    ...(typeof stored.market_key === "string" ? { market_key: stored.market_key } : {}),
+  };
 }
 
 /**
@@ -461,12 +472,19 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       const rules = METRIC_RULES[metric];
       if (!rules) throw new Error(`Unknown target metric "${experiment.targetMetric}"`);
 
-      const comparison = await compareMetric(metric, experiment.clientId, experiment.entityId, {
+      const windows = {
         baselineStart: experiment.baselineStart,
         baselineEnd: experiment.baselineEnd,
         measurementStart: experiment.measurementStart,
         measurementEnd: experiment.measurementEnd,
-      });
+      };
+      const comparison = await compareMetric(
+        metric,
+        experiment.clientId,
+        experiment.entityId,
+        windows,
+        openedFor(experiment.result).market_key,
+      );
 
       const verdict = judgeComparison(comparison, rules);
       const learnings = summarizeExperiment({
@@ -483,7 +501,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         .update(schema.intelligenceExperiments)
         .set({
           status: verdict === "inconclusive" ? "inconclusive" : "measured",
-          result: { ...releaseOf(experiment.result), verdict, comparison, learnings },
+          result: { ...openedFor(experiment.result), verdict, comparison, learnings },
         })
         .where(
           and(
@@ -548,7 +566,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       logger.error({ experimentId: experiment.id, err: message }, "Experiment measurement failed");
       await db
         .update(schema.intelligenceExperiments)
-        .set({ status: "error", result: { ...releaseOf(experiment.result), error: message } })
+        .set({ status: "error", result: { ...openedFor(experiment.result), error: message } })
         .where(
           and(
             eq(schema.intelligenceExperiments.id, experiment.id),

@@ -52,6 +52,9 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 > ADR-0024 (accepted 2026-12-24): the local pack and Google Maps are stored apart
 > from organic rankings. Maps is a paid search and is off by default.
 
+> ADR-0025 (accepted 2026-12-24): findings about a declared place propose better
+> existing pages, never a page per place, and are judged in that place.
+
 ## Format
 
 All ADRs must follow the standard format defined in `CONTRIBUTING.md`, including Title, Status, Date, Context, Decision, Rationale, Consequences, Alternatives Considered, Validation/Evidence, Related Artifacts, and Open Questions.
