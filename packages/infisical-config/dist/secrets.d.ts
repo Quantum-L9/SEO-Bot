@@ -1,4 +1,4 @@
-import type { LoadSecretsOptions, LoadSecretsResult, RefreshSecretsOptions, RefreshSecretsResult } from "./types.js";
+import type { LoadSecretsOptions, LoadSecretsResult, RefreshSecretsOptions, RefreshSecretsResult } from './types.js';
 /** Parse a loose boolean env var ('1' / 'true', case-insensitive). */
 export declare function envFlag(value: string | undefined): boolean;
 /** True when a process.env / vault value is missing or only whitespace. */
@@ -9,7 +9,7 @@ export declare function isBlankEnvValue(value: string | undefined): boolean;
  * Infisical backfill of required secrets (`L9_MEMORY_TOKEN`) needs that.
  */
 export declare function unsetBlankProcessEnv(env?: NodeJS.ProcessEnv): string[];
-export type SecretInjectDecision = "inject" | "skip-existing" | "skip-blank";
+export type SecretInjectDecision = 'inject' | 'skip-existing' | 'skip-blank';
 /** Decide whether a vault row should land in process.env. */
 export declare function decideSecretInject(existing: string | undefined, incoming: string, overwrite: boolean): SecretInjectDecision;
 /**

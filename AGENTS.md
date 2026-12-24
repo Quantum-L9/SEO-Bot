@@ -56,6 +56,12 @@ don't propagate the stale prose.
   `POST /api/clients/register`. `contracts/website_factory_integration.yaml` is a convenience
   copy (PostHog alignment block only; site source is owned by Website-Bot). Do not recreate `src/contracts/website_factory_v2.ts`. PostHog
   event names: `src/contracts/posthog_events.ts`.
+- **Shared packages:** everything under `packages/`, the three contract paths both bots commit
+  (`contracts/BOT_INTEROP_PARITY.json`, `contracts/WEBSITE_INTELLIGENCE_LOCK.json`, `contracts/golden/`)
+  and `scripts/validate-interop-parity.mjs` are **owned by Website-Bot** and byte-identical here. Never
+  edit them here: merge the change in Website-Bot first. CI refuses a copy that is on no commit of its
+  `main` (`scripts/validate-shared-packages.mjs`), and Core's daily binding run opens the pull request
+  that brings a newer one.
 - **Decisions:** `adr/` (ADR-0001..0006, all accepted) + `adr/README.md`; `DECISION_LOG.md`.
 - **Do-not-edit / generated:** `drizzle/` migrations + `drizzle/meta/` (regenerate, never hand-edit),
   `dist/` (build output, gitignored), `validation/*.jsonl` (machine evidence).

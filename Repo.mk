@@ -29,9 +29,10 @@ repo-setup: ## Install Node dependencies (lockfile-exact, no install scripts)
 	@node -e 'const major = Number(process.versions.node.split(".")[0]); if (major < 22) { console.error(`repo-setup: Node >= 22 required, found $${process.versions.node}`); process.exit(1); }'
 	npm ci --no-audit --no-fund --ignore-scripts
 
-repo-validate: ## Non-mutating structural validation (source entrypoints present, bot-interop parity)
+repo-validate: ## Non-mutating structural validation (source entrypoints, bot-interop parity, shared packages)
 	npm run verify:source
 	node scripts/validate-interop-parity.mjs
+	node scripts/validate-shared-packages.mjs
 
 repo-check: ## Static checks: TypeScript (build and check projects) and Biome
 	$(BIN)/tsc --noEmit
@@ -81,6 +82,7 @@ PR_BASE ?= origin/main
 pr-check:
 	@echo "--- pr-check: SEO-Bot repository gates ---"
 	node scripts/validate-interop-parity.mjs
+	node scripts/validate-shared-packages.mjs
 	npx tsc -p tsconfig.check.json --noEmit
 	npx vitest run
 	npx biome check .

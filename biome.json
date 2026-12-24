@@ -24,6 +24,7 @@
       "!**/coverage",
       "!**/validation/runs",
       "!**/.validation-tmp",
+      "!**/packages",
       "!**/package-lock.json",
       "!**/npm-shrinkwrap.json",
       "!**/.claude",
