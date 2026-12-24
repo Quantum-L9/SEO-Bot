@@ -28,9 +28,9 @@ export const SIGNAL_TYPES = [
   "citation_rate_down",
   "competitor_citation_gain",
   "prospect_high_dr_ready",
+  "internal_link_gap",
   "llm_budget_pressure",
   "job_failure_cluster",
-  "internal_link_gap",
 ] as const;
 
 export type SignalType = (typeof SIGNAL_TYPES)[number];
@@ -62,10 +62,10 @@ export type OpportunityType =
   | "page_experience_repair"
   | "performance_regression"
   | "answer_engine_gap"
+  | "internal_link_repair"
   | "link_outreach_batch"
   | "budget_review"
-  | "pipeline_repair"
-  | "internal_link_repair";
+  | "pipeline_repair";
 
 export interface ScoredOpportunity {
   readonly clientId: string;

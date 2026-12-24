@@ -112,6 +112,14 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
       `Discovered prospects meet the authority bar and have not been contacted: ` +
       `${describeSignals(signals)}.`,
   },
+  internal_link_repair: {
+    impact: 5,
+    effort: 2,
+    risk: 1,
+    title: "Internal link to repair",
+    describe: (signals, target) =>
+      `On ${target ?? "this page"}: ${signals.map((signal) => describeLinkEdit(signal.evidence)).join("; ")}.`,
+  },
   budget_review: {
     impact: 4,
     effort: 1,
@@ -127,14 +135,6 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
     describe: (signals) =>
       `A scheduled job has failed repeatedly, so the data behind every other decision for this ` +
       `client may be stale: ${describeSignals(signals)}.`,
-  },
-  internal_link_repair: {
-    impact: 5,
-    effort: 2,
-    risk: 1,
-    title: "Internal link to repair",
-    describe: (signals, target) =>
-      `On ${target ?? "this page"}: ${signals.map((signal) => describeLinkEdit(signal.evidence)).join("; ")}.`,
   },
 };
 
@@ -172,10 +172,10 @@ export const GROUPING_RULES: readonly GroupingRule[] = [
   { opportunityType: "performance_regression", requires: ["lcp_regression"] },
   { opportunityType: "answer_engine_gap", requires: ["competitor_citation_gain"] },
   { opportunityType: "answer_engine_gap", requires: ["citation_rate_down"] },
+  { opportunityType: "internal_link_repair", requires: ["internal_link_gap"] },
   { opportunityType: "link_outreach_batch", requires: ["prospect_high_dr_ready"] },
   { opportunityType: "pipeline_repair", requires: ["job_failure_cluster"] },
   { opportunityType: "budget_review", requires: ["llm_budget_pressure"] },
-  { opportunityType: "internal_link_repair", requires: ["internal_link_gap"] },
 ];
 
 export function classifyGroup(signals: readonly SignalCandidate[]): OpportunityType | null {

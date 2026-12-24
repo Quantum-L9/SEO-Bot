@@ -699,9 +699,9 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   lcpRegressionExtractor,
   citationRateExtractor,
   competitorCitationExtractor,
+  internalLinkExtractor,
   prospectReadyExtractor,
   jobFailureExtractor,
-  internalLinkExtractor,
 ];
 
 export function allExtractors(monthlyBudgetUsd: number): SignalExtractor[] {
