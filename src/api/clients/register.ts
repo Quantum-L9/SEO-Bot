@@ -223,12 +223,16 @@ function buildClientConfig(
     targetKeywords: contract.seo.target_keywords.map((item) => ({
       keyword: item.keyword,
       priority: item.priority,
+      ...(item.target_page === undefined ? {} : { targetPage: item.target_page }),
     })),
     competitorUrls: contract.seo.competitor_urls,
     vercelUrl: deployment.deployment_url,
     industry: contract.client.industry,
     city: contract.client.city,
     state: contract.client.state,
+    // As declared, for the search market of every ranking. Absent when an older
+    // Website-Bot sent the handoff; what an earlier one declared is then kept.
+    ...(contract.geography ? { geography: contract.geography } : {}),
     website_factory_handoff: {
       protocol: contract.protocol,
       schemaVersion: contract.schema_version,
@@ -771,6 +775,10 @@ async function storeRegistration(
     industry: contract.client.industry,
     city: contract.client.city ?? null,
     state: contract.client.state ?? null,
+    // The column holds one country. Several, or none declared, leave it as it is.
+    ...(contract.geography?.countries.length === 1
+      ? { country: contract.geography.countries[0] }
+      : {}),
   };
 
   const projectId = contract.analytics?.project_id;
