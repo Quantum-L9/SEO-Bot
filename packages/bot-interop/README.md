@@ -32,4 +32,4 @@ This package owns only transport schemas, integrity sealing, validation, and ack
 | `judge-report` | `JudgeReportV1` (`l9.judge-report/v1`): the one report shape every LLM judge emits, and its strict validator `validateJudgeReport` / `assertJudgeReport`. |
 | `posthog-events` | The PostHog event vocabulary (`POSTHOG_EVENTS`) every generated site emits and SEO-Bot's Behavior Intelligence joins on, plus `POSTHOG_SITE_EMITTED_EVENTS` and the dual-emit transition map `POSTHOG_LEGACY_EVENT_ALIASES`. Neither bot may spell an event name as a literal. |
 
-Every `src/*.ts` file except the derived `contract-identity.ts` is part of the WBV2-014 canonical source set: change it in one repo, regenerate `contracts/BOT_INTEROP_PARITY.json` with `node scripts/validate-interop-parity.mjs --write`, and commit the same files in the peer.
+Every `src/*.ts` file except the derived `contract-identity.ts` is part of the WBV2-014 canonical source set: change it in Website-Bot, regenerate `contracts/BOT_INTEROP_PARITY.json` with `node scripts/validate-interop-parity.mjs --write`, and merge it there first. SEO-Bot's copy follows Website-Bot's `main` (see `AGENTS.md`, Shared packages).
