@@ -507,19 +507,21 @@ interface MeasurementPlan {
   readonly hypothesis: string;
 }
 
-/** Whether a record asks to be judged by an answer engine (`metadata.measurement`). */
-function judgedByAnswerEngine(metadata: unknown): boolean {
+/** The answer engine a record asks to be judged on (`metadata.measurement`), or null. */
+function citationPlatformOf(metadata: unknown): string | null {
   const { measurement } = (metadata ?? {}) as { measurement?: unknown };
-  return (measurement as { metric?: unknown } | null | undefined)?.metric === "aeo_citation_rate";
+  const { metric, platform } = (measurement ?? {}) as { metric?: unknown; platform?: unknown };
+  return metric === "aeo_citation_rate" && typeof platform === "string" && platform.trim() !== ""
+    ? platform
+    : null;
 }
 
 /**
  * What a proposal-only record can be judged by, read from its own metadata.
  *
- * A record written because an answer engine did not cite the site is judged by that
- * engine or not at all: a position or an exit rate says nothing about it. It stays
- * unmeasured until the citation comparison reads only questions asked both before
- * and after the release (ADR-0014).
+ * A record written because an answer engine did not cite the site says so, and is
+ * judged by that engine's citation rate. The rate covers all of the client's
+ * questions, not one page: two pages released together share one verdict.
  *
  * Otherwise the keyword comes first because a surpass plan exists to win one: its ranking
  * is the claim under test. The page's exit rate is the fallback for a record
@@ -528,7 +530,14 @@ function judgedByAnswerEngine(metadata: unknown): boolean {
  * quoted into governed memory.
  */
 export function measurementFromProposal(action: string, metadata: unknown): MeasurementPlan | null {
-  if (judgedByAnswerEngine(metadata)) return null;
+  const platform = citationPlatformOf(metadata);
+  if (platform) {
+    return {
+      targetMetric: "aeo_citation_rate",
+      entityId: platform,
+      hypothesis: `Site change ${action} raises how often this answer engine cites the client.`,
+    };
+  }
   const { keyword, clientUrl } = (metadata ?? {}) as { keyword?: unknown; clientUrl?: unknown };
   if (typeof keyword === "string" && keyword.trim() !== "") {
     return {

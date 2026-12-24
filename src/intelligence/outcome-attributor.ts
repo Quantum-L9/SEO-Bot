@@ -29,6 +29,7 @@
 import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
 import { currentPrimaryMarketSql, rankingMarketKeySql } from "../services/search-markets.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
 import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
@@ -92,6 +93,13 @@ export interface MetricComparison {
 
 export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconclusive";
 
+export interface MetricRules {
+  readonly lowerIsBetter: boolean;
+  readonly minSamples: number;
+  readonly minRelativeChange: number;
+  readonly minRiseFromZero?: number;
+}
+
 /**
  * Judge a comparison.
  *
@@ -104,10 +112,13 @@ export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconcl
  * out of the results on most days can still average better on the rest. Unranked
  * checks after the change therefore allow no verdict, and unranked checks before it
  * allow only `improved` (the real baseline was worse than its average).
+ *
+ * Nothing is a percentage of 0, so a change from 0 is judged only for a metric that
+ * says how large a rise from it counts (`minRiseFromZero`, in its own unit).
  */
 export function judgeComparison(
   comparison: MetricComparison,
-  options: { lowerIsBetter: boolean; minSamples: number; minRelativeChange: number },
+  options: MetricRules,
 ): ExperimentVerdict {
   const { baseline, measured } = comparison;
   if (baseline === null || measured === null) return "inconclusive";
@@ -118,7 +129,12 @@ export function judgeComparison(
     return "inconclusive";
   }
   if ((comparison.unrankedMeasured ?? 0) > 0) return "inconclusive";
-  if (baseline === 0) return measured === 0 ? "unchanged" : "inconclusive";
+  if (baseline === 0) {
+    if (measured === 0) return "unchanged";
+    const { minRiseFromZero } = options;
+    if (minRiseFromZero === undefined || measured < minRiseFromZero) return "inconclusive";
+    return options.lowerIsBetter ? "declined" : "improved";
+  }
 
   const relative = (measured - baseline) / Math.abs(baseline);
   const changed = Math.abs(relative) >= options.minRelativeChange;
@@ -128,12 +144,17 @@ export function judgeComparison(
   return changed ? "declined" : "unchanged";
 }
 
-const METRIC_RULES: Readonly<
-  Record<TargetMetric, { lowerIsBetter: boolean; minSamples: number; minRelativeChange: number }>
-> = {
+const METRIC_RULES: Readonly<Record<TargetMetric, MetricRules>> = {
   serp_position: { lowerIsBetter: true, minSamples: 3, minRelativeChange: 0.05 },
   page_exit_rate: { lowerIsBetter: true, minSamples: 2, minRelativeChange: 0.05 },
-  aeo_citation_rate: { lowerIsBetter: false, minSamples: 3, minRelativeChange: 0.1 },
+  // A client no engine cites starts at 0, so the rise from 0 is the usual success.
+  // Ten points is the step the `citation_rate_down` signal reads as a real change.
+  aeo_citation_rate: {
+    lowerIsBetter: false,
+    minSamples: 3,
+    minRelativeChange: 0.1,
+    minRiseFromZero: 10,
+  },
   page_lcp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
   page_inp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
   page_cls: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
@@ -228,16 +249,27 @@ async function compareMetric(
           WHERE client_id = ${clientId}::uuid AND exit_rate > 0
         )
     `,
+    // Only questions asked in both windows are compared: a rate over other questions
+    // is another measurement. Rows older than the client's first recorded run were
+    // matched differently and compare with nothing after it.
     aeo_citation_rate: sql`
+      WITH checks AS (
+        SELECT query, cited,
+               checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd} AS before,
+               checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd} AS after
+        FROM aeo_citations
+        WHERE client_id = ${clientId}::uuid AND platform = ${entityId}
+          AND checked_at >= coalesce(${firstCitationRunSql(clientId)}, '-infinity')
+      ),
+      shared AS (
+        SELECT query FROM checks GROUP BY query HAVING bool_or(before) AND bool_or(after)
+      )
       SELECT
-        100.0 * count(*) FILTER (WHERE cited AND checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd})
-              / NULLIF(count(*) FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}), 0) AS baseline,
-        count(*) FILTER (WHERE checked_at >= ${windows.baselineStart} AND checked_at < ${windows.baselineEnd}) AS baseline_samples,
-        100.0 * count(*) FILTER (WHERE cited AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd})
-              / NULLIF(count(*) FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}), 0) AS measured,
-        count(*) FILTER (WHERE checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_samples
-      FROM aeo_citations
-      WHERE client_id = ${clientId}::uuid AND platform = ${entityId}
+        100.0 * count(*) FILTER (WHERE cited AND before) / NULLIF(count(*) FILTER (WHERE before), 0) AS baseline,
+        count(*) FILTER (WHERE before) AS baseline_samples,
+        100.0 * count(*) FILTER (WHERE cited AND after) / NULLIF(count(*) FILTER (WHERE after), 0) AS measured,
+        count(*) FILTER (WHERE after) AS measured_samples
+      FROM checks JOIN shared USING (query)
     `,
   }[metric];
 

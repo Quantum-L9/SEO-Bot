@@ -127,6 +127,16 @@ describe("judgeComparison — refusing to over-read", () => {
     expect([judge(5), judge(10), judge(14)]).toEqual(["improved", "inconclusive", "inconclusive"]);
   });
 
+  it("judges a rise from zero only for a metric that says how large one counts", () => {
+    const fromZero = (measured: number) => comparison({ baseline: 0, measured });
+    const rate = { ...HIGHER_BETTER, minRiseFromZero: 10 };
+    expect(judgeComparison(fromZero(10), rate)).toBe("improved");
+    expect(judgeComparison(fromZero(9), rate)).toBe("inconclusive");
+    expect(judgeComparison(fromZero(0), rate)).toBe("unchanged");
+    expect(judgeComparison({ ...fromZero(50), sampleCountMeasured: 1 }, rate)).toBe("inconclusive");
+    expect(judgeComparison(fromZero(50), HIGHER_BETTER)).toBe("inconclusive");
+  });
+
   it("does not divide by a zero baseline", () => {
     expect(judgeComparison(comparison({ baseline: 0, measured: 0 }), LOWER_BETTER)).toBe(
       "unchanged",

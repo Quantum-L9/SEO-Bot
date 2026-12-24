@@ -6,12 +6,12 @@
 
 /**
  * The answer-engine loop on real Postgres: an un-cited question, its proposal, the
- * release that ships it (ADR-0014).
+ * release that ships it, and the verdict (ADR-0014).
  *
  * What is under test is what only the database decides: which stored checks count as
  * evidence, that two runs at once propose a page once, that drafts and proposal land
- * together, and that no query reads another client's rows. No engine and no LLM is
- * called.
+ * together, that no query reads another client's rows, and which checks a trend and a
+ * verdict compare. No engine and no LLM is called.
  *
  * The sweep and the attribution pass work across every tenant, so this file makes a
  * database of its own, as `improvement-loop.live.test.ts` does.
@@ -28,6 +28,11 @@ import {
   buildImprovementProposal,
   listReleaseCandidates,
 } from "../../src/intelligence/release-candidates.js";
+import {
+  citationRateExtractor,
+  competitorCitationExtractor,
+  extractSignals,
+} from "../../src/intelligence/signal-extractor.js";
 import { CITATION_RUN_JOB } from "../../src/modules/aeo-geo/citation-run-store.js";
 import { latestObservations, recordFaqProposal } from "../../src/modules/aeo-geo/faq-proposal.js";
 import { connect, DATABASE_URL, liveServicesUnavailable } from "./services.js";
@@ -197,7 +202,7 @@ describe.skipIf(skip)("the answer-engine loop on real Postgres", () => {
     });
   });
 
-  describe("from acceptance to release", () => {
+  describe("from acceptance to verdict", () => {
     /** Accept the proposal, ship it on RELEASED, and close its window. */
     async function shipAndMeasure() {
       const id = await recordFaqProposal(await input(acme, "acme.example", RELEASED));
@@ -220,29 +225,111 @@ describe.skipIf(skip)("the answer-engine loop on real Postgres", () => {
         .where(eq(actionLog.id, id));
       expect(await sweepApprovedActions(day(1))).toHaveLength(1);
       await measureDueExperiments(day(29));
-      return { proposal, experiments: await getDb().select().from(intelligenceExperiments) };
+      const [experiment, ...others] = await getDb().select().from(intelligenceExperiments);
+      expect(others).toEqual([]);
+      return { proposal, experiment };
     }
-    it("names the checks it rests on, ships, and gets no verdict from another metric", async () => {
-      await firstRunOn(acme, day(-14));
-      for (const at of [-13, -6]) await checkOn(acme, day(at), "roof repair time?", false);
-      // Another client's checks are not its evidence.
-      await firstRunOn(other, day(-14));
-      await checkOn(other, day(-1), "roof repair time?", false);
+    const QUESTIONS = ["roof repair time?", "roof repair price?"];
+    const weekly = async (clientId: string, from: number, to: number, cited: boolean) => {
+      for (let at = from; at <= to; at += 7)
+        for (const query of QUESTIONS) await checkOn(clientId, day(at), query, cited);
+    };
 
-      const { proposal, experiments } = await shipAndMeasure();
+    it("names the checks it rests on, and is judged by the engine's citation rate", async () => {
+      await firstRunOn(acme, day(-14));
+      await weekly(acme, -13, -1, false);
+      await weekly(acme, 1, 27, true);
+      // Another client's checks, and a question asked only afterwards, change nothing.
+      await firstRunOn(other, day(-14));
+      await weekly(other, -13, 27, false);
+      for (const at of [2, 9, 16]) await checkOn(acme, day(at), "a new question?", false);
+
+      const { proposal, experiment } = await shipAndMeasure();
       expect(proposal.target).toEqual({ page: "/roofing" });
       expect(proposal.untrusted_text.proposed_value).toBe(
         "Q: How long does a roof repair take?\nA: Acme repairs most roofs in a visit.",
       );
       const checks = await getDb().select().from(aeoCitations);
-      const newest = checks.find((c) => c.clientId === acme && +c.checkedAt === +day(-6));
-      expect(proposal.evidence_refs).toEqual([
-        { kind: "answer_engine_observation", id: newest?.id, observed_at: day(-6).toISOString() },
-      ]);
-      expect(experiments).toEqual([]);
+      const known = new Map(checks.map((check) => [check.id, check]));
+      expect(proposal.evidence_refs.length).toBeGreaterThan(0);
+      for (const ref of proposal.evidence_refs) {
+        expect(ref.kind).toBe("answer_engine_observation");
+        expect(known.get(ref.id)).toMatchObject({ clientId: acme, cited: false });
+        expect(known.get(ref.id)?.checkedAt.toISOString()).toBe(ref.observed_at);
+      }
+      expect(experiment).toMatchObject({
+        targetMetric: "aeo_citation_rate",
+        entityId: "perplexity",
+        status: "measured",
+        result: {
+          verdict: "improved",
+          comparison: {
+            baseline: 0,
+            measured: 100,
+            sampleCountBaseline: 4,
+            sampleCountMeasured: 8,
+          },
+        },
+      });
+    });
+
+    it("gives no verdict when the checks before the release predate the first recorded run", async () => {
+      await weekly(acme, -13, -6, true);
+      await firstRunOn(acme, day(-2));
+      await checkOn(acme, day(-1), QUESTIONS[0], false);
+      await weekly(acme, 1, 27, false);
+      const { experiment } = await shipAndMeasure();
+      expect(experiment.status).toBe("inconclusive");
       expect(await getDb().select().from(actionOutcomes)).toEqual([
         expect.objectContaining({ measuredAt: null, success: null }),
       ]);
+    });
+  });
+
+  describe("the monthly citation trend", () => {
+    const seed = async (
+      month: "current" | "previous",
+      query: string,
+      cited: boolean,
+      times = 3,
+    ) => {
+      const at =
+        month === "current"
+          ? sql`date_trunc('month', now())`
+          : sql`date_trunc('month', now()) - interval '10 days'`;
+      for (let n = 0; n < times; n += 1)
+        await getDb().execute(sql`
+          INSERT INTO aeo_citations (client_id, query, platform, cited, competitor_cited, checked_at)
+          VALUES (${acme}::uuid, ${query}, 'perplexity', ${cited}, ${cited ? null : "rival.example"}, ${at})`);
+    };
+    const signals = async () => {
+      const { signals: found, failures } = await extractSignals(acme, [
+        citationRateExtractor,
+        competitorCitationExtractor,
+      ]);
+      expect(failures).toEqual([]);
+      return found.map((signal) => signal.signalType);
+    };
+
+    it("falls when a question asked in both months is no longer cited", async () => {
+      await seed("previous", "asked twice?", true);
+      await seed("current", "asked twice?", false);
+      expect(await signals()).toContain("citation_rate_down");
+    });
+
+    it("does not fall because other questions were asked", async () => {
+      await seed("previous", "old question?", true);
+      await seed("previous", "asked twice?", false);
+      await seed("current", "asked twice?", false);
+      await seed("current", "new question?", false);
+      expect(await signals()).not.toContain("citation_rate_down");
+    });
+
+    it("compares nothing with checks older than the first recorded run", async () => {
+      await seed("previous", "asked twice?", true);
+      await seed("current", "asked twice?", false);
+      await firstRunOn(acme, new Date());
+      expect(await signals()).toEqual([]);
     });
   });
 });

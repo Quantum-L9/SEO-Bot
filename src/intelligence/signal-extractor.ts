@@ -32,6 +32,7 @@ import { searchMarketKey, US_STATE_NAMES } from "@quantum-l9/bot-interop";
 import { type SQL, sql } from "drizzle-orm";
 import { getDb } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
 import { CORE_METRICS, VITAL_LIMITS } from "../modules/web-vitals/assessment.js";
 import { clientSearchMarkets, LEGACY_MARKET_KEY, placeLabel } from "../services/search-markets.js";
 import {
@@ -443,15 +444,24 @@ export const citationRateExtractor: SignalExtractor = {
   signalType: "citation_rate_down",
   description: "Platforms whose answer-engine citation rate fell against the previous month.",
   query: (clientId) => sql`
-    WITH monthly AS (
-      SELECT platform,
-             date_trunc('month', checked_at)::date AS month,
-             count(*) AS queries_checked,
-             count(*) FILTER (WHERE cited) AS cited_count,
-             100.0 * count(*) FILTER (WHERE cited) / NULLIF(count(*), 0) AS rate_pct
+    WITH checks AS (
+      SELECT platform, query, cited, date_trunc('month', checked_at)::date AS month
       FROM aeo_citations
       WHERE client_id = ${clientId}::uuid
         AND checked_at >= date_trunc('month', now()) - interval '1 month'
+        AND checked_at >= coalesce(${firstCitationRunSql(clientId)}, '-infinity')
+    ),
+    -- A rate over other questions is another measurement, not a trend.
+    shared AS (
+      SELECT platform, query FROM checks GROUP BY 1, 2 HAVING count(DISTINCT month) = 2
+    ),
+    monthly AS (
+      SELECT platform,
+             month,
+             count(*) AS queries_checked,
+             count(*) FILTER (WHERE cited) AS cited_count,
+             100.0 * count(*) FILTER (WHERE cited) / NULLIF(count(*), 0) AS rate_pct
+      FROM checks JOIN shared USING (platform, query)
       GROUP BY 1, 2
       HAVING count(*) >= 3
     )
@@ -533,6 +543,7 @@ export const competitorCitationExtractor: SignalExtractor = {
         AND cited = false
         AND competitor_cited IS NOT NULL
         AND checked_at >= now() - interval '30 days'
+        AND checked_at >= coalesce(${firstCitationRunSql(clientId)}, '-infinity')
     ),
     dropped AS (
       SELECT lower(btrim(keyword)) AS keyword_key,
