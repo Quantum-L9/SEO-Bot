@@ -196,7 +196,7 @@ reason.
 | Section | Source | Content |
 |---|---|---|
 | `rankings` | `serp_rankings` | per keyword: latest position, start position (last check before the period, else first in it), `delta` (positive = up), status `ranking` / `not_in_results` / `no_data`; tracked keywords with no check are listed as `no_data` |
-| `coreWebVitals` | `web_vitals` | latest LCP/INP (ms) and CLS per URL × source × device, with the last pre-period measurement |
+| `coreWebVitals` | `web_vitals` | latest LCP/INP (ms) and CLS per URL × scope (page or whole site) × source × device, with the last pre-period measurement of the same. `percentile` is 75 for real visits and null for a lab run, whose responsiveness is `tbtMs`, never INP. A provider that failed or had no data is not a measurement |
 | `aiCitations` | `aeo_citations` | checks, cited count, rate, per-platform split, per-query rows |
 | `searchConsole` | `search_console_daily` | clicks, impressions, CTR and impression-weighted position for the latest finalized days, as many as the period has, with their dates; the same number of days before them only when every day of both windows is stored; top 10 pages and queries |
 | `referringDomains` | `referring_domain_snapshots` | latest snapshot in the period, change since the last one before it (else the first in it), up to 26 snapshots of history |

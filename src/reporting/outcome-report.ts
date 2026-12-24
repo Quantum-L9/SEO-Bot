@@ -49,7 +49,14 @@ export interface RankingObservation {
 export interface VitalsObservation {
   url: string;
   source: string;
+  /** `page` or `origin`; null on a row from before the scope was recorded. */
+  scope: string | null;
   device: string | null;
+  /** `measured`, `no_data` or `failed`. */
+  status: string;
+  /** 75 for field data, null for a lab run. */
+  percentile: number | null;
+  tbt: number | null;
   lcp: number | null;
   inp: number | null;
   cls: number | null;
@@ -166,7 +173,13 @@ export interface KeywordOutcome {
 export interface VitalsOutcome {
   url: string;
   source: string;
+  /** Whether the values are of this page or of the whole site at this address. */
+  scope: string;
   device: string | null;
+  /** 75 for field data (real visits), null for a single lab run. */
+  percentile: number | null;
+  /** Total Blocking Time, lab only. It is not an INP. */
+  tbtMs: number | null;
   lcpMs: number | null;
   inpMs: number | null;
   cls: number | null;
@@ -393,24 +406,29 @@ function rankingsSection(input: OutcomeReportInput): OutcomeReport["rankings"] {
 }
 
 function vitalsKey(row: VitalsObservation): string {
-  return `${row.url}|${row.source}|${row.device ?? ""}`;
+  return `${row.url}|${row.source}|${row.scope}|${row.device ?? ""}`;
 }
 
 function vitalsSection(input: OutcomeReportInput): OutcomeReport["coreWebVitals"] {
   const source = "web_vitals (PageSpeed Insights, CrUX, PostHog RUM; job vitals:check-all-sources)";
-  if (input.vitals.length === 0) {
+  // A row whose scope is unknown cannot be compared with anything, so it is not reported.
+  const usable = (row: VitalsObservation) => row.status === "measured" && row.scope !== null;
+  const vitals = input.vitals.filter(usable);
+  if (vitals.length === 0) {
+    const failed = input.vitals.some((row) => row.status === "failed");
     return {
       source,
       status: "no_data",
-      note: "No data yet: no Core Web Vitals measurement was stored for this period.",
+      note: failed
+        ? "Not measured: every measurement attempted in this period failed or had no data."
+        : "No data yet: no Core Web Vitals measurement was stored for this period.",
       data: null,
     };
   }
   const latest = new Map<string, VitalsObservation>();
-  for (const row of [...input.vitals].sort(byTime((r) => r.measuredAt)))
-    latest.set(vitalsKey(row), row);
+  for (const row of [...vitals].sort(byTime((r) => r.measuredAt))) latest.set(vitalsKey(row), row);
   const previous = new Map<string, VitalsObservation>();
-  for (const row of [...input.vitalsBefore].sort(byTime((r) => r.measuredAt)))
+  for (const row of [...input.vitalsBefore].filter(usable).sort(byTime((r) => r.measuredAt)))
     previous.set(vitalsKey(row), row);
 
   const measurements: VitalsOutcome[] = [...latest.entries()]
@@ -420,7 +438,10 @@ function vitalsSection(input: OutcomeReportInput): OutcomeReport["coreWebVitals"
       return {
         url: row.url,
         source: row.source,
+        scope: row.scope as string,
         device: row.device,
+        percentile: row.percentile,
+        tbtMs: row.tbt,
         lcpMs: row.lcp,
         inpMs: row.inp,
         cls: row.cls,

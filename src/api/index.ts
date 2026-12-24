@@ -23,6 +23,7 @@ import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { getScheduler, isTriggerableJob, TRIGGERABLE_JOBS } from "../core/scheduler.js";
 import { getDailyLlmSpend } from "../llm/index.js";
+import { headlineVitals } from "../modules/web-vitals/headline.js";
 import { registerBuildIntelligenceRoutes } from "./build-intelligence.js";
 import { projectClientForApi } from "./client-projection.js";
 import { registerClientRoutes } from "./clients/register.js";
@@ -218,7 +219,8 @@ export async function buildApiServer(): Promise<FastifyInstance> {
       .from(schema.webVitals)
       .where(eq(schema.webVitals.clientId, clientId))
       .orderBy(desc(schema.webVitals.measuredAt))
-      .limit(10);
+      // One check stores up to 25 readings; the old 10 would now cut one short.
+      .limit(50);
     const oneWeekAgo = new Date(Date.now() - 7 * 86400000);
     const engagement = await db
       .select()
@@ -273,13 +275,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
     const declined = rankings.filter(
       (r) => r.previousPosition && r.position && r.position > r.previousPosition,
     );
-    const vitals = await db
-      .select()
-      .from(schema.webVitals)
-      .where(
-        and(eq(schema.webVitals.clientId, clientId), gte(schema.webVitals.measuredAt, oneWeekAgo)),
-      )
-      .orderBy(desc(schema.webVitals.measuredAt));
+    const vitals = await headlineVitals(clientId);
     const newProspects = await db
       .select()
       .from(schema.linkProspects)
@@ -313,9 +309,19 @@ export async function buildApiServer(): Promise<FastifyInstance> {
           .map((r) => ({ keyword: r.keyword, from: r.previousPosition, to: r.position })),
       },
       vitals: {
-        latestLcp: vitals[0]?.lcp || null,
-        latestCls: vitals[0]?.cls || null,
-        latestInp: vitals[0]?.inp || null,
+        latestLcp: vitals?.lcp.value ?? null,
+        latestCls: vitals?.cls.value ?? null,
+        latestInp: vitals?.inp.value ?? null,
+        rating: vitals?.rating ?? "not_assessed",
+        /** Which reading the values are of; null when there is none. */
+        basis: vitals
+          ? {
+              source: vitals.source,
+              scope: vitals.scope,
+              device: vitals.device,
+              measuredAt: vitals.measuredAt.toISOString(),
+            }
+          : null,
       },
       linkBuilding: {
         newProspects: newProspects.length,

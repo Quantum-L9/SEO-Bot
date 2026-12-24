@@ -224,7 +224,11 @@ export async function loadOutcomeReportInput(
   const vitalsColumns = {
     url: schema.webVitals.url,
     source: schema.webVitals.source,
+    scope: schema.webVitals.scope,
     device: schema.webVitals.device,
+    status: schema.webVitals.status,
+    percentile: schema.webVitals.percentile,
+    tbt: schema.webVitals.tbt,
     lcp: schema.webVitals.lcp,
     inp: schema.webVitals.inp,
     cls: schema.webVitals.cls,
@@ -274,7 +278,13 @@ export async function loadOutcomeReportInput(
     db
       .select(vitalsColumns)
       .from(schema.webVitals)
-      .where(and(eq(schema.webVitals.clientId, clientId), lt(schema.webVitals.measuredAt, from)))
+      .where(
+        and(
+          eq(schema.webVitals.clientId, clientId),
+          eq(schema.webVitals.status, "measured"),
+          lt(schema.webVitals.measuredAt, from),
+        ),
+      )
       .orderBy(desc(schema.webVitals.measuredAt))
       .limit(BEFORE_LIMIT),
     db

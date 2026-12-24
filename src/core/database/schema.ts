@@ -116,6 +116,24 @@ export const webVitals = pgTable(
     rating: varchar("rating", { length: 20 }),
     device: varchar("device", { length: 10 }).default("mobile"),
     measuredAt: timestamp("measured_at").notNull().defaultNow(),
+    // Migration 0009. What the reading is of and over (modules/web-vitals/assessment.ts).
+    /** `measured`, `no_data` or `failed`. Only a measured row carries a value. */
+    status: varchar("status", { length: 20 }).notNull().default("measured"),
+    statusReason: varchar("status_reason", { length: 60 }),
+    /** `page` or `origin`. Null on a row from before 0009 whose scope is unknown. */
+    scope: varchar("scope", { length: 10 }),
+    /** 75 for field data; null for a lab run. */
+    percentile: integer("percentile"),
+    /** Total Blocking Time in ms, lab only. Never an INP. */
+    tbt: real("tbt"),
+    /** Page loads behind each metric: `{ "lcp": 41, ... }`. */
+    samples: jsonb("samples").$type<Record<string, number>>(),
+    windowStart: timestamp("window_start"),
+    windowEnd: timestamp("window_end"),
+    /** The slowest element or file per metric, as visitors' browsers named it. */
+    causes: jsonb("causes").$type<Record<string, Record<string, string>>>(),
+    /** The release live for the whole window. Null when it spans several or none is known. */
+    releaseContractId: text("release_contract_id"),
   },
   (table) => ({
     clientUrlIdx: index("idx_vitals_client_url").on(table.clientId, table.url),

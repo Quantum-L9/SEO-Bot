@@ -20,6 +20,7 @@
     "0005_intelligence_reporting_views": "d8b03265e9642625dfc63d1f3d8e3db162c1ebf1c373b48aface54840a9eba5b",
     "0006_search_submission_receipts": "9017b21b005ea4f5f9d674c0788a01f34ce62e4a74b5422ef0b3ac502c1f2b81",
     "0007_search_measurement": "c06c5b7cf89a0beeb7595a81e318970a8c7d5cfeae90a7952394cdd792a43e80",
-    "0008_action_outcome_memory_columns": "d3df8c9088d84704a744932a21d7299ff21180b7eafd30dd6b9d22530dc483de"
+    "0008_action_outcome_memory_columns": "d3df8c9088d84704a744932a21d7299ff21180b7eafd30dd6b9d22530dc483de",
+    "0009_web_vitals_readings": "cf97e1982aa0810bc11464897be4c3288132e1265273b8a01a29faaca4e3c54d"
   }
 }

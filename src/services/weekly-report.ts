@@ -20,6 +20,8 @@ import nodemailer from "nodemailer";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import type { VitalRating } from "../modules/web-vitals/assessment.js";
+import { type HeadlineVitals, headlineVitals } from "../modules/web-vitals/headline.js";
 
 const logger = createModuleLogger("weekly-report");
 
@@ -38,11 +40,8 @@ interface WeeklyReportData {
     stable: number;
     avgPosition: number;
   };
-  vitals: {
-    lcp: { value: number; rating: string; trend: string };
-    cls: { value: number; rating: string; trend: string };
-    inp: { value: number; rating: string; trend: string };
-  };
+  /** Null when no reading of the last two weeks can stand for the site. */
+  vitals: HeadlineVitals | null;
   actionsExecuted: Array<{
     action: string;
     description: string;
@@ -134,16 +133,7 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
     positions.length > 0 ? positions.reduce((a, b) => a + b, 0) / positions.length : 0;
 
   // Vitals
-  const vitals = await db
-    .select()
-    .from(schema.webVitals)
-    .where(
-      and(eq(schema.webVitals.clientId, clientId), gte(schema.webVitals.measuredAt, oneWeekAgo)),
-    )
-    .orderBy(desc(schema.webVitals.measuredAt))
-    .limit(5);
-
-  const latestVital = vitals[0];
+  const vitals = await headlineVitals(clientId);
 
   // Actions executed this week, and approved changes a release shipped this week.
   // The release stamp is required: older rows had `executed_at` set on approval.
@@ -224,11 +214,7 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
       stable: rankings.length - improved.length - declined.length,
       avgPosition: Math.round(avgPosition * 10) / 10,
     },
-    vitals: {
-      lcp: { value: latestVital?.lcp || 0, rating: latestVital?.rating || "unknown", trend: "→" },
-      cls: { value: latestVital?.cls || 0, rating: latestVital?.rating || "unknown", trend: "→" },
-      inp: { value: latestVital?.inp || 0, rating: latestVital?.rating || "unknown", trend: "→" },
-    },
+    vitals,
     actionsExecuted: actions.map((a) => ({
       action: a.action,
       description: a.description,
@@ -279,6 +265,43 @@ function riskColor(level: unknown): string {
   if (level === "low") return "#d4edda";
   if (level === "medium") return "#fff3cd";
   return "#f8d7da";
+}
+
+const RATING_TEXT: Record<VitalRating, string> = {
+  good: "good",
+  needs_improvement: "needs improvement",
+  poor: "poor",
+  not_assessed: "not measured",
+};
+
+/** The site's vitals, naming whose they are: a lab run is not what visitors had. */
+export function vitalsTable(vitals: HeadlineVitals | null): string {
+  if (!vitals) return "<p>Not measured in the last two weeks.</p>";
+  const basis =
+    vitals.source === "psi"
+      ? `one lab test of the home page (${vitals.device})`
+      : `real visits to the whole site (${vitals.device}, ${vitals.source === "rum" ? "this site's own measurements" : "Chrome users"})`;
+  const row = (
+    name: string,
+    metric: { value: number | null; rating: VitalRating },
+    text: string,
+  ) => `
+      <tr>
+        <td style="padding: 8px;"><strong>${name}</strong></td>
+        <td style="padding: 8px;">${metric.value === null ? "N/A" : text}</td>
+        <td style="padding: 8px;">${RATING_TEXT[metric.rating]}</td>
+      </tr>`;
+  return `<table style="width: 100%; border-collapse: collapse;">${row(
+    "LCP",
+    vitals.lcp,
+    `${((vitals.lcp.value ?? 0) / 1000).toFixed(1)}s`,
+  )}${row("CLS", vitals.cls, (vitals.cls.value ?? 0).toFixed(3))}${row(
+    "INP",
+    vitals.inp,
+    `${(vitals.inp.value ?? 0).toFixed(0)}ms`,
+  )}
+    </table>
+    <p style="margin: 8px 0 0 0; font-size: 13px; color: #666;">From ${basis}.</p>`;
 }
 
 function generateHtmlReport(data: WeeklyReportData): string {
@@ -393,23 +416,7 @@ function generateHtmlReport(data: WeeklyReportData): string {
   <!-- Web Vitals -->
   <div style="background: #f8f9fa; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
     <h2 style="margin: 0 0 12px 0; font-size: 18px;">Core Web Vitals</h2>
-    <table style="width: 100%; border-collapse: collapse;">
-      <tr>
-        <td style="padding: 8px;"><strong>LCP</strong></td>
-        <td style="padding: 8px;">${vitals.lcp.value ? `${vitals.lcp.value.toFixed(1)}s` : "N/A"}</td>
-        <td style="padding: 8px;">${vitals.lcp.rating}</td>
-      </tr>
-      <tr>
-        <td style="padding: 8px;"><strong>CLS</strong></td>
-        <td style="padding: 8px;">${vitals.cls.value ? vitals.cls.value.toFixed(3) : "N/A"}</td>
-        <td style="padding: 8px;">${vitals.cls.rating}</td>
-      </tr>
-      <tr>
-        <td style="padding: 8px;"><strong>INP</strong></td>
-        <td style="padding: 8px;">${vitals.inp.value ? `${vitals.inp.value.toFixed(0)}ms` : "N/A"}</td>
-        <td style="padding: 8px;">${vitals.inp.rating}</td>
-      </tr>
-    </table>
+    ${vitalsTable(vitals)}
   </div>
 
   <!-- Actions Taken -->

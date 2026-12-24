@@ -64,6 +64,13 @@
       "when": 1797987416395,
       "tag": "0008_action_outcome_memory_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798073816395,
+      "tag": "0009_web_vitals_readings",
+      "breakpoints": true
     }
   ]
 }

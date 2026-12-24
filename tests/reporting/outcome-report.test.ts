@@ -64,7 +64,11 @@ function populatedInput(): OutcomeReportInput {
     {
       url: "https://quantumaipartners.com",
       source: "psi",
+      scope: "page",
       device: "mobile",
+      status: "measured",
+      percentile: null,
+      tbt: 120,
       lcp: 3100,
       inp: 240,
       cls: 0.12,
@@ -76,7 +80,11 @@ function populatedInput(): OutcomeReportInput {
     {
       url: "https://quantumaipartners.com",
       source: "psi",
+      scope: "page",
       device: "mobile",
+      status: "measured",
+      percentile: null,
+      tbt: 120,
       lcp: 2900,
       inp: 210,
       cls: 0.1,
@@ -86,7 +94,11 @@ function populatedInput(): OutcomeReportInput {
     {
       url: "https://quantumaipartners.com",
       source: "psi",
+      scope: "page",
       device: "mobile",
+      status: "measured",
+      percentile: null,
+      tbt: 120,
       lcp: 2200,
       inp: 180,
       cls: 0.05,
@@ -188,7 +200,10 @@ describe("buildOutcomeReport — populated period", () => {
       {
         url: "https://quantumaipartners.com",
         source: "psi",
+        scope: "page",
         device: "mobile",
+        percentile: null,
+        tbtMs: 120,
         lcpMs: 2200,
         inpMs: 180,
         cls: 0.05,
@@ -197,6 +212,24 @@ describe("buildOutcomeReport — populated period", () => {
         previous: { lcpMs: 3100, inpMs: 240, cls: 0.12, measuredAt: "2026-11-08T18:00:00.000Z" },
       },
     ]);
+  });
+
+  it("never compares a page with the whole site, and reports only measured rows", () => {
+    const input = populatedInput();
+    const [row] = input.vitals;
+    if (!row) throw new Error("fixture has no vitals");
+    input.vitals = [{ ...row, scope: "origin" }];
+    expect(buildOutcomeReport(input).coreWebVitals.data?.measurements).toEqual([
+      expect.objectContaining({ scope: "origin", previous: null }),
+    ]);
+    // An average from before scopes were recorded, then a provider that failed.
+    input.vitals = [{ ...row, scope: null }];
+    expect(buildOutcomeReport(input).coreWebVitals.status).toBe("no_data");
+    input.vitals = [{ ...row, status: "failed", lcp: null, inp: null, cls: null }];
+    expect(buildOutcomeReport(input).coreWebVitals).toMatchObject({
+      status: "no_data",
+      note: expect.stringContaining("failed"),
+    });
   });
 
   it("aggregates AI citation checks by platform", () => {

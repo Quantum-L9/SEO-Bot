@@ -234,39 +234,50 @@ export const pageExperienceExtractor: SignalExtractor = {
   },
 };
 
-/** LCP got materially worse versus the preceding fortnight. */
+/**
+ * LCP got materially worse versus the preceding fortnight. A page is compared with
+ * itself in the same source and on the same device: a lab run against visitors'
+ * numbers, or a page against the whole site, always "regresses".
+ */
 export const lcpRegressionExtractor: SignalExtractor = {
   signalType: "lcp_regression",
   description: "Pages whose LCP regressed materially against their own recent baseline.",
   query: (clientId) => sql`
     WITH latest AS (
-      SELECT DISTINCT ON (reporting.path_from_url(url), COALESCE(device, 'mobile'))
+      SELECT DISTINCT ON (reporting.path_from_url(url), source, COALESCE(device, 'mobile'))
              reporting.path_from_url(url) AS page_path,
+             source,
              COALESCE(device, 'mobile') AS device,
              lcp,
              measured_at
       FROM web_vitals
       WHERE client_id = ${clientId}::uuid
+        AND status = 'measured'
+        AND scope = 'page'
         AND lcp IS NOT NULL
         AND measured_at >= now() - interval '3 days'
-      ORDER BY reporting.path_from_url(url), COALESCE(device, 'mobile'), measured_at DESC
+      ORDER BY reporting.path_from_url(url), source, COALESCE(device, 'mobile'), measured_at DESC
     ),
     baseline AS (
       SELECT reporting.path_from_url(url) AS page_path,
+             source,
              COALESCE(device, 'mobile') AS device,
              percentile_cont(0.5) WITHIN GROUP (ORDER BY lcp) AS baseline_lcp,
              count(*) AS samples
       FROM web_vitals
       WHERE client_id = ${clientId}::uuid
+        AND status = 'measured'
+        AND scope = 'page'
         AND lcp IS NOT NULL
         AND measured_at <  now() - interval '3 days'
         AND measured_at >= now() - interval '17 days'
-      GROUP BY 1, 2
+      GROUP BY 1, 2, 3
       HAVING count(*) >= 3
     )
-    SELECT l.page_path, l.device, l.lcp AS current_lcp, b.baseline_lcp, b.samples, l.measured_at
+    SELECT l.page_path, l.source, l.device, l.lcp AS current_lcp, b.baseline_lcp, b.samples, l.measured_at
     FROM latest l
-    JOIN baseline b ON b.page_path = l.page_path AND b.device = l.device
+    JOIN baseline b
+      ON b.page_path = l.page_path AND b.source = l.source AND b.device = l.device
     WHERE b.baseline_lcp > 0
       AND l.lcp >= 2500
       AND l.lcp >= b.baseline_lcp * 1.2
@@ -293,6 +304,7 @@ export const lcpRegressionExtractor: SignalExtractor = {
       evidence: {
         page_path: pagePath,
         device: asString(row.device),
+        source: asString(row.source),
         current_lcp: currentLcp,
         baseline_lcp: Math.round(baselineLcp),
         regression_ratio: Math.round(ratio * 100) / 100,

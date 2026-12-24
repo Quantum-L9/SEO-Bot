@@ -25,3 +25,12 @@ export {
   POSTHOG_SITE_EMITTED_EVENTS,
   type PostHogEventName,
 } from "@quantum-l9/bot-interop";
+
+/**
+ * One Core Web Vital, or a supporting timing, of one page load. Website-Bot sends it
+ * from src/stages/analytics-client.ts (`WEB_VITALS_EVENT`), which documents its
+ * properties. The name belongs in bot-interop's posthog-events.ts with the others. It
+ * is here because that package has other changes in flight, and a second edit would
+ * fork the digest both bots compare.
+ */
+export const WEB_VITALS_EVENT = "web_vitals";

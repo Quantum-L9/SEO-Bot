@@ -39,6 +39,7 @@ import {
 } from "../intelligence/release-candidates.js";
 import { withdrawAcceptance, withdrawRelease } from "../intelligence/release-withdrawal.js";
 import type { OpportunityType } from "../intelligence/types.js";
+import { headlineVitals } from "../modules/web-vitals/headline.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
 import { getRefreshStatus } from "../reporting/refresh.js";
@@ -78,7 +79,8 @@ const esc = escapeHtml;
 
 function healthBadgeClass(rating: unknown): string {
   if (rating === "good") return "good";
-  if (rating === "needs-improvement") return "warning";
+  if (rating === "needs_improvement") return "warning";
+  if (rating === "not_assessed") return "pending";
   return "critical";
 }
 
@@ -208,12 +210,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
     // Get per-client health scores (simplified: based on latest vitals rating)
     const clientSummaries = await Promise.all(
       clients.map(async (client) => {
-        const [latestVital] = await db
-          .select()
-          .from(schema.webVitals)
-          .where(eq(schema.webVitals.clientId, client.id))
-          .orderBy(desc(schema.webVitals.measuredAt))
-          .limit(1);
+        const vitals = await headlineVitals(client.id);
 
         const [latestRanking] = await db
           .select({
@@ -236,7 +233,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
 
         return {
           ...client,
-          healthRating: latestVital?.rating || "unknown",
+          healthRating: vitals?.rating ?? "not_assessed",
           avgPosition: latestRanking?.avgPos ? Math.round(latestRanking.avgPos * 10) / 10 : null,
           pendingApprovals: clientPending[0]?.count || 0,
         };
