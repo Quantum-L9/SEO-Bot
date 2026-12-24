@@ -937,6 +937,7 @@ export const rankingPageExtractor: SignalExtractor = {
         ranking_page: ranking,
         market_key: where.marketKey,
         place: where.place,
+        primary_market: true,
         best_position: asNumber(row.best_position),
         checks: pages.length,
         last_checked: asString(row.last_checked),

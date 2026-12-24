@@ -15,8 +15,8 @@ vi.mock("../../src/core/config.js", () => ({ getConfig: () => ({}) }));
 vi.mock("../../src/core/database/index.js", () => ({ getDb: () => ({}), schema: {} }));
 
 import { planOpportunity } from "../../src/intelligence/action-planner.js";
-import { attributionMarketFromStored } from "../../src/intelligence/lifecycle.js";
 import { buildOpportunities } from "../../src/intelligence/opportunity-scorer.js";
+import { marketOfOpportunity } from "../../src/intelligence/outcome-attributor.js";
 import { defaultPolicyState } from "../../src/intelligence/policy-engine.js";
 import {
   localCompetitorExtractor,
@@ -124,10 +124,13 @@ describe("weak visibility in a declared place", () => {
   });
 
   it("is measured later in the market it was found in", () => {
-    const { evidence, targetKeyword } = only(weak());
-    expect(attributionMarketFromStored({ evidence, targetKeyword })).toBe(KY);
-    expect(attributionMarketFromStored({ evidence, targetKeyword: "another" })).toBeNull();
-    expect(attributionMarketFromStored({ evidence: {}, targetKeyword })).toBeNull();
+    expect(marketOfOpportunity(only(weak()))).toBe(KY);
+    // The primary market needs no name, and wins when both are weak.
+    expect(marketOfOpportunity(only(weak({ market_key: TN })))).toBeNull();
+    const both = [weak(), weak({ market_key: TN })].filter((s) => s !== null);
+    expect(marketOfOpportunity(buildOpportunities(both).opportunities[0])).toBeNull();
+    // An opportunity recorded without a market.
+    expect(marketOfOpportunity({ targetKeyword: "x", evidence: {} })).toBeNull();
   });
 });
 

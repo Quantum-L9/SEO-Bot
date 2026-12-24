@@ -75,6 +75,37 @@ describe.skipIf(skip)("geographic signals from stored observations", () => {
         '[{"position":1,"title":"R","domain":"rival.example"}]'::jsonb,
         now() - make_interval(days => ${daysAgo}))
     `);
+  /** An actioned opportunity about keyword "k" in one place, its action and its decision. */
+  const finding = async (state: string, primary: boolean, experimentId?: string) => {
+    const evidence = {
+      signals: [{ evidence: { keyword: "k", market_key: key(state), primary_market: primary } }],
+    };
+    const rows = await ctx.db.execute(sql`
+      WITH o AS (
+        INSERT INTO intelligence_opportunities (client_id, opportunity_type, title, description,
+          target_keyword, score, status, fingerprint, evidence)
+        VALUES (${clientId}::uuid, 'service_area_visibility', 't', 'd', 'k', 30, 'actioned',
+          ${state}, ${JSON.stringify(evidence)}::jsonb)
+        RETURNING id
+      ), a AS (
+        INSERT INTO action_log (client_id, module, action, description, rationale, risk_level,
+          reversible, status, triggered_by, created_at, executed_at, metadata)
+        VALUES (${clientId}::uuid, 'intelligence', 'content_rewrite', 'd', 'r', 'medium',
+          true, 'approved', 'test', now() - interval '10 days', now(),
+          jsonb_build_object('proposalOnly', true, 'experiment_id', ${experimentId ?? null}::text,
+            'release', jsonb_build_object('contractId', 'live-geo', 'releasedAt',
+              to_char(now() AT TIME ZONE 'UTC' - interval '5 days', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))))
+        RETURNING id
+      ), d AS (
+        INSERT INTO intelligence_decisions (client_id, opportunity_id, decision_type, decision,
+          rationale, action_log_id)
+        SELECT ${clientId}::uuid, o.id, 'x', 'propose_action', 'r', a.id FROM o, a
+        RETURNING id, opportunity_id
+      )
+      SELECT id AS "decisionId", opportunity_id AS "opportunityId" FROM d
+    `);
+    return (rows as unknown as { rows: { decisionId: string; opportunityId: string }[] }).rows[0];
+  };
   const signals = async () => {
     const result = await extractSignals(clientId, [
       marketVisibilityExtractor,
@@ -117,6 +148,13 @@ describe.skipIf(skip)("geographic signals from stored observations", () => {
     await ctx.db.execute(
       sql`DELETE FROM intelligence_experiments WHERE client_id = ${clientId}::uuid`,
     );
+    await ctx.db.execute(
+      sql`DELETE FROM intelligence_decisions WHERE client_id = ${clientId}::uuid`,
+    );
+    await ctx.db.execute(
+      sql`DELETE FROM intelligence_opportunities WHERE client_id = ${clientId}::uuid`,
+    );
+    await ctx.db.execute(sql`DELETE FROM action_log WHERE client_id = ${clientId}::uuid`);
     await ctx.db.execute(sql`DELETE FROM competitor_snapshots WHERE client_id = ${clientId}::uuid`);
     await dropClient(ctx.db, clientId);
     await ctx.pool.end();
@@ -163,9 +201,11 @@ describe.skipIf(skip)("geographic signals from stored observations", () => {
       await check("Tennessee", 3, -hours);
       await check("Tennessee", 30, hours);
     }
+    // Two findings about one keyword, shipped by one release: one experiment.
+    const kentucky = await finding("Kentucky", false);
     const experimentId = await openExperiment({
       clientId,
-      decisionId: null,
+      decisionId: kentucky.decisionId,
       actionOutcomeId: null,
       hypothesis: "h",
       targetMetric: "serp_position",
@@ -173,14 +213,27 @@ describe.skipIf(skip)("geographic signals from stored observations", () => {
       entityId: "k",
       executedAt: new Date(released),
       releaseContractId: "live-geo",
-      marketKey: key("Kentucky"),
       baselineDays: 2,
       measurementDays: 2,
     });
+    const tennessee = await finding("Tennessee", true, experimentId);
     const measured = (await measureDueExperiments()).find((m) => m.experimentId === experimentId);
     expect(measured).toMatchObject({
       verdict: "improved",
       comparison: { baseline: 18, measured: 7 },
+      opportunityStatus: "resolved",
     });
+    const rows = await ctx.db.execute(sql`
+      SELECT id, status FROM intelligence_opportunities WHERE client_id = ${clientId}::uuid
+    `);
+    const status = new Map(
+      (rows as unknown as { rows: { id: string; status: string }[] }).rows.map((r) => [
+        r.id,
+        r.status,
+      ]),
+    );
+    expect(status.get(kentucky.opportunityId)).toBe("resolved");
+    // Tennessee fell from 3 to 30. Kentucky's rise must not close it.
+    expect(status.get(tennessee.opportunityId)).toBe("actioned");
   });
 });

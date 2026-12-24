@@ -8,7 +8,7 @@ Accepted by the operator on 2026-12-24, with the plan of campaign WB-SEO-LOCAL-I
 2026-12-24
 
 ## Context
-Rankings and local results now name their market (ADR-0023, ADR-0024). Nothing read them for a place: a client invisible in half of its declared states got no finding, and the improvement loop could not propose anything about it.
+Rankings and local results now name their market (ADR-0023, ADR-0026). Nothing read them for a place: a client invisible in half of its declared states got no finding, and the improvement loop could not propose anything about it.
 
 ## Decision
 1. **Four signals join the existing intelligence plane:**
@@ -20,7 +20,7 @@ Rankings and local results now name their market (ADR-0023, ADR-0024). Nothing r
 3. **Unobserved is not weak.** A signal needs at least two checks, the latest three agreeing. The two visibility signals also need the first check to be four weeks old.
 4. **The remedy is an existing page.** One proposal per page collects its places. It asks for facts the business can confirm, never for a page per place, and never names an office that was not declared.
 5. **What the business serves is the operator's to declare.** `undeclared_place_keyword` is a diagnostic: it is recorded and proposes no change.
-6. **An experiment is judged in the market its opportunity named.** The market is kept on the experiment. Two proposals for one keyword in two markets are two measurements.
+6. **An experiment is judged in the market its opportunity named.** It is read from the opportunity behind the experiment. A keyword found weak in several places is judged in the primary one when that is among them. When one release ships proposals about one keyword in two markets, they share an experiment, and its verdict closes only the findings of its own market.
 7. **Nothing else about the loop changes.** The action is the existing `content_rewrite`, an operator approves it, and Website-Bot compiles it. The proposal contract is unchanged: the places travel in its text.
 
 ## Rationale
@@ -30,6 +30,7 @@ Rankings and local results now name their market (ADR-0023, ADR-0024). Nothing r
 ## Consequences
 - A client's first geographic findings appear about four weeks after its market is first measured. Places other than the primary one are checked in rotation, so theirs take longer.
 - Winning a place in the pack also needs a Google Business Profile, which the bot neither reads nor changes. The experiment measures the page's organic position, not its pack position.
+- A finding whose market was not the one measured stays `actioned` until it expires. A later run finds it again if it is still real.
 - When a page already has another finding (a ranking drop, a slow page), that one decides the action and the geographic evidence travels with it.
 
 ## Alternatives Considered
