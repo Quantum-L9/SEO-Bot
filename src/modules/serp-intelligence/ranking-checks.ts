@@ -10,7 +10,8 @@
  * A declared market never adds a paid call. A run makes as many checks as it did
  * when every client had one market: one per keyword, up to
  * SERP_MAX_KEYWORDS_PER_RUN. When a client declares further markets, a quarter of
- * those checks rotates through them, so more markets mean a slower rotation.
+ * those checks rotates through them, so more markets mean a slower rotation. A run
+ * of a single check has no quarter to give: it goes to them every fourth day.
  */
 
 import { type SearchMarket, searchMarketKey } from "@quantum-l9/bot-interop";
@@ -26,6 +27,7 @@ export interface RankingCheck extends TargetKeyword {
 }
 
 const OTHER_MARKETS_SHARE = 4;
+const DAY_MS = 86_400_000;
 
 const check = (keyword: TargetKeyword, market: SearchMarket, primary: boolean): RankingCheck => ({
   ...keyword,
@@ -47,12 +49,15 @@ export function planRankingChecks(
   keywords: readonly TargetKeyword[],
   markets: Extract<ClientSearchMarkets, { status: "resolved" }>,
   cap: number,
+  now: Date = new Date(),
 ): RankingCheckPlan {
   const primary = keywords.map((k) => check(k, markets.primary, true));
   // Keyword by keyword, so the first keyword is seen in every market before the second.
   const others = keywords.flatMap((k) => markets.others.map((market) => check(k, market, false)));
   const slots = Math.min(cap, keywords.length);
-  const share = slots > 1 ? Math.max(1, Math.floor(slots / OTHER_MARKETS_SHARE)) : 0;
+  const otherMarketsDay = Math.floor(now.getTime() / DAY_MS) % OTHER_MARKETS_SHARE === 0;
+  const share =
+    slots > 1 ? Math.max(1, Math.floor(slots / OTHER_MARKETS_SHARE)) : otherMarketsDay ? slots : 0;
   const otherSlots = Math.min(others.length, share);
   return { primary, others, primarySlots: slots - otherSlots, otherSlots };
 }
