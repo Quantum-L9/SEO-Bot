@@ -173,6 +173,22 @@ describe("buildImprovementProposal", () => {
     ]);
   });
 
+  it("names the citation checks behind an FAQ proposal, and skips what is not one", () => {
+    const observedAt = "2026-12-09T09:00:00.000Z";
+    const refsOf = (observations: unknown) => {
+      const proposal = buildImprovementProposal(row({}, { observations }), "acme");
+      assertImprovementProposalV1(proposal);
+      return proposal.evidence_refs;
+    };
+    expect(refsOf([{ id: "check-1", query: "q?", observedAt }, null, { id: 7 }, "x"])).toEqual([
+      { kind: "answer_engine_observation", id: "check-1", observed_at: observedAt },
+    ]);
+    expect(refsOf("not a list")).toEqual([]);
+    expect(
+      refsOf(Array.from({ length: 40 }, (_, n) => ({ id: `c-${n}`, observedAt }))),
+    ).toHaveLength(18);
+  });
+
   it("says why a row cannot be sent", () => {
     expect(unsealableReason(row(), "acme")).toBeNull();
     expect(unsealableReason(row({}, { clientUrl: "/a b" }), "acme")).toBe(

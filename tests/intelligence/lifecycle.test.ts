@@ -342,6 +342,22 @@ describe("measurementFromProposal", () => {
     ).toMatchObject({ targetMetric: "page_exit_rate", entityId: "/roofing" });
   });
 
+  it("judges an answer-engine proposal by no other metric", () => {
+    const clientUrl = "https://client.example/roofing/";
+    expect(
+      measurementFromProposal("faq_content_add", {
+        clientUrl,
+        measurement: { metric: "aeo_citation_rate", platform: "perplexity" },
+      }),
+    ).toBeNull();
+    // Anything it cannot read is judged as before.
+    for (const measurement of [null, "x", { platform: "p" }]) {
+      expect(measurementFromProposal("faq_content_add", { clientUrl, measurement })).toMatchObject({
+        targetMetric: "page_exit_rate",
+      });
+    }
+  });
+
   it("returns null when the record names neither", () => {
     expect(measurementFromProposal("faq_content_update", { keyword: " " })).toBeNull();
     expect(measurementFromProposal("faq_content_update", null)).toBeNull();

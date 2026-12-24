@@ -235,9 +235,11 @@ describe("migrated modules run on DeepSeek with no router keys", () => {
     reply = "[]";
     // FAQ optimization runs on the route-owned content plan (campaign 10): one
     // sealed PageContentContract row and one observed un-cited query. Every
-    // select resolves to these rows; each reader keeps the rows of its shape.
+    // select resolves to these rows, so the plan reads as a citation check too.
     dbRows.rows = [
       {
+        query: "metal roofing",
+        cited: true,
         payload: {
           routes: [
             {

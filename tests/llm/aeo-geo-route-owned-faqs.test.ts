@@ -87,17 +87,32 @@ vi.mock("../../src/core/database/index.js", () => {
     db.filters = {};
     return query(t.__table, db.filters);
   };
+  const connection = {
+    select: () => ({ from }),
+    selectDistinct: () => ({ from }),
+    execute: async () => ({ rows: [] }),
+    insert: (t: { __table: string }) => ({
+      values: (values: Record<string, unknown>) => {
+        if (db.failInsertsInto === t.__table) throw new Error("insert refused");
+        db.inserts.push({ table: t.__table, values });
+        return { returning: async () => [{ id: `${t.__table}-${db.inserts.length}` }] };
+      },
+    }),
+  };
   return {
     schema,
     getDb: () => ({
-      select: () => ({ from }),
-      selectDistinct: () => ({ from }),
-      insert: (t: { __table: string }) => ({
-        values: async (values: Record<string, unknown>) => {
-          if (db.failInsertsInto === t.__table) throw new Error("insert refused");
-          db.inserts.push({ table: t.__table, values });
-        },
-      }),
+      ...connection,
+      // All or nothing, as the database does it.
+      transaction: async <T>(work: (tx: typeof connection) => Promise<T>): Promise<T> => {
+        const before = db.inserts.length;
+        try {
+          return await work(connection);
+        } catch (error) {
+          db.inserts.length = before;
+          throw error;
+        }
+      },
     }),
   };
 });
@@ -131,6 +146,7 @@ import {
   FAQ_OPTIMIZATION_SYSTEM_PROMPT,
   faqDestination,
 } from "../../src/modules/aeo-geo/faq-ownership.js";
+import { proposedFaqText } from "../../src/modules/aeo-geo/faq-proposal.js";
 import { runCitationCheck, runFaqOptimization } from "../../src/modules/aeo-geo/index.js";
 
 /* ── Fixtures ─────────────────────────────────────────────────────────────── */
@@ -229,6 +245,14 @@ const PLUMBER_PLAN = plan([
 
 const job = (data: Record<string, unknown>) => ({ data }) as never;
 
+/** One stored citation check, as the database returns it. */
+const check = (query: string, cited: boolean, checkedAt = "2026-12-20T09:00:00.000Z") => ({
+  id: `check-${query}`,
+  query,
+  cited,
+  checkedAt: new Date(checkedAt),
+});
+
 beforeEach(() => {
   db.rows = {};
   db.inserts = [];
@@ -280,8 +304,8 @@ describe("FAQ destination comes from route ownership in the content plan", () =>
   it("writes and stores FAQs on the owning route, never at /faq", async () => {
     db.rows.buildIntelligenceArtifacts = [{ payload: PLUMBER_PLAN }];
     db.rows.aeoCitations = [
-      { query: "how long does water heater replacement take", cited: false },
-      { query: "drain cleaning", cited: true },
+      check("how long does water heater replacement take", false),
+      check("drain cleaning", true),
     ];
     llm.generateText.mockResolvedValue(
       JSON.stringify([
@@ -317,7 +341,7 @@ describe("FAQ destination comes from route ownership in the content plan", () =>
     const CANONICAL = "cedar-hollow-plumbing";
     // Artifacts are stored under the client_id Website-Bot sealed them with.
     db.rows.buildIntelligenceArtifacts = [{ clientId: CANONICAL, payload: PLUMBER_PLAN }];
-    db.rows.aeoCitations = [{ query: "how long does water heater replacement take", cited: false }];
+    db.rows.aeoCitations = [check("how long does water heater replacement take", false)];
     llm.generateText.mockResolvedValue(
       JSON.stringify([
         {
@@ -347,7 +371,7 @@ describe("FAQ destination comes from route ownership in the content plan", () =>
   it("falls back to the database id for a client registered without a canonical id", async () => {
     const DB_UUID = "5b0c2f0e-7a51-4d3c-9c1e-2f6a8d9b4e10";
     db.rows.buildIntelligenceArtifacts = [{ clientId: DB_UUID, payload: PLUMBER_PLAN }];
-    db.rows.aeoCitations = [{ query: "unrelated question nobody owns", cited: false }];
+    db.rows.aeoCitations = [check("unrelated question nobody owns", false)];
     const outcome = await runFaqOptimization(
       job({ clientId: DB_UUID, clientDomain: "cedarhollowplumbing.example", clientConfig: {} }),
     );
@@ -367,7 +391,7 @@ describe("FAQ destination comes from route ownership in the content plan", () =>
   });
 
   it("does nothing (and calls no LLM) without a content plan", async () => {
-    db.rows.aeoCitations = [{ query: "water heater replacement", cited: false }];
+    db.rows.aeoCitations = [check("water heater replacement", false)];
     const outcome = await runFaqOptimization(job({ clientId: "c-1", clientDomain: "a.example" }));
     expect(outcome).toEqual({ status: "no_content_plan" });
     expect(llm.generateText).not.toHaveBeenCalled();
@@ -386,7 +410,7 @@ describe("FAQ optimization never asks for invented numbers", () => {
     expect(FAQ_OPTIMIZATION_SYSTEM_PROMPT).toMatch(/Never invent statistics, numbers/);
 
     db.rows.buildIntelligenceArtifacts = [{ payload: PAYROLL_PLAN }];
-    db.rows.aeoCitations = [{ query: "multi-state payroll compliance", cited: false }];
+    db.rows.aeoCitations = [check("multi-state payroll compliance", false)];
     await runFaqOptimization(job({ clientId: "c-1", clientDomain: "northbeam.example" }));
     const [, system, user] = llm.generateText.mock.calls[0] as [string, string, string];
     expect(system).toBe(FAQ_OPTIMIZATION_SYSTEM_PROMPT);
@@ -410,7 +434,7 @@ describe("FAQ optimization never asks for invented numbers", () => {
         },
         { question: "Do you file W-2s?", answer: "Yes." },
       ],
-      PAYROLL_FACTS,
+      contractRoute("multi-state-payroll", "multi-state payroll", PAYROLL_FACTS),
     );
     expect(accepted.map((faq) => faq.question)).toEqual(["How many states do you cover?"]);
     expect(rejected).toEqual([
@@ -423,19 +447,137 @@ describe("FAQ optimization never asks for invented numbers", () => {
   });
 });
 
+/* ── From an un-cited question to a proposal ───────────────────────────────── */
+
+describe("an un-cited question becomes one proposal for the page that owns it", () => {
+  const CEDAR = { clientId: "c-1", clientDomain: "cedarhollowplumbing.example" };
+  const QUESTION = "how long does water heater replacement take";
+  const PAGE = "https://cedarhollowplumbing.example/water-heaters";
+  const DRAFT = {
+    question: "How long does a water heater replacement take?",
+    answer:
+      "Cedar Hollow Plumbing drains the old tank, fits the new one and tests every connection in the same visit for homes in Cedar Hollow and Millbrook.",
+  };
+  const actions = () =>
+    db.inserts.filter((insert) => insert.table === "actionLog").map((insert) => insert.values);
+  const run = () => runFaqOptimization(job(CEDAR));
+
+  beforeEach(() => {
+    db.rows.buildIntelligenceArtifacts = [{ payload: PLUMBER_PLAN }];
+    db.rows.aeoCitations = [check(QUESTION, false)];
+    llm.generateText.mockResolvedValue(JSON.stringify([DRAFT]));
+  });
+
+  it("records it for the operator, with the exact text, its evidence and its metric", async () => {
+    const outcome = await run();
+    expect(actions()).toEqual([
+      expect.objectContaining({
+        clientId: "c-1",
+        module: "aeo-geo",
+        action: "faq_content_add",
+        status: "pending_approval",
+        metadata: {
+          proposalOnly: true,
+          clientUrl: PAGE,
+          routeId: "water-heaters",
+          proposedValue: `Q: ${DRAFT.question}\nA: ${DRAFT.answer}`,
+          measurement: { metric: "aeo_citation_rate", platform: "perplexity" },
+          observations: [
+            { id: `check-${QUESTION}`, query: QUESTION, observedAt: "2026-12-20T09:00:00.000Z" },
+          ],
+        },
+      }),
+    ]);
+    expect(outcome).toMatchObject({ routes: [{ proposal_id: "actionLog-2" }] });
+    // Nothing claims the site changed.
+    expect(alerts.sent).toHaveLength(1);
+    expect(String(alerts.sent[0]?.message)).toContain("waits for your approval");
+  });
+
+  it("proposes nothing for a question the engine has cited since", async () => {
+    db.rows.aeoCitations = [
+      check(QUESTION, true, "2026-12-20T09:00:00.000Z"),
+      check(QUESTION, false, "2026-12-13T09:00:00.000Z"),
+    ];
+    expect(await run()).toEqual({ status: "nothing_owned", unowned: [] });
+    expect(llm.generateText).not.toHaveBeenCalled();
+  });
+
+  it("writes and buys nothing while the page has an open proposal", async () => {
+    db.rows.actionLog = [{ clientId: "c-1", metadata: { clientUrl: `${PAGE}/` } }];
+    expect(await run()).toMatchObject({
+      routes: [{ route_id: "water-heaters", proposal_id: null, already_proposed: true }],
+    });
+    expect(llm.generateText).not.toHaveBeenCalled();
+    expect(db.inserts).toEqual([]);
+    expect(alerts.sent).toEqual([]);
+  });
+
+  it("is not held back by another client's open proposal", async () => {
+    db.rows.actionLog = [{ clientId: "c-2", metadata: { clientUrl: PAGE } }];
+    await run();
+    expect(actions()).toHaveLength(1);
+  });
+
+  it("keeps no drafts when the proposal could not be stored", async () => {
+    db.failInsertsInto = "actionLog";
+    await expect(run()).rejects.toThrow("insert refused");
+    expect(db.inserts).toEqual([]);
+    expect(alerts.sent).toEqual([]);
+  });
+
+  it("proposes nothing when no draft survives the build's own claim rules", async () => {
+    llm.generateText.mockResolvedValue(
+      JSON.stringify([
+        {
+          question: "Are you licensed to replace a water heater?",
+          answer:
+            "Yes, Cedar Hollow Plumbing is fully licensed and insured, and every water heater replacement we do comes with a lifetime warranty.",
+        },
+      ]),
+    );
+    expect(await run()).toMatchObject({
+      routes: [{ accepted: 0, rejected: 1, proposal_id: null }],
+    });
+    expect(db.inserts).toEqual([]);
+  });
+
+  it("drops an answer that makes a claim the page's plan forbids", () => {
+    const route = {
+      ...contractRoute("water-heaters", "water heater replacement", PLUMBER_FACTS),
+      forbidden_claims: ["same visit"],
+    };
+    expect(acceptFaqDrafts([DRAFT], route)).toEqual({
+      accepted: [],
+      rejected: [{ question: DRAFT.question, reason: 'makes the forbidden claim "same visit"' }],
+    });
+  });
+
+  it("proposes whole answers only, as many as the contract carries", () => {
+    const long = (n: number) => ({
+      question: `Question ${n}?`,
+      answer: "word ".repeat(380).trim(),
+    });
+    const { text, included } = proposedFaqText([long(1), long(2), long(3)]);
+    expect(included.map((faq) => faq.question)).toEqual(["Question 1?", "Question 2?"]);
+    expect(text.length).toBeLessThanOrEqual(4_000);
+    expect(text.endsWith("word")).toBe(true);
+  });
+});
+
 /* ── Unobserved is not a negative citation result ──────────────────────────── */
 
 const NORTHBEAM = { clientId: "c-1", clientDomain: "northbeam.example" };
 const stored = (table: string) =>
   db.inserts.filter((insert) => insert.table === table).map((insert) => insert.values);
-const check = (data: Record<string, unknown>) => runCitationCheck(job(data));
+const runCheck = (data: Record<string, unknown>) => runCitationCheck(job(data));
 
 describe("citation checks distinguish unobserved from not cited", () => {
   const clientConfig = { aeoQueries: ["q one?", "q two?", "q three?"] };
 
   it("an engine that cannot be observed stores no 'not cited' rows and raises no alert", async () => {
     engine.observe.mockRejectedValue(new Error("upstream 503"));
-    const outcome = await check({ ...NORTHBEAM, clientConfig });
+    const outcome = await runCheck({ ...NORTHBEAM, clientConfig });
     expect(outcome).toEqual({
       status: "checked",
       totalChecked: 0,
@@ -452,7 +594,7 @@ describe("citation checks distinguish unobserved from not cited", () => {
 
   it("observed negatives are stored and do raise the zero-citation alert", async () => {
     engine.observe.mockResolvedValue({ content: "answer", citations: ["https://rival.example/a"] });
-    const outcome = await check({ ...NORTHBEAM, clientConfig });
+    const outcome = await runCheck({ ...NORTHBEAM, clientConfig });
     expect(outcome).toEqual({
       status: "checked",
       totalChecked: 3,
@@ -468,7 +610,7 @@ describe("citation checks distinguish unobserved from not cited", () => {
       content: "answer",
       citations: ["https://www.northbeam.example/multi-state-payroll"],
     });
-    const outcome = await check({
+    const outcome = await runCheck({
       clientId: "c-1",
       clientDomain: "www.northbeam.example",
       clientConfig: { aeoQueries: ["q?"] },
@@ -484,7 +626,9 @@ describe("citation checks distinguish unobserved from not cited", () => {
   it("losing the evidence row does not fail a run whose answers are already paid for", async () => {
     engine.observe.mockResolvedValue({ content: "answer", citations: [] });
     db.failInsertsInto = "jobExecutions";
-    await expect(check({ ...NORTHBEAM, clientConfig })).resolves.toMatchObject({ totalChecked: 3 });
+    await expect(runCheck({ ...NORTHBEAM, clientConfig })).resolves.toMatchObject({
+      totalChecked: 3,
+    });
     expect(stored("aeoCitations")).toHaveLength(3);
   });
 });
@@ -495,10 +639,10 @@ describe("a citation check asks a fixed set and credits only declared parties", 
   it("asks the content plan's own questions, with no LLM call, the same ones each run", async () => {
     engine.observe.mockResolvedValue({ content: "answer", citations: [] });
     db.rows.buildIntelligenceArtifacts = [{ payload: PAYROLL_PLAN, payloadDigest: "sha256:plan" }];
-    await check({ ...NORTHBEAM, clientConfig: {} });
+    await runCheck({ ...NORTHBEAM, clientConfig: {} });
     const first = engine.observe.mock.calls.map(([query]) => query);
     engine.observe.mockClear();
-    await check({ ...NORTHBEAM, clientConfig: {} });
+    await runCheck({ ...NORTHBEAM, clientConfig: {} });
     expect(first.length).toBeGreaterThan(0);
     expect(engine.observe.mock.calls.map(([query]) => query)).toEqual(first);
     expect(llm.extractJson).not.toHaveBeenCalled();
@@ -514,12 +658,12 @@ describe("a citation check asks a fixed set and credits only declared parties", 
   });
 
   it("asks nothing when there is nothing to ask, or no host to credit", async () => {
-    expect(await check({ ...NORTHBEAM, clientConfig: {} })).toEqual({
+    expect(await runCheck({ ...NORTHBEAM, clientConfig: {} })).toEqual({
       status: "skipped",
       reason: "no_queries",
     });
     expect(
-      await check({
+      await runCheck({
         clientId: "c-1",
         clientDomain: "localhost",
         clientConfig: { aeoQueries: ["q"] },
@@ -538,7 +682,7 @@ describe("a citation check asks a fixed set and credits only declared parties", 
       .mockResolvedValueOnce(cite("https://rival.example/pricing"))
       .mockResolvedValueOnce(cite("https://someone-elses-rival.example/"))
       .mockResolvedValueOnce(cite("https://www.yelp.com/biz/northbeam"));
-    await check({ ...NORTHBEAM, clientConfig: { aeoQueries: ["a?", "b?", "c?"] } });
+    await runCheck({ ...NORTHBEAM, clientConfig: { aeoQueries: ["a?", "b?", "c?"] } });
     expect(stored("aeoCitations").map((row) => row.competitorCited)).toEqual([
       "rival.example",
       null,
@@ -548,7 +692,7 @@ describe("a citation check asks a fixed set and credits only declared parties", 
 
   it("reads another client's content plan for nobody", async () => {
     db.rows.buildIntelligenceArtifacts = [{ clientId: "c-2", payload: PAYROLL_PLAN }];
-    expect(await check({ ...NORTHBEAM, clientConfig: {} })).toEqual({
+    expect(await runCheck({ ...NORTHBEAM, clientConfig: {} })).toEqual({
       status: "skipped",
       reason: "no_queries",
     });
@@ -561,7 +705,7 @@ describe("a citation check asks a fixed set and credits only declared parties", 
       model: "engine-model",
       costUsd: 0.004,
     } as never);
-    await check({ ...NORTHBEAM, clientConfig: { aeoQueries: ["a?", "b?"] } });
+    await runCheck({ ...NORTHBEAM, clientConfig: { aeoQueries: ["a?", "b?"] } });
     const [row] = stored("jobExecutions");
     expect(row).toMatchObject({ jobName: "aeo:check-citations:evidence", clientId: "c-1" });
     expect(row?.metadata).toMatchObject({

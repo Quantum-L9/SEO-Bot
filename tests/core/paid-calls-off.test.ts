@@ -222,7 +222,11 @@ const FIXTURES: Record<string, Fixture> = {
   "aeo:optimize-faqs": {
     hosts: [DEEPSEEK],
     reply: "[]",
-    rows: [contentPlan, { query: "how long does metal roofing installation take", cited: false }],
+    // Every read returns every row, so the plan must read as a citation check too.
+    rows: [
+      { ...contentPlan, query: "metal roofing", cited: true },
+      { query: "how long does metal roofing installation take", cited: false },
+    ],
   },
   "aeo:discoverability-citation-monitor": { hosts: [PERPLEXITY] },
   "links:discover-prospects": {
