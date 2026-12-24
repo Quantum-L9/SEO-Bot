@@ -1099,7 +1099,10 @@ describe("SEOContentBlueprint — measured run evidence", () => {
     const { artifact, evidence } = await buildWithEvidence(count);
     // With no verified facts, the fixture's entity "metal roof" names nothing:
     // it is covered as a topic (LIVE-F-9), recorded once per place it was.
-    const { requirement_warnings: warnings, ...counts } = evidence;
+    const { requirement_warnings: warnings, internal_link_plan: links, ...counts } = evidence;
+    // The fixture site has no home page, so only click depth is left unplanned.
+    expect(links?.gaps.map((gap) => gap.route_id)).toEqual(count > 1 ? ["/"] : []);
+    expect(links?.after.orphans).toEqual([]);
     expect(counts).toEqual({
       route_count: count,
       batch_size: SEO_BLUEPRINT_BATCH_SIZE,

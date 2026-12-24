@@ -61,6 +61,7 @@ import {
   getDeepSeekBuildIntelligenceLlm,
   SpendLedgerIoError,
 } from "./deepseek-llm.js";
+import { type InternalLinkPlanEvidence, planInternalLinks } from "./internal-link-plan.js";
 import { PRODUCER } from "./producer.js";
 import { isTerminalLlmFailure } from "./provider-failures.js";
 import {
@@ -342,6 +343,8 @@ export interface SEOContentBlueprintEvidence {
    * requirement and the copy rule it contradicted. Absent when none was.
    */
   requirement_warnings?: string[];
+  /** The site's link graph as the model proposed it and as planned, and every change between. */
+  internal_link_plan?: InternalLinkPlanEvidence;
 }
 
 export interface SEOContentBlueprintResult {
@@ -571,7 +574,7 @@ export async function createSEOContentBlueprintWithEvidence(
   }
 
   // ── Deterministic merge in requested order, then whole-site validation ──────
-  const routes = request.routes.map((route) => {
+  const merged = request.routes.map((route) => {
     const produced = producedById.get(route.route_id);
     if (!produced) {
       throw new SeoContentBlueprintBatchInvalidError(
@@ -580,6 +583,14 @@ export async function createSEOContentBlueprintWithEvidence(
     }
     return produced;
   });
+  // No batch sees the whole site, so the link graph is decided here, once.
+  const { routes, evidence: linkPlan } = planInternalLinks(merged, request.routes);
+  if (linkPlan.gaps.length > 0) {
+    logger.warn(
+      { clientId: request.client_id, buildId: request.build_id, gaps: linkPlan.gaps },
+      "INTERNAL_LINK_PLAN_GAP: some pages could not be given the links they need",
+    );
+  }
   // The first-party `competitive_gaps must be []` rule is enforced per batch in
   // reconcileBatch, inside the batch's one bounded repair; a merged route can
   // only come from a batch that passed it.
@@ -654,6 +665,7 @@ export async function createSEOContentBlueprintWithEvidence(
       batch_count: batches.length,
       completed_batches: completedBatches,
       ...(requirementWarnings.length > 0 ? { requirement_warnings: requirementWarnings } : {}),
+      internal_link_plan: linkPlan,
     },
   };
 }

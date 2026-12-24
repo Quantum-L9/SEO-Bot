@@ -1010,6 +1010,8 @@ export interface RouteRequirementChecklist {
   section_ids: string[];
   sections: SectionRequirementChecklist[];
   internal_link_targets: string[];
+  /** Links that must sit inside the body copy (bot-interop 1.11.0). */
+  contextual_links: Array<{ target_route_id: string; purpose: string }>;
   metadata: { title: string[]; description: string[] };
   forbidden_claims: string[];
   placeholder_markers: readonly string[];
@@ -1181,6 +1183,9 @@ export function routeRequirementChecklist(
     internal_link_targets: contractRoute.internal_link_requirements.map(
       (link) => link.target_route_id,
     ),
+    contextual_links: contractRoute.internal_link_requirements
+      .filter((link) => link.placement === "contextual")
+      .map((link) => ({ target_route_id: link.target_route_id, purpose: link.purpose })),
     metadata: {
       title: [...contractRoute.metadata_requirements.title],
       description: [...contractRoute.metadata_requirements.description],
@@ -1221,6 +1226,8 @@ export type RequirementFailureKind =
   | "internal_label"
   | "presentation_limit"
   | "unsupported_quote_attribution"
+  | "contextual_link"
+  | "generic_anchor"
   | "rendered_content_rule";
 
 /** A validator message reduced to its kind and the exact subject it names. */
@@ -1271,6 +1278,8 @@ export const REQUIREMENT_FAILURE_PATTERNS: ReadonlyArray<{
   { kind: "heading_restated", pattern: /^HEADING_RESTATED: / },
   { kind: "internal_label", pattern: /^INTERNAL_LABEL: / },
   { kind: "build_mechanics_in_copy", pattern: /^BUILD_MECHANICS_IN_COPY: .* says "([^"]*)"/ },
+  { kind: "contextual_link", pattern: /^CONTEXTUAL_LINK: / },
+  { kind: "generic_anchor", pattern: /^GENERIC_ANCHOR: / },
   {
     kind: "presentation_limit",
     pattern: /: (\S+) has (\S+) words \(limit (\S+)\)$/,

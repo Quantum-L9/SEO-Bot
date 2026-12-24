@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PageContentQualityRules } from "./content-rules.js";
 import { canonicalJson } from "./handoff.js";
+import type { ContextualLink, LinkPlacement } from "./internal-links.js";
 
 export const WEBSITE_INTELLIGENCE_PROTOCOL = "l9.website-intelligence" as const;
 export const WEBSITE_INTELLIGENCE_PROTOCOL_VERSION = "1.0" as const;
@@ -436,6 +437,8 @@ export interface SEOContentBlueprintRoute {
   internal_links: Array<{
     target_route_id: string;
     purpose: string;
+    /** 1.11.0, additive: where the link belongs. Absent when the requester stated no placements. */
+    placement?: LinkPlacement;
   }>;
   aeo_geo: {
     answer_targets: string[];
@@ -553,6 +556,8 @@ export interface PageContentContractRoute {
   internal_link_requirements: Array<{
     target_route_id: string;
     purpose: string;
+    /** 1.11.0, additive: copied from the blueprint. `contextual` must be met in the body copy. */
+    placement?: LinkPlacement;
   }>;
   forbidden_claims: string[];
   acceptance_tests: string[];
@@ -655,6 +660,11 @@ export interface StructuredContentRoute {
     target_route_id: string;
     anchor_text: string;
   }>;
+  /**
+   * 1.11.0, additive: links inside the body copy. Each names the block that says
+   * its anchor. The block text stays verbatim; Website-Bot links the words.
+   */
+  contextual_links?: ContextualLink[];
   /**
    * Website-Bot serializes the final JSON-LD deterministically.
    * SEO-Bot provides content requirements/inputs, not markup ownership.

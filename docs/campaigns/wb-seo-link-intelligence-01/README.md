@@ -1,0 +1,41 @@
+<!-- L9_META: layer=documentation, role=campaign_receipt, status=active, version=1.0.0 -->
+# WB-SEO-LINK-INTELLIGENCE-01 (SEO-Bot)
+
+SEO-Bot decides which pages link to which. Website-Bot compiles those links. SEO-Bot checks the live result and proposes repairs. The Website-Bot half of this record is in that repository, under the same path.
+
+## Operator decisions, 2026-12-24
+1. This campaign may merge Website-Bot #524, #525 and #526. #527 is not covered.
+2. The Website-Bot template change follows those merges, from `main`.
+3. Step branches are allowed. This campaign's own pull requests are not merged by the agent.
+4. This campaign takes bot-interop 1.11.0.
+
+## File claims
+| Session | Holds |
+|---|---|
+| This campaign | link planning and placement in `src/build-intelligence/`, `packages/bot-interop/src/internal-links.ts`, the live link graph in `src/modules/web-vitals/`, one signal and one opportunity in `src/intelligence/` |
+| Local SEO | geography, rankings, `dataforseo.ts`, migrations 0009 and 0010, ADR-0023 |
+| AEO/GEO | `src/modules/aeo-geo/`, `lifecycle.ts`, `release-candidates.ts` |
+| Technical performance | outcome attribution, page experience |
+
+## Slices
+| Slice | Repository | Content |
+|---|---|---|
+| S1 | SEO-Bot | bot-interop 1.11.0, the link plan, contextual placement (ADR-0024) |
+| S2 | SEO-Bot | live link graph, link-gap proposals, search submission readiness |
+| W1 | Website-Bot | the same contract, admission and compiled-site link checks |
+| W2 | Website-Bot | links rendered inside body copy; turns on `link_placements` |
+
+S1 and W1 must be deployed together: Website-Bot refuses a SEO-Bot built from another contract revision. Until W2 is live no contextual link is requested.
+
+## Link graph of the recorded QAP site
+Content links only. Header and footer links are never counted. The input is the proposal set of the recorded build, run through the plan without a model call.
+
+| Page | Inbound before | Inbound after |
+|---|---|---|
+| `/` | 1 | 1 |
+| `/crm-transformation` | 3 | 3 |
+| `/revops` | 3 | 3 |
+| `/how-it-works` | 4 | 4 |
+| `/contact` | **0**, reachable only through the header | **2**, one click from home |
+
+The plan added `/` → `/contact` and `/crm-transformation` → `/contact`, removed nothing and left no gap.

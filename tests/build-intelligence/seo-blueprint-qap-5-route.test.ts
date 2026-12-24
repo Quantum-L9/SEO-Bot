@@ -121,7 +121,8 @@ describe("QAP 5-route blueprint — recorded transport, no live calls", () => {
     ]);
     // The transport's schema placeholders ("home-targets-entities") name no
     // verified fact, so each is covered as a topic (LIVE-F-9) and recorded.
-    const { requirement_warnings: warnings, ...counts } = evidence;
+    const { requirement_warnings: warnings, internal_link_plan: links, ...counts } = evidence;
+    expect(links?.after.orphans).toEqual([]);
     expect(counts).toEqual({
       route_count: 5,
       batch_size: 4,

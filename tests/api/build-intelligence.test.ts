@@ -643,6 +643,36 @@ describe("build-intelligence — seo-content-blueprint admits only verified busi
     );
   });
 
+  it("admits link_placements and indexable, and rejects an unknown or repeated placement", async () => {
+    const producer = await import("../../src/build-intelligence/seo-content-blueprint.js");
+    vi.mocked(producer.createSEOContentBlueprintWithEvidence).mockRejectedValueOnce(
+      new Error("boundary reached"),
+    );
+    const send = (route: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: "/api/build-intelligence/seo-content-blueprint",
+        headers: AUTH,
+        payload: {
+          ...blueprintBody(),
+          routes: [{ route_id: "/", path: "/", purpose: "Home", ...route }],
+        },
+      });
+    const stated = { link_placements: ["contextual", "related"], indexable: true };
+    expect((await send(stated)).statusCode).not.toBe(400);
+    expect(producer.createSEOContentBlueprintWithEvidence).toHaveBeenCalledWith(
+      expect.objectContaining({ routes: [expect.objectContaining(stated)] }),
+      expect.anything(),
+    );
+    for (const refused of [
+      { link_placements: ["footer"] },
+      { link_placements: ["related", "related"] },
+      { link_placements: "related" },
+      { indexable: "yes" },
+    ])
+      expect((await send(refused)).statusCode, JSON.stringify(refused)).toBe(400);
+  });
+
   it("rejects available_slots naming an unknown slot or repeating one (400)", async () => {
     for (const available_slots of [["hero"], ["faq", "faq"], "faq"]) {
       const res = await app.inject({
