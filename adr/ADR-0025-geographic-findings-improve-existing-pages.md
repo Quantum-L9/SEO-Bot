@@ -28,7 +28,7 @@ Rankings and local results now name their market (ADR-0023, ADR-0026). Nothing r
 - A new page ranks nowhere for weeks. Without the waiting period every launch would flood the approval queue.
 
 ## Consequences
-- A client's first geographic findings appear about four weeks after its market is first measured. Places other than the primary one are checked in rotation, so theirs take longer.
+- A client's first geographic findings appear about four weeks after its market is first measured. Places other than the primary one are checked in rotation, so theirs take longer. With more than about eleven of them, the checks of one keyword in one place are more than 45 days apart, and that place is reported only some of the time or not at all.
 - Winning a place in the pack also needs a Google Business Profile, which the bot neither reads nor changes. The experiment measures the page's organic position, not its pack position.
 - A finding whose market was not the one measured stays `actioned` until it expires. A later run finds it again if it is still real.
 - When a page already has another finding (a ranking drop, a slow page), that one decides the action and the geographic evidence travels with it.
