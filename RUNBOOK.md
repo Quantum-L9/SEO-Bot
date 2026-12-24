@@ -299,8 +299,12 @@ curl -H "Authorization: Bearer $OPERATOR_API_KEY" \
 
 `internal_links` is the last live check of the site (`vitals:verify-discoverability`, twice a day
 for a client whose `verify` capability is on). `repairs` names the page to edit, the links it should
-gain and its dead links. A page that did not answer makes `complete` false, and nothing is proposed.
-Every check is kept, with what closed and what opened since the one before:
+gain and its dead links; each edit becomes one proposal. A page that did not answer, was cut off or
+came back nearly empty makes `complete` false, and nothing is proposed. A graph older than the
+client's last release proposes nothing either. `unchecked_links` are paths outside the site spec
+of which the check cannot say whether they answer: robots.txt closes them, the server failed, or the
+limit of 20 requests was reached. Every check is kept, with what closed and what opened since the
+last one that read every page:
 
 ```sql
 SELECT started_at, metadata->'change' FROM job_executions
@@ -308,8 +312,9 @@ WHERE job_name = 'vitals:verify-discoverability:links' AND client_id = '<client-
 ORDER BY started_at DESC LIMIT 10;
 ```
 
-`mechanisms` lists IndexNow, Bing and Google. `activated.blocked_by` names each thing that stops a
-live submission. `independently_verified` is always `unknown`: an accepted submission does not show
+`mechanisms` lists IndexNow, Bing and Google. `activated.blocked_by` names each setting that stops a
+live submission. The job also refuses a site that fails its checks, and a Search Console property
+that is not the client's; those are judged when it runs. `independently_verified` is always `unknown`: an accepted submission does not show
 that a page was indexed.
 
 ### The approval queue is filling up

@@ -22,7 +22,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { linkEdits } from "./internal-link-signal.js";
+import { describeLinkEdit } from "./internal-link-signal.js";
 import {
   type OpportunityType,
   opportunityFingerprint,
@@ -132,9 +132,9 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
     impact: 5,
     effort: 2,
     risk: 1,
-    title: "Internal links to repair",
+    title: "Internal link to repair",
     describe: (signals, target) =>
-      `On ${target ?? "this page"}: ${signals.flatMap((signal) => linkEdits(signal.evidence)).join("; ")}.`,
+      `On ${target ?? "this page"}: ${signals.map((signal) => describeLinkEdit(signal.evidence)).join("; ")}.`,
   },
 };
 

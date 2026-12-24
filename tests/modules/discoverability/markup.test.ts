@@ -26,7 +26,8 @@ describe("extractPageSignals", () => {
       hasPasswordInput: true,
       links: ["/p", ""],
       // An empty address leads nowhere, and "two p" is running copy.
-      anchors: [{ href: "/p", text: "p", region: "contextual" }],
+      base: null,
+      anchors: [{ href: "/p", region: "contextual" }],
       visibleText: "Hi thereonetwo pnoneempty",
     });
   });
@@ -40,6 +41,7 @@ describe("extractPageSignals", () => {
       h1: "",
       hasPasswordInput: false,
       links: [],
+      base: null,
       anchors: [],
       visibleText: "",
     });
@@ -77,7 +79,7 @@ describe("deeply nested documents", () => {
     const signals = extractPageSignals(deep);
     expect(signals.visibleText).toBe("end");
     expect(signals.links).toEqual(["/x"]);
-    expect(signals.anchors).toEqual([{ href: "/x", text: "end", region: "related" }]);
+    expect(signals.anchors).toEqual([{ href: "/x", region: "related" }]);
     expect(insecureSubresources(deep)).toEqual(["http://a.example/i.png"]);
   }, 5_000);
 });

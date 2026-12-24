@@ -7,7 +7,9 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ client: undefined as { config: unknown } | undefined }));
+const state = vi.hoisted(() => ({
+  client: undefined as { config: unknown; active?: boolean } | undefined,
+}));
 vi.mock("../../src/core/database/index.js", () => {
   const chain = {
     from: () => chain,
@@ -58,7 +60,14 @@ async function submittedStore(outcome: "submitted" | "failed", dryRun: boolean) 
 
 describe("searchReadiness", () => {
   it("never lets one state stand for the next", async () => {
-    const input = { clientId: CLIENT, config: LIVE, jobEnabled: true, submitCapability: true };
+    const input = {
+      clientId: CLIENT,
+      clientActive: true,
+      config: LIVE,
+      jobEnabled: true,
+      checkContract: true,
+      submitCapability: true,
+    };
     const [ready] = await searchReadiness({
       ...input,
       receipts: await submittedStore("submitted", false),
@@ -85,12 +94,21 @@ describe("searchReadiness", () => {
       expect(entry?.submitted).toEqual({ state: false, urls: 0 });
     }
     const [blind] = await searchReadiness({ ...input, receipts: null });
-    expect(blind?.submitted.state).toBe("unknown");
+    expect(blind?.submitted).toEqual({ state: "unknown", urls: null });
+    // The job sends nothing without a place to keep its receipts.
+    expect(blind?.activated).toEqual({ state: false, blocked_by: ["no_receipt_store"] });
+    const [unreadable] = await searchReadiness({
+      ...input,
+      receipts: { lastSubmittedSignatures: vi.fn().mockRejectedValue(new Error("down")) },
+    });
+    expect(unreadable?.submitted).toEqual({ state: "unknown", urls: null });
   });
 
   it("names everything that keeps a mechanism from sending", async () => {
     const entries = await searchReadiness({
       clientId: CLIENT,
+      clientActive: false,
+      checkContract: false,
       config: { ...LIVE, SEARCH_SUBMISSION_DRY_RUN: true },
       jobEnabled: false,
       submitCapability: false,
@@ -99,7 +117,13 @@ describe("searchReadiness", () => {
     const blocks = Object.fromEntries(
       entries.map((entry) => [entry.mechanism, entry.activated.blocked_by]),
     );
-    const rest = ["job_disabled", "client_capability_off", "dry_run"];
+    const rest = [
+      "client_inactive",
+      "job_disabled",
+      "client_capability_off",
+      "no_check_contract",
+      "dry_run",
+    ];
     expect(blocks).toEqual({
       indexnow: rest,
       bing_webmaster: ["not_configured", ...rest],
@@ -119,14 +143,17 @@ async function get(clientId: string, graph: LiveLinkGraph | null = null) {
   app = Fastify();
   await registerSearchReadinessRoute(app, {
     receipts: new InMemorySubmissionReceiptStore(),
-    links: { last: async () => graph },
+    links: { last: async () => graph && { checkedAt: "2026-12-24T00:30:00.000Z", graph } },
   });
   return app.inject({ method: "GET", url: `/api/clients/${clientId}/search-readiness` });
 }
 
 describe("GET /api/clients/:clientId/search-readiness", () => {
   it("reports the job as it is shipped: disabled, dry run, and no setting's value", async () => {
-    state.client = { config: { discoverability: { capabilities: { verify: true } } } };
+    state.client = {
+      active: true,
+      config: { discoverability: { capabilities: { verify: true } } },
+    };
     const response = await get(CLIENT);
     expect(response.statusCode).toBe(200);
     const body = response.json();
@@ -135,7 +162,12 @@ describe("GET /api/clients/:clientId/search-readiness", () => {
       (entry: { mechanism: string }) => entry.mechanism === "bing_webmaster",
     );
     expect(bing.configured).toEqual({ state: true, missing: [] });
-    expect(bing.activated.blocked_by).toEqual(["job_disabled", "client_capability_off", "dry_run"]);
+    expect(bing.activated.blocked_by).toEqual([
+      "job_disabled",
+      "client_capability_off",
+      "no_check_contract",
+      "dry_run",
+    ]);
     expect(response.body).not.toContain("bing-key-value");
   });
 
@@ -149,17 +181,18 @@ describe("GET /api/clients/:clientId/search-readiness", () => {
       unreachable: ["/contact/"],
       too_deep: [],
       indirect_links: [],
+      unchecked_links: [],
       repairs: [
         {
           page: "/",
-          add_links: [{ to: "/contact/", reason: "no_content_link" }],
-          broken_links: [],
+          edits: [{ fault: "no_content_link", to: "/contact/" }],
         },
       ],
       unplaced: [],
     };
     const body = (await get(CLIENT, graph)).json();
     expect(body.internal_links).toMatchObject({
+      checked_at: "2026-12-24T00:30:00.000Z",
       no_content_link: ["/contact/"],
       repairs: graph.repairs,
     });

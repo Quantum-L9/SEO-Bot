@@ -11,7 +11,7 @@
  * This module only INSERTs and SELECTs.
  */
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import {
   compareLinkGraphs,
@@ -21,8 +21,14 @@ import {
 
 export const LINK_GRAPH_JOB = "vitals:verify-discoverability:links";
 
+export interface StoredLinkGraph {
+  checkedAt: string;
+  graph: LiveLinkGraph;
+}
+
 export interface LinkGraphStore {
-  last(clientId: string): Promise<LiveLinkGraph | null>;
+  /** The newest check, or the newest one that read every page. */
+  last(clientId: string, only?: "complete"): Promise<StoredLinkGraph | null>;
   record(
     clientId: string,
     graph: LiveLinkGraph,
@@ -32,15 +38,23 @@ export interface LinkGraphStore {
 }
 
 /** The graph of one stored row, or null when the row is not a link graph. */
-export function linkGraphFromMetadata(metadata: unknown): LiveLinkGraph | null {
-  const row = metadata as { kind?: unknown; graph?: LiveLinkGraph } | null;
+export function linkGraphFromMetadata(metadata: unknown): StoredLinkGraph | null {
+  const row = metadata as { kind?: unknown; checkedAt?: unknown; graph?: LiveLinkGraph } | null;
   const graph = row?.kind === "internal_link_graph" ? row.graph : undefined;
-  const lists = [graph?.pages, graph?.orphans, graph?.unreachable, graph?.too_deep, graph?.repairs];
-  return graph && typeof graph.complete === "boolean" && lists.every(Array.isArray) ? graph : null;
+  if (typeof row?.checkedAt !== "string" || typeof graph?.complete !== "boolean") return null;
+  const lists = [
+    graph.pages,
+    graph.orphans,
+    graph.unreachable,
+    graph.too_deep,
+    graph.unchecked_links,
+    graph.repairs,
+  ];
+  return lists.every(Array.isArray) ? { checkedAt: row.checkedAt, graph } : null;
 }
 
 export class JobExecutionLinkGraphStore implements LinkGraphStore {
-  async last(clientId: string): Promise<LiveLinkGraph | null> {
+  async last(clientId: string, only?: "complete"): Promise<StoredLinkGraph | null> {
     const [row] = await getDb()
       .select({ metadata: schema.jobExecutions.metadata })
       .from(schema.jobExecutions)
@@ -48,6 +62,7 @@ export class JobExecutionLinkGraphStore implements LinkGraphStore {
         and(
           eq(schema.jobExecutions.jobName, LINK_GRAPH_JOB),
           eq(schema.jobExecutions.clientId, clientId),
+          only && sql`${schema.jobExecutions.metadata} #>> '{graph,complete}' = 'true'`,
         ),
       )
       .orderBy(desc(schema.jobExecutions.startedAt))
@@ -76,14 +91,15 @@ export class JobExecutionLinkGraphStore implements LinkGraphStore {
   }
 }
 
-/** Compare this run with the last one and keep it. */
+/** Compare this run with the last one that read every page, and keep it. */
 export async function recordLinkGraph(
   store: LinkGraphStore,
   clientId: string,
   graph: LiveLinkGraph,
   checkedAt: string,
 ): Promise<LinkGraphChange | null> {
-  const change = compareLinkGraphs(await store.last(clientId), graph);
+  const before = await store.last(clientId, "complete");
+  const change = compareLinkGraphs(before?.graph ?? null, graph);
   await store.record(clientId, graph, change, checkedAt);
   return change;
 }

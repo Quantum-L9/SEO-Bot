@@ -14,8 +14,8 @@
  *
  * This is an observation, not a contract check: it never adds a finding, and a
  * site with a poor graph still passes discoverability. What should change is
- * written as `repairs`, one per page to edit, for the intelligence plane to
- * propose.
+ * written as `repairs`, by page to edit, for the intelligence plane to propose.
+ * A path is all that is kept of a link: no words, query or fragment.
  */
 
 import { analyzeLinkGraph, type LinkGraphPage, type LinkRegion } from "@quantum-l9/bot-interop";
@@ -31,20 +31,21 @@ import {
   text,
 } from "./markup.js";
 
-/** Links one repair asks a page to gain, so that a proposal stays a small edit. */
+/** Links one check asks a page to gain. */
 export const MAX_NEW_LINKS_PER_PAGE = 2;
+/** Links one check asks a site to gain. The next check, after a release, asks for the rest. */
+export const MAX_NEW_LINKS = 50;
+/** Undeclared link targets requested per run, to see whether they are dead. */
+export const MAX_LINK_PROBES = 20;
 
 export interface PageAnchor {
   href: string;
-  text: string;
   region: LinkRegion;
 }
 
 /** Elements whose text a reader takes in as running copy. */
 const COPY_TAGS = new Set(["p", "li", "dd", "td", "blockquote", "figcaption"]);
 const LANDMARK_TAGS = new Set(["nav", "header", "footer"]);
-
-const squash = (value: string) => value.replace(/\s+/g, " ").trim();
 
 /** What the elements around a node make of it. */
 interface Surroundings {
@@ -87,13 +88,13 @@ function regionOf(around: Surroundings, hasMain: boolean): LinkRegion {
 }
 
 /**
- * Every link a crawler may follow, with its words and its place, in document
+ * Every link a crawler may follow, with its place on the page, in document
  * order. One pass over the tree without recursion: how deep the page nests is
  * the sender's choice (`markup.ts`).
  */
 export function readPageAnchors(doc: MarkupDocument): PageAnchor[] {
   const hasMain = byTag(doc, "main").length > 0;
-  const found: Array<{ href: string; text: string; around: Surroundings }> = [];
+  const found: Array<{ href: string; around: Surroundings }> = [];
   const open: Array<{ node: MarkupNode; around: Surroundings }> = [];
   const enter = (nodes: readonly MarkupNode[], around: Surroundings) => {
     for (let index = nodes.length - 1; index >= 0; index -= 1)
@@ -111,8 +112,7 @@ export function readPageAnchors(doc: MarkupDocument): PageAnchor[] {
       const href = attr(node, "href")?.trim();
       const rel = (attr(node, "rel") ?? "").toLowerCase().split(/\s+/);
       // A fragment stays on the page, so it is not a link between pages.
-      if (href && !href.startsWith("#") && !rel.includes("nofollow"))
-        found.push({ href, text: squash(text(node)), around });
+      if (href && !href.startsWith("#") && !rel.includes("nofollow")) found.push({ href, around });
     }
     enter(node.children, inside(node, around));
   }
@@ -122,43 +122,69 @@ export function readPageAnchors(doc: MarkupDocument): PageAnchor[] {
 
 // ─── The graph ───────────────────────────────────────────────────────────────
 
-/** One declared public page, as the verifier read it. `anchors` is null when it did not answer 200. */
+/** One declared public page, as the verifier read it. */
 export interface LivePage {
   path: string;
   indexable: boolean;
   title: string;
   h1: string;
+  /** What the page's `<base href>` says its links start from. */
+  base?: string | null;
+  /** Null when the page was not read: no 200, a body that was cut off, or next to no text. */
   anchors: PageAnchor[] | null;
 }
 
-/** A link on the production origin to a page the site spec does not declare. */
-export interface UndeclaredLink {
-  from: string;
-  href: string;
-  url: string;
+export interface LiveSite {
+  origin: string;
+  /** Host names that serve this site: the production host and its declared aliases. */
+  hosts: ReadonlySet<string>;
+  pages: readonly LivePage[];
+  /** Declared pages an anonymous visitor may not read. A link to one is neither dead nor an edge. */
+  protectedPaths: readonly string[];
 }
+
+/** A path on the site that no declared page answers for, and the pages that link to it. */
+export interface UndeclaredTarget {
+  path: string;
+  /** Pages whose own content links there. Each needs its own edit. */
+  content: string[];
+  /** Pages that carry the link in a header, footer or menu. One edit serves them all. */
+  navigation: string[];
+}
+
+export type MissingLink = "no_content_link" | "unreachable" | "too_deep";
+
+/** One change to one page. */
+export type LinkEdit =
+  | { fault: MissingLink; to: string }
+  /** `shared_by`: how many pages carry the link in a shared part; 0 for a link in the copy. */
+  | { fault: "dead_link"; to: string; status: number; shared_by: number };
 
 export interface LinkRepair {
   /** The page to edit: the one that carries the link, not the one it leads to. */
   page: string;
-  add_links: Array<{ to: string; reason: "no_content_link" | "unreachable" | "too_deep" }>;
-  broken_links: Array<{ href: string; status: number }>;
+  edits: LinkEdit[];
 }
 
 export interface LiveLinkGraph {
-  /** False when an indexable page could not be read. An incomplete graph proposes nothing. */
+  /** False when a page could not be read. An incomplete graph proposes nothing. */
   complete: boolean;
   unread_pages: string[];
   pages: LinkGraphPage[];
   orphans: string[];
   unreachable: string[];
   too_deep: string[];
-  /** Links that name a declared page by another spelling (a missing slash), so a redirect answers. */
-  indirect_links: Array<{ from: string; href: string; to: string }>;
+  /** Links that name a declared page by another spelling (a missing slash, another host or scheme). */
+  indirect_links: Array<{ from: string; to: string }>;
+  /** Paths outside the declared pages of which this run cannot say whether they answer. */
+  unchecked_links: string[];
   repairs: LinkRepair[];
   /** Pages that need a link and that no page has room to carry one to. */
   unplaced: string[];
 }
+
+/** What a request for an undeclared path showed: its status when dead, "alive", or nothing. */
+export type ProbeResult = 404 | 410 | "alive";
 
 interface Edge {
   from: string;
@@ -172,29 +198,50 @@ function pageKey(pathname: string): string {
   return path.length > 1 ? path.replace(/\/$/, "") : path;
 }
 
-function targetOf(origin: string, from: string, href: string): URL | null {
-  try {
-    const url = new URL(href, new URL(from, origin));
-    return url.origin === origin ? url : null;
-  } catch {
-    return null;
+const keyOf = (origin: string, path: string) => pageKey(new URL(path, origin).pathname);
+
+/** Where each of the site's links leads, for links that stay on the site. */
+function* linksWithin(
+  site: LiveSite,
+): Generator<{ page: LivePage; url: URL; region: LinkRegion; direct: boolean }> {
+  for (const page of site.pages) {
+    const at = new URL(page.path, site.origin);
+    const start = page.base && URL.canParse(page.base, at.href) ? new URL(page.base, at) : at;
+    for (const { href, region } of page.anchors ?? []) {
+      if (!URL.canParse(href, start.href)) continue;
+      const url = new URL(href, start);
+      if (!/^https?:$/.test(url.protocol) || !site.hosts.has(url.hostname)) continue;
+      yield { page, url, region, direct: url.origin === at.origin };
+    }
   }
 }
 
-/** Links on the origin that lead to no declared page, once each per page. A file is not a page. */
-export function undeclaredLinks(origin: string, pages: readonly LivePage[]): UndeclaredLink[] {
-  const declared = new Set(pages.map((page) => pageKey(new URL(page.path, origin).pathname)));
-  const found = new Map<string, UndeclaredLink>();
-  for (const page of pages) {
-    for (const { href } of page.anchors ?? []) {
-      const url = targetOf(origin, page.path, href);
-      if (!url || declared.has(pageKey(url.pathname))) continue;
-      if (/\.(?!html?$)[a-z0-9]{1,8}$/i.test(url.pathname)) continue;
-      url.hash = "";
-      found.set(`${page.path} ${url.href}`, { from: page.path, href, url: url.href });
-    }
+/** Not a page: a file, or a path a proxy answers for. */
+const NOT_A_PAGE = /\.(?!(?:html?|php|aspx?|jsp)$)[a-z0-9]{1,8}$|^\/cdn-cgi\//i;
+
+/**
+ * Links on the site that lead to no declared page, by target. One with a query
+ * is left out: it can stand for an action (a cart, a log-out) and not a page.
+ */
+export function undeclaredTargets(site: LiveSite): UndeclaredTarget[] {
+  const declared = new Set(
+    [...site.pages.map((page) => page.path), ...site.protectedPaths].map((path) =>
+      keyOf(site.origin, path),
+    ),
+  );
+  const found = new Map<string, { content: Set<string>; navigation: Set<string> }>();
+  for (const { page, url, region } of linksWithin(site)) {
+    const path = url.pathname;
+    if (url.search || declared.has(pageKey(path)) || NOT_A_PAGE.test(path)) continue;
+    const from = found.get(path) ?? { content: new Set(), navigation: new Set() };
+    from[region === "navigation" ? "navigation" : "content"].add(page.path);
+    found.set(path, from);
   }
-  return [...found.values()];
+  return [...found].map(([path, { content, navigation }]) => ({
+    path,
+    content: [...content],
+    navigation: [...navigation],
+  }));
 }
 
 /**
@@ -206,112 +253,106 @@ export function undeclaredLinks(origin: string, pages: readonly LivePage[]): Und
 function planRepairs(
   pages: readonly LivePage[],
   edges: readonly Edge[],
-): { additions: Map<string, LinkRepair["add_links"]>; unplaced: string[] } {
-  const readable = pages.filter((page) => page.indexable && page.anchors !== null);
-  const nodes = readable.map((page) => ({ route_id: page.path, path: page.path }));
+): { additions: Map<string, LinkEdit[]>; unplaced: string[] } {
+  // Menus decide neither an orphan nor a click distance here, and are most of a site's links.
+  const planned = edges.filter((edge) => edge.region !== "navigation");
+  const nodes = pages.map(({ path, indexable }) => ({ route_id: path, path, indexable }));
   const subject = new Map(
-    readable.map((page) => [
+    pages.map((page) => [
       page.path,
       queryTerms(`${page.title} ${page.h1} ${page.path.replace(/[/_-]+/g, " ")}`),
     ]),
   );
-  const limit = clickLimit(readable.length);
-  const planned: Edge[] = edges.filter((edge) => subject.has(edge.from) && subject.has(edge.to));
-  const additions = new Map<string, LinkRepair["add_links"]>();
+  // A page kept out of search passes nothing on, except home: every visit can start there.
+  const sources = pages.filter((page) => page.indexable || page.path === "/");
+  const limit = clickLimit(pages.filter((page) => page.indexable).length);
+  const additions = new Map<string, LinkEdit[]>();
   const unplaced = new Set<string>();
 
-  for (;;) {
+  for (let placed = 0; placed < MAX_NEW_LINKS; ) {
     const graph = analyzeLinkGraph(nodes, planned);
     const depth = new Map(graph.pages.map((page) => [page.path, page.content_depth]));
-    const deep = graph.pages.filter((page) => (page.content_depth ?? 0) > limit);
-    const need = [
-      ...graph.orphans.map((to) => ({ to, reason: "no_content_link" as const })),
-      ...graph.unreachable.map((to) => ({ to, reason: "unreachable" as const })),
-      ...deep.map((page) => ({ to: page.path, reason: "too_deep" as const })),
-    ].find((entry) => !unplaced.has(entry.to));
-    if (!need) return { additions, unplaced: [...unplaced] };
+    const deep = graph.pages.filter((page) => page.indexable && (page.content_depth ?? 0) > limit);
+    const needs = [
+      ...graph.orphans.map((to) => ({ to, fault: "no_content_link" as const })),
+      ...graph.unreachable.map((to) => ({ to, fault: "unreachable" as const })),
+      ...deep.map((page) => ({ to: page.path, fault: "too_deep" as const })),
+    ].filter((entry) => !unplaced.has(entry.to));
+    if (needs.length === 0) break;
 
-    const wanted = subject.get(need.to) ?? new Set<string>();
-    const [source] = readable
-      .filter((page) => {
-        const at = depth.get(page.path);
-        return (
-          page.path !== need.to &&
-          at !== null &&
-          at !== undefined &&
-          at < limit &&
-          (additions.get(page.path)?.length ?? 0) < MAX_NEW_LINKS_PER_PAGE &&
-          !planned.some(
-            (edge) =>
-              edge.from === page.path && edge.to === need.to && edge.region !== "navigation",
-          )
-        );
-      })
-      .map((page, index) => ({
-        path: page.path,
-        index,
-        close: informationCoverage(wanted, subject.get(page.path) ?? new Set()),
-        given: additions.get(page.path)?.length ?? 0,
-      }))
-      .sort((a, b) => b.close - a.close || a.given - b.given || a.index - b.index);
-    if (!source) {
-      unplaced.add(need.to);
-      continue;
+    for (const need of needs) {
+      const wanted = subject.get(need.to) ?? new Set<string>();
+      const [source] = sources
+        .filter((page) => {
+          const at = depth.get(page.path) ?? Number.POSITIVE_INFINITY;
+          return (
+            page.path !== need.to &&
+            at < limit &&
+            (additions.get(page.path)?.length ?? 0) < MAX_NEW_LINKS_PER_PAGE
+          );
+        })
+        .map((page, index) => ({
+          path: page.path,
+          index,
+          close: informationCoverage(wanted, subject.get(page.path) ?? new Set()),
+          given: additions.get(page.path)?.length ?? 0,
+        }))
+        .sort((a, b) => b.close - a.close || a.given - b.given || a.index - b.index);
+      if (!source) {
+        unplaced.add(need.to);
+        continue;
+      }
+      additions.set(source.path, [...(additions.get(source.path) ?? []), need]);
+      planned.push({ from: source.path, to: need.to, region: "contextual" });
+      placed += 1;
+      break;
     }
-    additions.set(source.path, [...(additions.get(source.path) ?? []), need]);
-    planned.push({ from: source.path, to: need.to, region: "contextual" });
   }
+  return { additions, unplaced: [...unplaced] };
 }
 
-/**
- * The graph of one verified site. `broken` maps a URL to its status for the
- * undeclared links that answered 404 or 410; any other answer proves nothing.
- */
+/** The graph of one verified site. `probes` holds what was learned about undeclared paths. */
 export function buildLiveLinkGraph(
-  origin: string,
-  pages: readonly LivePage[],
-  broken: ReadonlyMap<string, number> = new Map(),
+  site: LiveSite,
+  probes: ReadonlyMap<string, ProbeResult> = new Map(),
 ): LiveLinkGraph {
-  const byKey = new Map(
-    pages.map((page) => [pageKey(new URL(page.path, origin).pathname), page.path]),
-  );
-  const edges: Edge[] = [];
+  const { origin, pages } = site;
+  const byKey = new Map(pages.map((page) => [keyOf(origin, page.path), page.path]));
+  const edges = new Map<string, Edge>();
   const indirect = new Map<string, LiveLinkGraph["indirect_links"][number]>();
-  for (const page of pages) {
-    for (const anchor of page.anchors ?? []) {
-      const url = targetOf(origin, page.path, anchor.href);
-      const to = url && byKey.get(pageKey(url.pathname));
-      if (!url || !to) continue;
-      // A link into a section of the same page is not a link between pages.
-      if (to === page.path && url.hash) continue;
-      edges.push({ from: page.path, to, region: anchor.region });
-      if (url.pathname !== new URL(to, origin).pathname)
-        indirect.set(`${page.path} ${to}`, { from: page.path, href: anchor.href, to });
-    }
+  for (const { page, url, region, direct } of linksWithin(site)) {
+    const to = byKey.get(pageKey(url.pathname));
+    if (!to || to === page.path) continue;
+    edges.set(`${page.path} ${to} ${region}`, { from: page.path, to, region });
+    if (!direct || url.pathname !== new URL(to, origin).pathname)
+      indirect.set(`${page.path} ${to}`, { from: page.path, to });
   }
 
-  const nodes = pages.map((page) => ({
-    route_id: page.path,
-    path: page.path,
-    indexable: page.indexable,
-  }));
-  const graph = analyzeLinkGraph(nodes, edges);
+  const nodes = pages.map(({ path, indexable }) => ({ route_id: path, path, indexable }));
+  const graph = analyzeLinkGraph(nodes, [...edges.values()]);
   const limit = clickLimit(pages.filter((page) => page.indexable).length);
-  const unread = pages.filter((page) => page.indexable && page.anchors === null);
+  const unread = pages.filter((page) => page.anchors === null).map((page) => page.path);
   const complete = unread.length === 0;
   const { additions, unplaced } = complete
-    ? planRepairs(pages, edges)
-    : { additions: new Map<string, LinkRepair["add_links"]>(), unplaced: [] };
+    ? planRepairs(pages, [...edges.values()])
+    : { additions: new Map<string, LinkEdit[]>(), unplaced: [] };
 
-  const brokenOn = new Map<string, LinkRepair["broken_links"]>();
-  for (const link of undeclaredLinks(origin, pages)) {
-    const status = broken.get(link.url);
-    if (status === undefined) continue;
-    brokenOn.set(link.from, [...(brokenOn.get(link.from) ?? []), { href: link.href, status }]);
+  const targets = undeclaredTargets(site);
+  const dead = new Map<string, LinkEdit[]>();
+  for (const { path, content, navigation } of targets) {
+    const status = probes.get(path);
+    if (status !== 404 && status !== 410) continue;
+    const add = (page: string, shared_by: number) =>
+      dead.set(page, [
+        ...(dead.get(page) ?? []),
+        { fault: "dead_link", to: path, status, shared_by },
+      ]);
+    if (navigation[0] !== undefined) add(navigation[0], navigation.length);
+    for (const page of content) add(page, 0);
   }
   return {
     complete,
-    unread_pages: unread.map((page) => page.path),
+    unread_pages: unread,
     pages: graph.pages,
     orphans: graph.orphans,
     unreachable: graph.unreachable,
@@ -319,13 +360,13 @@ export function buildLiveLinkGraph(
       .filter((page) => page.indexable && (page.content_depth ?? 0) > limit)
       .map((page) => page.path),
     indirect_links: [...indirect.values()],
+    unchecked_links: targets.map((target) => target.path).filter((path) => !probes.has(path)),
     repairs: pages
       .map((page) => ({
         page: page.path,
-        add_links: additions.get(page.path) ?? [],
-        broken_links: brokenOn.get(page.path) ?? [],
+        edits: [...(additions.get(page.path) ?? []), ...(dead.get(page.path) ?? [])],
       }))
-      .filter((repair) => repair.add_links.length + repair.broken_links.length > 0),
+      .filter((repair) => repair.edits.length > 0),
     unplaced,
   };
 }
@@ -339,33 +380,42 @@ export interface LinkGraphChange {
   opened: string[];
 }
 
-function faultsOf(graph: LiveLinkGraph): string[] {
-  return [
-    ...graph.orphans.map((page) => `no_content_link ${page}`),
-    // A page nothing links to is also unreachable. That is one fault, not two.
-    ...graph.unreachable
-      .filter((page) => !graph.orphans.includes(page))
-      .map((page) => `unreachable ${page}`),
-    ...graph.too_deep.map((page) => `too_deep ${page}`),
-    ...graph.repairs.flatMap((repair) =>
-      repair.broken_links.map((link) => `broken_link ${repair.page} ${link.href}`),
-    ),
-  ];
+/** Every fault of a graph by name, with the path it is about. */
+function faultsOf(graph: LiveLinkGraph): Map<string, string> {
+  const orphans = new Set(graph.orphans);
+  const faults = new Map<string, string>();
+  for (const page of graph.orphans) faults.set(`no_content_link ${page}`, page);
+  // A page nothing links to is also unreachable. That is one fault, not two.
+  for (const page of graph.unreachable)
+    if (!orphans.has(page)) faults.set(`unreachable ${page}`, page);
+  for (const page of graph.too_deep) faults.set(`too_deep ${page}`, page);
+  for (const { page, edits } of graph.repairs)
+    for (const edit of edits)
+      if (edit.fault === "dead_link")
+        faults.set(
+          edit.shared_by > 0 ? `dead_link ${edit.to}` : `dead_link ${edit.to} on ${page}`,
+          edit.to,
+        );
+  return faults;
 }
 
 /**
- * What a release did to the links, by observation. Null when either run could
- * not read every page: a page that did not answer has not been repaired.
+ * What changed in the links, by observation. Null when either run could not
+ * read every page. A dead link this run did not check is neither repaired nor
+ * still dead, so it is in neither list.
  */
 export function compareLinkGraphs(
   before: LiveLinkGraph | null,
   after: LiveLinkGraph,
 ): LinkGraphChange | null {
   if (!before?.complete || !after.complete) return null;
-  const had = new Set(faultsOf(before));
-  const has = new Set(faultsOf(after));
+  const had = faultsOf(before);
+  const has = faultsOf(after);
+  const unchecked = new Set(after.unchecked_links);
   return {
-    closed: [...had].filter((fault) => !has.has(fault)),
-    opened: [...has].filter((fault) => !had.has(fault)),
+    closed: [...had].flatMap(([fault, path]) =>
+      has.has(fault) || unchecked.has(path) ? [] : [fault],
+    ),
+    opened: [...has.keys()].filter((fault) => !had.has(fault)),
   };
 }

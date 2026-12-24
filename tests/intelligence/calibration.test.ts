@@ -139,7 +139,7 @@ const WORST_CASE: Record<string, () => (SignalCandidate | null)[]> = {
   ],
   internal_link_repair: () => [
     internalLinkExtractor.mapRow(
-      { page: "/roofing/", add_links: [{ to: "/contact/", reason: "no_content_link" }] },
+      { page: "/roofing/", edit: { fault: "too_deep", to: "/contact/" } },
       CLIENT,
     ),
   ],

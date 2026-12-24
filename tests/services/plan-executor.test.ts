@@ -455,6 +455,9 @@ describe("inferActionType", () => {
     expect(inferActionType("Rewrite the content and add internal links")).toBe(
       "page_content_rewrite",
     );
+    expect(inferActionType("Add internal links and rewrite the page content")).toBe(
+      "page_content_rewrite",
+    );
     expect(inferActionType("Add a meta title that mentions internal links")).toBe(
       "meta_title_update",
     );

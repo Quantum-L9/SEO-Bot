@@ -267,7 +267,8 @@ export function inferActionType(actionText: string): string {
   const lower = actionText.toLowerCase();
   // What the instruction opens with is what it asks for. The page it names ("… to the
   // content page", "… from the FAQ") must not decide the type.
-  if (LEADS_WITH_INTERNAL_LINKS.test(lower)) return "internal_link_add";
+  if (LEADS_WITH_INTERNAL_LINKS.test(lower) && !/\b(?:re)?writ(?:e|ing)\b/.test(lower))
+    return "internal_link_add";
   if (lower.includes("meta title") || lower.includes("title tag")) return "meta_title_update";
   if (lower.includes("meta description") || lower.includes("description"))
     return "meta_description_update";

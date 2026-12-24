@@ -44,7 +44,7 @@ export async function registerSearchReadinessRoute(
       if (!z.string().uuid().safeParse(clientId).success)
         return reply.status(400).send({ error: "clientId must be a UUID" });
       const [client] = await getDb()
-        .select({ config: schema.clients.config })
+        .select({ config: schema.clients.config, active: schema.clients.active })
         .from(schema.clients)
         .where(eq(schema.clients.id, clientId))
         .limit(1);
@@ -52,27 +52,32 @@ export async function registerSearchReadinessRoute(
 
       const mechanisms = await searchReadiness({
         clientId,
+        clientActive: client.active,
         config: { ...getConfig(), NODE_ENV: process.env.NODE_ENV },
         jobEnabled: jobDefinitions.some(
           (job) => job.name === SUBMIT_FOR_INDEXING_JOB && job.enabled,
         ),
+        checkContract: Boolean(getConfig().DISCOVERABILITY_CONTRACT_SOURCE),
         submitCapability: capabilityEnabled(client.config, "submit"),
         receipts: deps.receipts === undefined ? productionSubmissionReceiptStore() : deps.receipts,
       });
-      const graph = await (deps.links ?? new JobExecutionLinkGraphStore()).last(clientId);
+      const last = await (deps.links ?? new JobExecutionLinkGraphStore()).last(clientId);
       return {
         client_id: clientId,
         live_checks_enabled: capabilityEnabled(client.config, "verify"),
         mechanisms,
         // Null until the first live check of this client has run.
-        internal_links: graph && {
-          complete: graph.complete,
-          unread_pages: graph.unread_pages,
-          no_content_link: graph.orphans,
-          unreachable: graph.unreachable,
-          too_deep: graph.too_deep,
-          repairs: graph.repairs,
-          unplaced: graph.unplaced,
+        internal_links: last && {
+          checked_at: last.checkedAt,
+          complete: last.graph.complete,
+          unread_pages: last.graph.unread_pages,
+          no_content_link: last.graph.orphans,
+          unreachable: last.graph.unreachable,
+          too_deep: last.graph.too_deep,
+          indirect_links: last.graph.indirect_links,
+          unchecked_links: last.graph.unchecked_links,
+          repairs: last.graph.repairs,
+          unplaced: last.graph.unplaced,
         },
       };
     },

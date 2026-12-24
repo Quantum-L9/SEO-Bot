@@ -38,10 +38,15 @@ const page = (path: string, to: string[], read = true): LivePage => ({
   indexable: true,
   title: path,
   h1: path,
-  anchors: read ? to.map((href) => ({ href, text: href, region: "contextual" as const })) : null,
+  anchors: read ? to.map((href) => ({ href, region: "contextual" as const })) : null,
 });
 const graph = (home: string[], read = true) =>
-  buildLiveLinkGraph("https://live.example", [page("/", home), page("/contact/", ["/"], read)]);
+  buildLiveLinkGraph({
+    origin: "https://live.example",
+    hosts: new Set(["live.example"]),
+    pages: [page("/", home), page("/contact/", ["/"], read)],
+    protectedPaths: [],
+  });
 
 const at = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
 
@@ -79,13 +84,13 @@ describe.skipIf(skip)("the live link graph in Postgres", () => {
 
   it("reads back what it stored, and proposes the missing link for this client only", async () => {
     await recordLinkGraph(store, clientId, graph([]), at(0));
-    expect(await store.last(clientId)).toEqual(graph([]));
+    expect((await store.last(clientId))?.graph).toEqual(graph([]));
     const [signal, ...rest] = await signals(clientId);
     expect(rest).toEqual([]);
     expect(signal).toMatchObject({
       entityId: "/",
       severity: "high",
-      evidence: { add_links: [{ to: "/contact/", reason: "no_content_link" }] },
+      evidence: { edit: { fault: "no_content_link", to: "/contact/" } },
     });
     expect(await signals(otherId)).toEqual([]);
   });
@@ -101,6 +106,27 @@ describe.skipIf(skip)("the live link graph in Postgres", () => {
     await recordLinkGraph(store, clientId, graph([]), at(8));
     expect(await signals(clientId)).toEqual([]);
     await recordLinkGraph(store, clientId, graph([], false), at(0));
+    expect(await signals(clientId)).toEqual([]);
+  });
+
+  it("compares with the last graph that read every page, and only with this client's", async () => {
+    await recordLinkGraph(store, clientId, graph([]), at(2));
+    await recordLinkGraph(store, clientId, graph([], false), at(1));
+    expect((await store.last(clientId))?.graph.complete).toBe(false);
+    expect(await store.last(otherId)).toBeNull();
+    const change = await recordLinkGraph(store, clientId, graph(["/contact/"]), at(0));
+    expect(change?.closed).toEqual(["no_content_link /contact/"]);
+  });
+
+  it("proposes nothing from a graph older than the last release", async () => {
+    await recordLinkGraph(store, clientId, graph([]), at(1));
+    const released = (daysAgo: number) =>
+      db().execute(sql`UPDATE clients SET config = jsonb_set(coalesce(config, '{}'::jsonb),
+        '{last_production_release}', ${JSON.stringify({ readyAt: at(daysAgo) })}::jsonb)
+        WHERE id = ${clientId}::uuid`);
+    await released(2);
+    expect(await signals(clientId)).toHaveLength(1);
+    await released(0);
     expect(await signals(clientId)).toEqual([]);
   });
 });

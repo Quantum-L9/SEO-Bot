@@ -42,7 +42,7 @@ The plan added `/` → `/contact` and `/crm-transformation` → `/contact`, remo
 
 ## After a release
 1. `vitals:verify-discoverability` reads the live pages and their links twice a day. No new job.
-2. A gap is one proposal on the page to edit. An operator approves it, Website-Bot imports it, and the release that changed that page records it.
+2. A fault is one proposal, on the page to edit. An operator approves it, Website-Bot imports it, and the release that changed that page records it.
 3. The next live check records whether the link gap closed. The existing outcome measurement judges the exit rate of the changed page from the release date. Neither is a ranking claim.
 
 `INTELLIGENCE_MODE` ships `off`, so no proposal is made until an operator turns the plane on. The live graph itself is recorded either way, and can be read at `GET /api/clients/:clientId/search-readiness`.

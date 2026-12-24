@@ -28,23 +28,33 @@ export interface MechanismReadiness {
   mechanism: SubmissionMechanism;
   implemented: true;
   configured: { state: boolean; missing: string[] };
-  /** Whether the scheduled job would send anything live, and everything that stops it. */
+  /**
+   * Whether the scheduled job is set to send live, and each setting that stops it. The job also
+   * checks the site before every submission, and for Google who owns the property. Those are
+   * judged when it runs, not here.
+   */
   activated: { state: boolean; blocked_by: ActivationBlock[] };
   /** Live submissions with a receipt. `unknown` when the receipts cannot be read. */
-  submitted: { state: boolean | "unknown"; urls: number };
+  submitted: { state: boolean | "unknown"; urls: number | null };
   independently_verified: { state: "unknown"; reason: string };
 }
 
 export type ActivationBlock =
   | "not_configured"
+  | "client_inactive"
   | "job_disabled"
   | "client_capability_off"
+  | "no_receipt_store"
+  | "no_check_contract"
   | "dry_run";
 
 export interface SearchReadinessInput {
   clientId: string;
   config: SubmissionConfig;
+  clientActive: boolean;
   jobEnabled: boolean;
+  /** Whether the discoverability contract the job checks a site against is configured. */
+  checkContract: boolean;
   submitCapability: boolean;
   receipts: Pick<SubmissionReceiptStore, "lastSubmittedSignatures"> | null;
 }
@@ -56,9 +66,11 @@ async function submittedState(
   { clientId, receipts }: SearchReadinessInput,
   adapter: SearchSubmissionAdapter,
 ): Promise<MechanismReadiness["submitted"]> {
-  if (receipts === null) return { state: "unknown", urls: 0 };
-  const sent = await receipts.lastSubmittedSignatures(clientId, adapter.mechanism);
-  return { state: sent.size > 0, urls: sent.size };
+  // A store that cannot be read is no receipt that nothing was sent.
+  const sent = await receipts
+    ?.lastSubmittedSignatures(clientId, adapter.mechanism)
+    .catch(() => undefined);
+  return sent ? { state: sent.size > 0, urls: sent.size } : { state: "unknown", urls: null };
 }
 
 export async function searchReadiness(input: SearchReadinessInput): Promise<MechanismReadiness[]> {
@@ -67,8 +79,11 @@ export async function searchReadiness(input: SearchReadinessInput): Promise<Mech
       const missing = adapter.missingConfiguration();
       const blocks: Array<[ActivationBlock, boolean]> = [
         ["not_configured", missing.length > 0],
+        ["client_inactive", !input.clientActive],
         ["job_disabled", !input.jobEnabled],
         ["client_capability_off", !input.submitCapability],
+        ["no_receipt_store", input.receipts === null],
+        ["no_check_contract", !input.checkContract],
         ["dry_run", input.config.NODE_ENV === "test" || input.config.SEARCH_SUBMISSION_DRY_RUN],
       ];
       const blocked_by = blocks.filter(([, blocked]) => blocked).map(([block]) => block);
