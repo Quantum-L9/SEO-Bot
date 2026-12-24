@@ -20,6 +20,7 @@
 
 import { analyzeLinkGraph, type LinkGraphPage, type LinkRegion } from "@quantum-l9/bot-interop";
 import { informationCoverage, queryTerms } from "../../build-intelligence/content-duplication.js";
+import { clickLimit } from "../../build-intelligence/internal-link-plan.js";
 import {
   attr,
   byTag,
@@ -30,8 +31,6 @@ import {
   text,
 } from "./markup.js";
 
-/** Clicks from home, through links in page content. The build plan uses the same limit. */
-export const MAX_LIVE_CONTENT_DEPTH = 3;
 /** Links one repair asks a page to gain, so that a proposal stays a small edit. */
 export const MAX_NEW_LINKS_PER_PAGE = 2;
 
@@ -216,6 +215,7 @@ function planRepairs(
       queryTerms(`${page.title} ${page.h1} ${page.path.replace(/[/_-]+/g, " ")}`),
     ]),
   );
+  const limit = clickLimit(readable.length);
   const planned: Edge[] = edges.filter((edge) => subject.has(edge.from) && subject.has(edge.to));
   const additions = new Map<string, LinkRepair["add_links"]>();
   const unplaced = new Set<string>();
@@ -223,7 +223,7 @@ function planRepairs(
   for (;;) {
     const graph = analyzeLinkGraph(nodes, planned);
     const depth = new Map(graph.pages.map((page) => [page.path, page.content_depth]));
-    const deep = graph.pages.filter((page) => (page.content_depth ?? 0) > MAX_LIVE_CONTENT_DEPTH);
+    const deep = graph.pages.filter((page) => (page.content_depth ?? 0) > limit);
     const need = [
       ...graph.orphans.map((to) => ({ to, reason: "no_content_link" as const })),
       ...graph.unreachable.map((to) => ({ to, reason: "unreachable" as const })),
@@ -239,7 +239,7 @@ function planRepairs(
           page.path !== need.to &&
           at !== null &&
           at !== undefined &&
-          at < MAX_LIVE_CONTENT_DEPTH &&
+          at < limit &&
           (additions.get(page.path)?.length ?? 0) < MAX_NEW_LINKS_PER_PAGE &&
           !planned.some(
             (edge) =>
@@ -296,6 +296,7 @@ export function buildLiveLinkGraph(
     indexable: page.indexable,
   }));
   const graph = analyzeLinkGraph(nodes, edges);
+  const limit = clickLimit(pages.filter((page) => page.indexable).length);
   const unread = pages.filter((page) => page.indexable && page.anchors === null);
   const complete = unread.length === 0;
   const { additions, unplaced } = complete
@@ -315,7 +316,7 @@ export function buildLiveLinkGraph(
     orphans: graph.orphans,
     unreachable: graph.unreachable,
     too_deep: graph.pages
-      .filter((page) => page.indexable && (page.content_depth ?? 0) > MAX_LIVE_CONTENT_DEPTH)
+      .filter((page) => page.indexable && (page.content_depth ?? 0) > limit)
       .map((page) => page.path),
     indirect_links: [...indirect.values()],
     repairs: pages
@@ -341,7 +342,10 @@ export interface LinkGraphChange {
 function faultsOf(graph: LiveLinkGraph): string[] {
   return [
     ...graph.orphans.map((page) => `no_content_link ${page}`),
-    ...graph.unreachable.map((page) => `unreachable ${page}`),
+    // A page nothing links to is also unreachable. That is one fault, not two.
+    ...graph.unreachable
+      .filter((page) => !graph.orphans.includes(page))
+      .map((page) => `unreachable ${page}`),
     ...graph.too_deep.map((page) => `too_deep ${page}`),
     ...graph.repairs.flatMap((repair) =>
       repair.broken_links.map((link) => `broken_link ${repair.page} ${link.href}`),

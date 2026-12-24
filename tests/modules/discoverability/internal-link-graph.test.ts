@@ -10,6 +10,11 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../../src/core/config.js", () => ({
+  getConfig: () => ({ AUTO_EXECUTE_THRESHOLD: "high", LOG_LEVEL: "silent", NODE_ENV: "test" }),
+}));
+
 import { planOpportunity } from "../../../src/intelligence/action-planner.js";
 import { internalLinkExtractor } from "../../../src/intelligence/internal-link-signal.js";
 import { buildOpportunities } from "../../../src/intelligence/opportunity-scorer.js";
@@ -171,7 +176,8 @@ describe("the graph of a verified site", () => {
     expect(graph.complete).toBe(true);
     expect(graph.orphans).toEqual(["/contact/"]);
     expect(graph.pages.find((entry) => entry.path === "/contact/")?.inbound).toEqual({
-      navigation: 4,
+      // The three other pages; its own header does not count.
+      navigation: 3,
       related: 0,
       contextual: 0,
     });
@@ -254,13 +260,15 @@ describe("from the graph to a proposal, and back to the next graph", () => {
     );
     expect(opportunity?.opportunityType).toBe("internal_link_repair");
 
-    const planned = planOpportunity(opportunity!, {
+    if (!opportunity) return;
+    const planned = planOpportunity(opportunity, {
       policyState: {
-        monthlyBudgetUsd: 100,
-        monthToDateSpendUsd: 0,
-        openCriticalFailures: 0,
-        recentRejections: 0,
-      } as never,
+        autonomousActionsPaused: false,
+        pauseReason: null,
+        dailyLlmBudgetRemaining: null,
+        outreachCapacityRemaining: null,
+        rankingCircuitOpen: false,
+      },
       clientActive: true,
       minScore: 20,
       maxActionsPerRun: 3,

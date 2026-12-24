@@ -28,7 +28,7 @@ import { normalizePageKey, type SignalCandidate, signalFingerprint } from "./typ
 const REASONS: Readonly<Record<string, string>> = {
   no_content_link: "no other page links to it from its content",
   unreachable: "no path of content links leads to it from the home page",
-  too_deep: "it is more than three clicks from the home page",
+  too_deep: "it is too many clicks from the home page",
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
