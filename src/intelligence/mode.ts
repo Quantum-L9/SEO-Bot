@@ -146,7 +146,7 @@ export function followUpJobBlockedReason(
   capabilities: IntelligenceCapabilities,
 ): string | null {
   if (!capabilities.route) {
-    return `rollout mode '${capabilities.mode}' records proposals but does not queue jobs`;
+    return "this rollout mode records proposals but does not queue jobs (INTELLIGENCE_MODE)";
   }
   if (OUTREACH_FOLLOW_UP_JOBS.has(job) && !capabilities.outreach) {
     return "outreach routing is disabled (INTELLIGENCE_ALLOW_OUTREACH_ROUTING)";
