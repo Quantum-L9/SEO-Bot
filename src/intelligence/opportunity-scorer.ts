@@ -127,7 +127,58 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
       `A scheduled job has failed repeatedly, so the data behind every other decision for this ` +
       `client may be stale: ${describeSignals(signals)}.`,
   },
+  service_area_visibility: {
+    impact: 6,
+    effort: 3,
+    risk: 2,
+    title: "Weak visibility in a declared service area",
+    describe: (signals, target) =>
+      `${target ?? "A page"} stays hard to find in places the client declared it serves. Improve ` +
+      `this page with facts about serving them that the business can confirm. Do not add a page ` +
+      `per place, and do not name an office that was not declared. ${describePlaces(signals)} ` +
+      `Observed: ${describeSignals(signals)}.`,
+  },
+  keyword_page_mismatch: {
+    impact: 6,
+    effort: 3,
+    risk: 2,
+    title: "Another page ranks for a declared keyword",
+    describe: (signals, target) =>
+      `Search results keep showing another page than ${target ?? "the declared page"} for its ` +
+      `keyword. Make the declared page the better answer, or declare the page that ranks: ` +
+      `${signals
+        .filter((signal) => signal.signalType === "ranking_page_mismatch")
+        .map((signal) => `${signal.entityId} ranks with ${String(signal.evidence.ranking_page)}`)
+        .join("; ")}.`,
+  },
+  geographic_claim_review: {
+    impact: 5,
+    effort: 1,
+    risk: 1,
+    title: "Keywords name states the client does not declare",
+    describe: (signals) =>
+      `Tracked keywords promise service in states outside the declared service area. Declare the ` +
+      `state if it is served, or drop the keyword: ${signals
+        .map((signal) => `"${signal.entityId}"`)
+        .join(", ")}.`,
+  },
 };
+
+/** The places the signals are about, and who is listed there instead. */
+function describePlaces(signals: readonly SignalCandidate[]): string {
+  const values = (key: string) => [
+    ...new Set(
+      signals
+        .flatMap((signal) => signal.evidence[key])
+        .filter((v): v is string => typeof v === "string"),
+    ),
+  ];
+  const rivals = values("competitors").slice(0, 5);
+  return (
+    `Places: ${values("place").join("; ")}.` +
+    (rivals.length > 0 ? ` Listed there instead: ${rivals.join(", ")}.` : "")
+  );
+}
 
 function describeSignals(signals: readonly SignalCandidate[]): string {
   return signals
@@ -166,6 +217,10 @@ export const GROUPING_RULES: readonly GroupingRule[] = [
   { opportunityType: "link_outreach_batch", requires: ["prospect_high_dr_ready"] },
   { opportunityType: "pipeline_repair", requires: ["job_failure_cluster"] },
   { opportunityType: "budget_review", requires: ["llm_budget_pressure"] },
+  { opportunityType: "keyword_page_mismatch", requires: ["ranking_page_mismatch"] },
+  { opportunityType: "service_area_visibility", requires: ["market_visibility_gap"] },
+  { opportunityType: "service_area_visibility", requires: ["local_competitor_advantage"] },
+  { opportunityType: "geographic_claim_review", requires: ["undeclared_place_keyword"] },
 ];
 
 export function classifyGroup(signals: readonly SignalCandidate[]): OpportunityType | null {

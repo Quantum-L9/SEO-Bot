@@ -169,12 +169,13 @@ async function compareMetric(
   clientId: string,
   entityId: string,
   windows: WindowSpec,
+  marketKey: string | null,
 ): Promise<MetricComparison> {
   const db = getDb();
 
-  // Positions are read in one search market, the client's current primary one. When
-  // that market changed inside the windows, one of them has no sample and the
-  // experiment is inconclusive: two places are not a before and an after.
+  // Positions are read in one search market: the one the opportunity was about, else
+  // the client's current primary one. When the primary one changed inside the
+  // windows, one of them has no sample and the experiment is inconclusive: two places are not a before and an after.
   //
   // Exit rates were once read from an event property PostHog does not send, and
   // stored as 0 for every page. Such rows look like a page nobody leaves, so they
@@ -192,7 +193,7 @@ async function compareMetric(
         count(*)        FILTER (WHERE position IS NULL AND checked_at >= ${windows.measurementStart} AND checked_at <= ${windows.measurementEnd}) AS measured_unranked
       FROM serp_rankings
       WHERE client_id = ${clientId}::uuid AND keyword = ${entityId}
-        AND ${rankingMarketKeySql()} = ${currentPrimaryMarketSql(clientId)}
+        AND ${rankingMarketKeySql()} = ${marketKey ?? currentPrimaryMarketSql(clientId)}
     `,
     page_exit_rate: sql`
       SELECT
@@ -318,21 +319,71 @@ function releaseOf(result: unknown): { release_contract_id?: string } {
 }
 
 /**
+ * The search market an opportunity's keyword was found in, or null for the client's
+ * primary one. A keyword found in several places is judged in the primary one when
+ * that is among them.
+ */
+export function marketOfOpportunity(row: {
+  targetKeyword: string | null;
+  evidence: unknown;
+}): string | null {
+  const signals = (row.evidence as { signals?: unknown } | null)?.signals;
+  if (!row.targetKeyword || !Array.isArray(signals)) return null;
+  const about = signals
+    .map((signal) => (signal as { evidence?: Record<string, unknown> } | null)?.evidence)
+    .filter((evidence) => evidence?.keyword === row.targetKeyword);
+  if (about.some((evidence) => evidence?.primary_market !== false)) return null;
+  const key = about[0]?.market_key;
+  return typeof key === "string" ? key : null;
+}
+
+/** The same for the opportunity behind a decision. Rows are per run, so its evidence is fixed. */
+async function marketOfDecision(decisionId: string | null): Promise<string | null> {
+  if (!decisionId) return null;
+  const { intelligenceDecisions, intelligenceOpportunities } = schema;
+  const [row] = await getDb()
+    .select({
+      targetKeyword: intelligenceOpportunities.targetKeyword,
+      evidence: intelligenceOpportunities.evidence,
+    })
+    .from(intelligenceDecisions)
+    .innerJoin(
+      intelligenceOpportunities,
+      eq(intelligenceOpportunities.id, intelligenceDecisions.opportunityId),
+    )
+    .where(eq(intelligenceDecisions.id, decisionId))
+    .limit(1);
+  return row ? marketOfOpportunity(row) : null;
+}
+
+/**
  * Apply a verdict to every opportunity the experiment speaks for.
  *
  * One release can ship several proposals that aim at the same metric and entity.
  * They share one experiment, whose `decision_id` names only the proposal that
  * opened it; the others point at it from `metadata.experiment_id`. Without them,
  * a problem that was measured fixed would stay `actioned` until it expired.
+ *
+ * A finding about another search market is not covered: a position that rose in one
+ * place says nothing about the other. It stays `actioned` until it expires.
  */
 async function applyVerdictToCovered(
   experiment: { id: string; clientId: string; decisionId: string | null },
   verdict: ExperimentVerdict,
+  marketKey: string | null,
 ): Promise<{ opportunityId: string; status: OpportunityStatus } | null> {
   const covered = await getDb()
-    .select({ id: schema.intelligenceDecisions.id })
+    .select({
+      id: schema.intelligenceDecisions.id,
+      targetKeyword: schema.intelligenceOpportunities.targetKeyword,
+      evidence: schema.intelligenceOpportunities.evidence,
+    })
     .from(schema.intelligenceDecisions)
     .innerJoin(schema.actionLog, eq(schema.actionLog.id, schema.intelligenceDecisions.actionLogId))
+    .leftJoin(
+      schema.intelligenceOpportunities,
+      eq(schema.intelligenceOpportunities.id, schema.intelligenceDecisions.opportunityId),
+    )
     .where(
       and(
         eq(schema.actionLog.clientId, experiment.clientId),
@@ -340,8 +391,12 @@ async function applyVerdictToCovered(
       ),
     );
 
+  const marketKeys = new Map(covered.map((row) => [row.id, marketOfOpportunity(row)]));
+
   let first: { opportunityId: string; status: OpportunityStatus } | null = null;
   for (const decisionId of new Set([experiment.decisionId, ...covered.map((row) => row.id)])) {
+    if (decisionId !== experiment.decisionId && marketKeys.get(decisionId ?? "") !== marketKey)
+      continue;
     const transition = await applyVerdictToOpportunity(decisionId, verdict);
     first ??= transition;
   }
@@ -461,12 +516,21 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       const rules = METRIC_RULES[metric];
       if (!rules) throw new Error(`Unknown target metric "${experiment.targetMetric}"`);
 
-      const comparison = await compareMetric(metric, experiment.clientId, experiment.entityId, {
+      const windows = {
         baselineStart: experiment.baselineStart,
         baselineEnd: experiment.baselineEnd,
         measurementStart: experiment.measurementStart,
         measurementEnd: experiment.measurementEnd,
-      });
+      };
+      const marketKey =
+        metric === "serp_position" ? await marketOfDecision(experiment.decisionId) : null;
+      const comparison = await compareMetric(
+        metric,
+        experiment.clientId,
+        experiment.entityId,
+        windows,
+        marketKey,
+      );
 
       const verdict = judgeComparison(comparison, rules);
       const learnings = summarizeExperiment({
@@ -519,7 +583,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
       // allowed to see it again. A failure here is logged, not thrown: the
       // measurement is already recorded and losing the transition must not undo
       // it or abort the remaining experiments.
-      const transition = await applyVerdictToCovered(experiment, verdict).catch(
+      const transition = await applyVerdictToCovered(experiment, verdict, marketKey).catch(
         (error: unknown) => {
           logger.error(
             {

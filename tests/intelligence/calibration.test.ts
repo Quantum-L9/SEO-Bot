@@ -44,8 +44,10 @@ import {
   competitorCitationExtractor,
   keywordDropExtractor,
   lcpRegressionExtractor,
+  localCompetitorExtractor,
   pageExperienceExtractor,
   prospectReadyExtractor,
+  rankingPageExtractor,
 } from "../../src/intelligence/signal-extractor.js";
 import type { SignalCandidate } from "../../src/intelligence/types.js";
 
@@ -164,6 +166,34 @@ const WORST_CASE: Record<string, () => (SignalCandidate | null)[]> = {
     ),
   ],
 };
+
+/** One keyword of a local business, as the geographic extractors read it. */
+const AUSTIN = {
+  keyword: "roof repair",
+  market_key: "austin,texas,united states|english|desktop",
+  target_page: "/roofing",
+  checks: "3",
+  geography: {
+    schema: "l9.client-geography/v1",
+    service_area_model: "local",
+    countries: ["US"],
+    primary_city: { city: "Austin", state: "TX" },
+    states_served: ["TX"],
+    service_areas: [],
+    physical_locations: [],
+    source_refs: [],
+  },
+};
+// The weaker of the two signals that can form it alone.
+WORST_CASE.service_area_visibility = () => [
+  localCompetitorExtractor.mapRow({ ...AUSTIN, surface: "local_pack" }, CLIENT),
+];
+WORST_CASE.keyword_page_mismatch = () => [
+  rankingPageExtractor.mapRow(
+    { ...AUSTIN, urls: Array(3).fill("https://client.example/blog") },
+    CLIENT,
+  ),
+];
 
 /**
  * Actionable types that CANNOT be reached, with the reason.

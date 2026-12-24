@@ -59,7 +59,12 @@ export interface PolicyVerdict {
 }
 
 /** Opportunity types whose remedy is diagnosis, not a site change. */
-const DIAGNOSTIC_ONLY: ReadonlySet<OpportunityType> = new Set(["pipeline_repair", "budget_review"]);
+const DIAGNOSTIC_ONLY: ReadonlySet<OpportunityType> = new Set([
+  "pipeline_repair",
+  "budget_review",
+  // What the business serves is the operator's to declare, never the bot's to change.
+  "geographic_claim_review",
+]);
 
 /**
  * Evaluate one opportunity against policy.
