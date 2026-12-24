@@ -22,10 +22,11 @@
 #   - SDK reusable workflow pinned to a full 40-char commit SHA
 #   - Least privilege (contents: read only)
 name: L9 Lint and Test (Node)
+# On demand only. On pull_request and push to main, l9-lint-test.yml runs the same
+# Biome scan, tsc and whole Vitest suite on Node 22. This copy repeated them on
+# Node 20, below package.json engines (>=22). To restore: add back pull_request
+# and push (branches: [main]).
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # ── CONFIGURABLE: agent sets these during activation ───────────────────────────

@@ -1,9 +1,11 @@
 name: CI
+# One run per pull request head. pull_request has no base filter, so a stacked
+# pull request runs it too; branch pushes no longer repeat it.
 on:
   push:
-    branches: ['**']
-  pull_request:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
