@@ -39,7 +39,7 @@ const LIVE = {
   SEARCH_SUBMISSION_DRY_RUN: false,
   SEARCH_SUBMISSION_MAX_URLS: 100,
   INDEXNOW_ENDPOINT: "https://api.indexnow.example/indexnow",
-  INDEXNOW_KEY: "0123456789abcdef",
+  INDEXNOW_KEY: "k".repeat(16),
 };
 
 async function submittedStore(outcome: "submitted" | "failed", dryRun: boolean) {

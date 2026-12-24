@@ -150,7 +150,7 @@ describe("where a link sits", () => {
         <main>
           <nav aria-label="Breadcrumb"><a href="/b">Home</a></nav>
           <p>We fix <a href="/c">pier repairs</a> first.</p>
-          <p><a href="/alone">Only a link</a></p>
+          <p><a href="/alone">Only a link</a>.</p>
           <ul><li><a href="/late">Lighting</a> and power</li></ul>
           <a class="action" href="/button">Get in touch</a>
           <nav aria-label="Related pages"><ul><li><a href="/r">Read more on it</a></li></ul></nav>

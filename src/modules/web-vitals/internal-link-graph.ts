@@ -104,7 +104,7 @@ export function readPageAnchors(doc: MarkupDocument): PageAnchor[] {
   for (let entry = open.pop(); entry; entry = open.pop()) {
     const { node, around } = entry;
     if (!isElement(node)) {
-      if (node.type === "text" && around.copy && !around.inLink && text(node).trim() !== "")
+      if (node.type === "text" && around.copy && !around.inLink && /[\p{L}\p{N}]/u.test(text(node)))
         around.copy.prose = true;
       continue;
     }
