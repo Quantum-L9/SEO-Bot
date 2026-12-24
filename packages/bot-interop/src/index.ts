@@ -2,6 +2,7 @@ export * from "./ack.js";
 export * from "./content-rules.js";
 export * from "./contract-identity.js";
 export * from "./converged-rules.js";
+export * from "./geography.js";
 export * from "./handoff.js";
 export * from "./improvement-proposal.js";
 export * from "./internal-links.js";

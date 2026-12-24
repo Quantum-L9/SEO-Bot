@@ -327,7 +327,7 @@ describe("planInternalLinks", () => {
     const site = [
       page("/", "home", ["/a"]),
       page("/a", "roof tiles"),
-      page("/hidden", "garden pond care", ["/c"]),
+      page("/hidden", "garden pond", ["/c"]),
       page("/b", "garden pond"),
       page("/c", "garden pond fish"),
     ];
