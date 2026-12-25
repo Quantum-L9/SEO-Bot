@@ -24,6 +24,7 @@
 
 import { describeLandingSignal } from "./behavior-signal.js";
 import { describeLinkEdit } from "./internal-link-signal.js";
+import { describeResourceGap } from "./link-signal.js";
 import { describeSearchSignal } from "./search-signal.js";
 import {
   type OpportunityType,
@@ -181,6 +182,13 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
       `${target ?? "A page"}: answer the search better with facts the business can confirm. ` +
       `${signals.map(describeSearchSignal).join(" ")}`,
   },
+  linkable_resource: {
+    impact: 6,
+    effort: 4,
+    risk: 1,
+    title: "No page worth linking to on a subject editors link to",
+    describe: (signals) => signals.map(describeResourceGap).join(" "),
+  },
   landing_action_improvement: {
     impact: 6,
     effort: 2,
@@ -308,6 +316,7 @@ export const GROUPING_RULES: readonly GroupingRule[] = [
   { opportunityType: "search_snippet_improvement", requires: ["search_ctr_gap"] },
   { opportunityType: "search_page_improvement", requires: ["search_click_decline"] },
   { opportunityType: "search_page_improvement", requires: ["search_near_page_one"] },
+  { opportunityType: "linkable_resource", requires: ["link_resource_gap"] },
   { opportunityType: "landing_action_improvement", requires: ["landing_without_action"] },
 ];
 

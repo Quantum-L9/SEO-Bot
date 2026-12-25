@@ -29,21 +29,27 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("axios", () => {
-  const answer = async (url: string) => {
+  const answer = async (url: string, body?: unknown) => {
     const host = new URL(url).hostname;
     state.hosts.push(host);
     if (host === "api.hunter.io") return { data: { data: { emails: [] } } };
     if (host === "api.perplexity.ai") return { data: { status: "completed", output: [] } };
-    const items = [
-      {
-        type: "organic",
-        url: "https://rival.example/a",
-        rank_absolute: 1,
-        url_from: "https://prospect.example/blog/x",
-        referring_main_domain: "prospect.example",
-        rank: 40,
-      },
-    ];
+    // The client has no link from the site a competitor has one from.
+    const own = (body as Array<{ target?: string }> | undefined)?.[0]?.target === "client.example";
+    const items =
+      own && url.includes("/backlinks/backlinks/")
+        ? []
+        : [
+            {
+              type: "organic",
+              url: "https://rival.example/a",
+              rank_absolute: 1,
+              url_from: "https://prospect.example/resources/x",
+              domain_from: "prospect.example",
+              domain_from_rank: 40,
+              page_from_title: "Metal roofing sources",
+            },
+          ];
     return {
       data: {
         status_code: 20000,
@@ -92,7 +98,9 @@ vi.mock("../../src/core/database/index.js", () => {
   const table = new Proxy({}, { get: (_t, column) => ({ name: String(column) }) });
   return {
     getDb: () => ({
-      select: () => chain(() => state.rows),
+      // Discovery asks for `{ domain }` of the competitors; no other read names it.
+      select: (columns?: object) =>
+        chain(() => (columns && "domain" in columns ? state.competitors : state.rows)),
       selectDistinct: () => chain(() => state.competitors),
       insert: () => chain(() => []),
       update: () => chain(() => []),
@@ -242,6 +250,8 @@ const FIXTURES: Record<string, Fixture> = {
       {
         id: "p1",
         targetUrl: "https://prospect.example/post",
+        referringDomain: "prospect.example",
+        targetPage: "/metal-roofing",
         contactEmail: "editor@prospect.example",
         tactic: "guest_post",
         count: 0,
@@ -288,6 +298,11 @@ async function runJob(name: string, gated: boolean): Promise<void> {
       clientConfig: {
         targetKeywords: [{ keyword: "metal roofing", priority: "high" }],
         discoverability: {
+          site_spec: {
+            schema: "l9.discoverability-site-spec/v1",
+            origin: "https://client.example",
+            pages: [{ path: "/metal-roofing", indexable: true }],
+          },
           capabilities: { rank_monitor: true, citation_monitor: true, referring_domains: true },
         },
       },

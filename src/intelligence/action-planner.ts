@@ -141,7 +141,9 @@ export const PLAN_TEMPLATES: Readonly<Partial<Record<OpportunityType, PlanTempla
     requiresLlm: true,
     isOutreach: true,
     hypothesis: "Contacting high-authority prospects converts some into referring domains.",
-    targetMetric: "serp_position",
+    // The direct effect. A rank moves for a hundred other reasons and proves no link.
+    // Nothing opens this measurement until code records that somebody was written to.
+    targetMetric: "verified_backlinks",
   },
   service_area_visibility: {
     action: "content_rewrite",
@@ -181,6 +183,15 @@ export const PLAN_TEMPLATES: Readonly<Partial<Record<OpportunityType, PlanTempla
     isOutreach: false,
     hypothesis: "Answering what people search for more fully raises the page's clicks from Google.",
     targetMetric: "page_search_clicks",
+  },
+  linkable_resource: {
+    action: "blog_post_draft",
+    module: "link-building",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis: "A page worth linking to earns links that a mail alone would not.",
+    targetMetric: "verified_backlinks",
   },
   landing_action_improvement: {
     action: "cta_copy_rewrite",

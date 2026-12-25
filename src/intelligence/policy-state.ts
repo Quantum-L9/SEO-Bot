@@ -110,8 +110,8 @@ export async function refreshPolicyState(clientId: string): Promise<PolicyState>
       (SELECT COALESCE(sum(cost), 0) FROM llm_usage
         WHERE client_id = ${clientId}::uuid AND timestamp >= date_trunc('month', now())) AS month_spend,
       (SELECT count(*) FROM link_prospects
-        WHERE client_id = ${clientId}::uuid AND status = 'outreach_queued'
-          AND updated_at >= now() - interval '7 days') AS outreach_sent_this_week,
+        WHERE client_id = ${clientId}::uuid
+          AND drafted_at >= now() - interval '7 days') AS outreach_sent_this_week,
       (SELECT count(*) FROM serp_rankings
         WHERE client_id = ${clientId}::uuid AND checked_at >= now() - interval '7 days'
           AND position IS NOT NULL AND previous_position IS NOT NULL) AS tracked_keywords,

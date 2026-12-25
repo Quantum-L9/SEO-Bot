@@ -478,7 +478,11 @@ async function claimApprovedAction(
 
 /** Whether a metric is of one page, and its entity a path. */
 function isPageMetric(metric: TargetMetric): boolean {
-  return metric === "page_exit_rate" || isVitalTarget(metric) || isGrowthTarget(metric);
+  return (
+    metric === "page_exit_rate" ||
+    isVitalTarget(metric) ||
+    (isGrowthTarget(metric) && metric !== "verified_backlinks")
+  );
 }
 
 /**
@@ -497,6 +501,8 @@ export function attributionEntityFromStored(
   if (metric === "serp_position") return row.targetKeyword;
   // Page rates are stored by path; an opportunity may have recorded a full URL.
   if (isPageMetric(metric)) return normalizePageKey(row.targetUrl);
+  // Of all the client's prospects: a link belongs to no page the release names.
+  if (metric === "verified_backlinks") return "link_prospects";
 
   const signals = (row.evidence as { signals?: unknown })?.signals;
   if (!Array.isArray(signals)) return null;
@@ -586,6 +592,11 @@ function declaredMeasurement(row: ApprovedRow): MeasurementPlan | null {
   const entityId = attributionEntityFromStored(targetMetric, row);
   if (!entityId) return null;
   return { targetMetric, entityId, hypothesis: template.hypothesis };
+}
+
+function entityTypeOf(metric: TargetMetric): "keyword" | "client" | "page" {
+  if (metric === "serp_position") return "keyword";
+  return metric === "verified_backlinks" ? "client" : "page";
 }
 
 interface OpenedMeasurement {
@@ -692,7 +703,7 @@ async function openMeasurement(
           actionOutcomeId: outcome.id,
           hypothesis: plan.hypothesis,
           targetMetric: plan.targetMetric,
-          entityType: plan.targetMetric === "serp_position" ? "keyword" : "page",
+          entityType: entityTypeOf(plan.targetMetric),
           entityId: plan.entityId,
           executedAt,
           releaseContractId: release.contractId,

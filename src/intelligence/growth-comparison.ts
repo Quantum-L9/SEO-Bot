@@ -24,7 +24,12 @@ import { getDb } from "../core/database/index.js";
 import { ORGANIC_CHANNEL } from "./behavior-signal.js";
 import { searchPagesCtes } from "./search-pages.js";
 
-const GROWTH_TARGETS = ["page_search_ctr", "page_search_clicks", "landing_action_rate"] as const;
+const GROWTH_TARGETS = [
+  "page_search_ctr",
+  "page_search_clicks",
+  "landing_action_rate",
+  "verified_backlinks",
+] as const;
 export type GrowthTargetMetric = (typeof GROWTH_TARGETS)[number];
 
 export function isGrowthTarget(metric: string): metric is GrowthTargetMetric {
@@ -114,6 +119,9 @@ export async function growthDataSettled(
   if (now.getTime() > windows.measurementEnd.getTime() + MAX_WAIT_DAYS * DAY_MS) return true;
   const { after } = dayWindows(windows);
   if (metric === "landing_action_rate") return isoDay(now) > after.to;
+  // Pages of other sites are read once a week: a link of the last day shows a week later.
+  if (metric === "verified_backlinks")
+    return now.getTime() >= windows.measurementEnd.getTime() + 7 * DAY_MS;
   const row = await one(sql`
     WITH ${searchPagesCtes(clientId)} SELECT last_day::text AS last_day FROM site
   `);
@@ -136,12 +144,48 @@ function comparison(
   };
 }
 
+/**
+ * New links seen on other sites' pages before and after, per four weeks because the two
+ * windows have different lengths. A site that linked before anyone looked is no new link.
+ */
+async function compareLinks(clientId: string, windows: Windows): Promise<GrowthComparison> {
+  const WEEK = "7 days";
+  const { baselineStart, baselineEnd, measurementStart, measurementEnd } = windows;
+  const row = await one(sql`
+    SELECT
+      (SELECT count(*) FROM link_prospects
+        WHERE client_id = ${clientId}::uuid AND status <> 'existing_link'
+          AND link_first_seen >= ${baselineStart} AND link_first_seen < ${baselineEnd}) AS before,
+      (SELECT count(*) FROM link_prospects
+        WHERE client_id = ${clientId}::uuid AND status <> 'existing_link'
+          AND link_first_seen >= ${measurementStart}
+          AND link_first_seen <= ${measurementEnd}::timestamp + ${WEEK}::interval) AS after,
+      (SELECT count(*) FROM job_executions
+        WHERE client_id = ${clientId}::uuid AND job_name = 'links:discover-prospects'
+          AND status = 'completed'
+          AND started_at >= ${baselineStart} AND started_at < ${baselineEnd}) AS checks_before,
+      (SELECT count(*) FROM job_executions
+        WHERE client_id = ${clientId}::uuid AND job_name = 'links:discover-prospects'
+          AND status = 'completed'
+          AND started_at >= ${measurementStart}
+          AND started_at <= ${measurementEnd}::timestamp + ${WEEK}::interval) AS checks_after
+  `);
+  const perFourWeeks = (links: unknown, from: Date, to: Date) =>
+    (num(links) * 28 * DAY_MS) / (to.getTime() - from.getTime());
+  return comparison(
+    perFourWeeks(row.before, baselineStart, baselineEnd),
+    perFourWeeks(row.after, measurementStart, new Date(measurementEnd.getTime() + 7 * DAY_MS)),
+    [num(row.checks_before), num(row.checks_after)],
+  );
+}
+
 export async function compareGrowth(
   metric: GrowthTargetMetric,
   clientId: string,
   page: string,
   windows: Windows,
 ): Promise<GrowthComparison> {
+  if (metric === "verified_backlinks") return compareLinks(clientId, windows);
   const { before, after } = dayWindows(windows);
   if (metric === "landing_action_rate") {
     // Counted from when a page was read by the day: older rows have no landings.

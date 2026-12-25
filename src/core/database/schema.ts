@@ -226,7 +226,15 @@ export const linkProspects = pgTable(
     clientId: uuid("client_id")
       .notNull()
       .references(() => clients.id),
+    // The page of the OTHER site. The client's page is `targetPage`.
     targetUrl: text("target_url").notNull(),
+    // The other site, normalized (`bareHost`). Null on rows from before migration 0013,
+    // which nobody compared with the links the client already has.
+    referringDomain: varchar("referring_domain", { length: 255 }),
+    // The client's page the prospect fits, as a path. Null when no page fits yet.
+    targetPage: text("target_page"),
+    // Why the row has its status (`ProspectQualification`).
+    qualification: jsonb("qualification"),
     contactEmail: varchar("contact_email", { length: 255 }),
     contactName: varchar("contact_name", { length: 255 }),
     domainRating: integer("domain_rating"),
@@ -234,11 +242,24 @@ export const linkProspects = pgTable(
     tactic: varchar("tactic", { length: 50 }).notNull(),
     status: varchar("status", { length: 50 }).notNull().default("discovered"),
     outreachSequence: jsonb("outreach_sequence").default([]),
+    // When a draft was prepared. Nothing here records a mail, because none is sent.
+    draftedAt: timestamp("drafted_at"),
+    // What was seen on the other site's page (`link-verification.ts`), never a status
+    // somebody expects: live, wrong_target, unverifiable, missing or lost.
+    linkState: varchar("link_state", { length: 20 }),
+    linkEvidence: jsonb("link_evidence"),
+    linkFirstSeen: timestamp("link_first_seen"),
+    linkLastSeen: timestamp("link_last_seen"),
+    linkCheckedAt: timestamp("link_checked_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (table) => ({
     clientStatusIdx: index("idx_links_client_status").on(table.clientId, table.status),
+    clientReferringDomainIdx: uniqueIndex("uq_link_prospects_client_referring_domain").on(
+      table.clientId,
+      table.referringDomain,
+    ),
   }),
 );
 

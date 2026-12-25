@@ -42,6 +42,7 @@ export const SIGNAL_TYPES = [
   "search_near_page_one",
   "search_click_decline",
   "landing_without_action",
+  "link_resource_gap",
 ] as const;
 
 export type SignalType = (typeof SIGNAL_TYPES)[number];
@@ -82,7 +83,8 @@ export type OpportunityType =
   | "geographic_claim_review"
   | "search_snippet_improvement"
   | "search_page_improvement"
-  | "landing_action_improvement";
+  | "landing_action_improvement"
+  | "linkable_resource";
 
 export interface ScoredOpportunity {
   readonly clientId: string;

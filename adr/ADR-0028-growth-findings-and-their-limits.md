@@ -38,9 +38,30 @@ who reads the answer or calls the number has not failed.
 8. `serp:pull-search-console` is scheduled. It still does nothing for a client whose
    `search_performance` switch is not `true`. The paid referring-domain job stays disabled.
 
+## Decision, links from other sites
+9. A backlink exists when the other site's page was read and had a link to the client. A draft, a
+   prospect's status, a provider's index and a rank do not say so. `link_state` is `live`,
+   `wrong_target`, `missing`, `lost` (seen once, then missed twice in a row) or `unverifiable`. A page
+   that could not be read changes nothing that was seen before.
+10. A prospect is one site per client. It is compared with the client's existing links before it is
+    stored. When that comparison fails, nothing is stored.
+11. A draft needs a page of the client that fits, a contact, and no entry on the client's suppression
+    list (`clients.config.outreach.suppressed`: domains and addresses). No address gets two drafts.
+    With no page that fits, several such sites raise `link_resource_gap`: a proposal to draft a page
+    (`blog_post_draft`) that lists what the owner has to confirm and states no fact itself.
+12. SEO-Bot prepares drafts and sends none. No code records that somebody was written to, so no
+    outreach is ever measured. Sending needs its own decision, and must first read the suppression
+    list and keep a record of the send.
+13. No link is bought, traded or placed.
+
 ## Consequences
 - A client with few pages or little traffic gets few of these findings. That is intended.
 - The home page is left out of `search_ctr_gap`, because it is found mostly by the business's name.
 - All four remedies are site changes: they need an approval and a Website-Bot release, and are
   measured from that release.
+- `outreach_queued` keeps its name and means "a draft was prepared". The weekly cap counts drafts by
+  the day they were prepared.
+- Rows of `link_prospects` from before migration 0013 were read from a provider field that does not
+  exist and were never compared with the client's links. They are kept and never drafted for.
+- A link that only a script adds to a page is not seen. `missing` is what the HTML says.
 - `INTELLIGENCE_MODE` still ships `off`. Nothing here is proposed until an operator turns it on.

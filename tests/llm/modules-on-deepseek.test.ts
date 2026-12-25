@@ -202,7 +202,8 @@ describe("migrated modules run on DeepSeek with no router keys", () => {
       {
         id: "p1",
         targetUrl: "https://prospect.example/post",
-        targetDomain: "prospect.example",
+        referringDomain: "prospect.example",
+        targetPage: "/metal-roofing",
         contactEmail: "editor@prospect.example",
         contactName: "Editor",
         tactic: "resource",

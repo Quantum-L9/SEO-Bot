@@ -169,6 +169,14 @@ const METRIC_RULES: Readonly<Record<TargetMetric, MetricRules>> = {
   // impressions. A release's first two weeks are too few days for either.
   page_search_ctr: { lowerIsBetter: false, minSamples: 10, minRelativeChange: 0.1 },
   page_search_clicks: { lowerIsBetter: false, minSamples: 10, minRelativeChange: 0.2 },
+  // Links first seen on other sites' pages, per four weeks. Samples are weekly checks.
+  // One new link is an event and not a result.
+  verified_backlinks: {
+    lowerIsBetter: false,
+    minSamples: 1,
+    minRelativeChange: 0.5,
+    minRiseFromZero: 2,
+  },
   // Samples are visits that landed on the page. No action before is a real 0.
   landing_action_rate: {
     lowerIsBetter: false,

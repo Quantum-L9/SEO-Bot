@@ -221,6 +221,11 @@ export interface LinkVelocityConfig {
   };
 }
 
+/**
+ * An early sketch no code uses. What a stored prospect can be is `ProspectStatus` in
+ * `src/modules/link-building/prospect-qualification.ts`: nothing here is sent to anyone,
+ * so nothing is ever "sent" or "replied".
+ */
 export interface LinkProspect {
   id: string;
   clientId: string;

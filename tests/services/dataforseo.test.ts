@@ -716,10 +716,28 @@ describe("DataForSeoClient.getDofollowBacklinks", () => {
     await expect(
       new DataForSeoClient(() => Promise.resolve()).getDofollowBacklinks({
         domain: "rival.example",
-        minRank: 20,
         limit: 50,
       }),
     ).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks which named sites link to a domain, by either spelling, nofollow links included", async () => {
+    answer({ status_code: 20000, result: [{ items: [{ domain_from: "a.example" }] }] });
+    const client = new DataForSeoClient(() => Promise.resolve());
+    await expect(
+      client.getBacklinksFrom({ domain: "own.example", fromDomains: ["a.example"] }),
+    ).resolves.toEqual([{ domain_from: "a.example" }]);
+    expect(post.mock.calls[0]?.[1]).toEqual([
+      expect.objectContaining({
+        target: "own.example",
+        filters: ["domain_from", "in", ["a.example", "www.a.example"]],
+        limit: 2,
+      }),
+    ]);
+    await expect(
+      client.getBacklinksFrom({ domain: "own.example", fromDomains: [] }),
+    ).resolves.toEqual([]);
     expect(post).toHaveBeenCalledTimes(1);
   });
 });

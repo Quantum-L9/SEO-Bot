@@ -135,7 +135,7 @@ curl http://localhost:3100/health
 - Competitor backlink gap analysis (DataForSEO)
 - Email discovery (Hunter.io)
 - Personalized pitch generation (LLM)
-- Automated outreach sequences
+- Outreach drafts for a person to read and send. SEO-Bot sends none
 - Safety: velocity governor, DR gate, circuit breaker
 
 ### Module 5: Behavior Intelligence (PostHog)
