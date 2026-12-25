@@ -66,6 +66,8 @@ REPO_TEST_FAST += \
 	tests/modules/discoverability \
 	tests/services/search-submission \
 	tests/core/config-discoverability
+# The locked spending limits and the persistent spend ledger (ADR-0027).
+REPO_TEST_FAST += tests/deployment
 
 repo-test-fast: ## Bounded PR subset: spec-to-site build path suites
 	$(BIN)/vitest run $(REPO_TEST_FAST)

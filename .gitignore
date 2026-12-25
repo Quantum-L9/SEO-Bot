@@ -29,6 +29,9 @@ validation/runs/
 # consumer-owned CI class declaration org-ci.yml reads (schema l9.ci-consumer/v1).
 .l9/*
 !.l9/ci.json
+# The host this repository is deployed to, and its release declaration.
+!.l9/deployment.yaml
+!.l9/release.json
 
 # pnpm's lockfile. This repo's SSOT is package-lock.json (committed, and what
 # CI installs with `npm ci`). A second lockfile drifts silently from the first

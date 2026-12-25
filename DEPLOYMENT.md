@@ -2,6 +2,25 @@
 
 This guide covers deploying the L9 SEO Bot v2.0.0, which now includes the embedded `@quantum-l9/llm-router` package.
 
+## Production: C2, through l9-deploy
+
+Production runs on C2 at `https://seo-bot.quantumaipartners.com` (ADR-0027). Nobody runs a command on the
+server.
+
+1. A release tag `vX.Y.Z` is cut from `main` by the organization's release runner (`.l9/release.json`).
+2. `.github/workflows/l9-release.yml` runs on that tag, publishes one image and asks `Quantum-L9/l9-deploy`
+   to deploy it.
+3. l9-deploy reads `.l9/deployment.yaml` from the tag, creates PostgreSQL and Redis when they are missing,
+   takes a backup, applies the migrations and replaces the container.
+
+- **Secrets** are in the Infisical project `seo-bot`, environment `prod`. l9-deploy renders them at deploy
+  time, so the bot gets no `INFISICAL_*` bootstrap there. A changed secret takes effect with the next deploy.
+- **Settings that are not secret**, the spending limits included, are in `.l9/deployment.yaml`.
+- **PostHog** is the hosted service. No copy of it runs on the server.
+- **The dashboard** asks for a login: any user name, and `OPERATOR_API_KEY` as the password.
+
+Everything below describes running the bot yourself with `docker-compose.yml`. It is not how production runs.
+
 ## Architecture
 
 The project is structured as a simple monorepo:
