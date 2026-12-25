@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 const state = vi.hoisted(() => ({
   rows: [] as unknown[],
@@ -42,6 +43,12 @@ vi.mock("../../../src/core/database/index.js", async () => {
     };
     return chain;
   };
+  const insert = () => ({
+    values: (value: Record<string, unknown>) => {
+      state.inserted.push(value);
+      return withProps(Promise.resolve(), { onConflictDoUpdate: async () => {} });
+    },
+  });
   return {
     schema: { ...base, ...ext },
     getDb: () => ({
@@ -49,11 +56,8 @@ vi.mock("../../../src/core/database/index.js", async () => {
         from: (table: unknown) =>
           table === base.clients ? { where: () => ({ limit: async () => [CLIENT] }) } : result(),
       }),
-      insert: () => ({
-        values: async (value: Record<string, unknown>) => {
-          state.inserted.push(value);
-        },
-      }),
+      transaction: async (work: (tx: unknown) => Promise<void>) => work({ insert }),
+      insert,
     }),
   };
 });
@@ -77,6 +81,14 @@ import { registerBehaviorHandlers } from "../../../src/modules/behavior-intellig
 import { detectBehaviorIssues } from "../../../src/modules/behavior-intelligence/recommendations.js";
 
 const engagement = (pagePath: string, avgScrollDepth: number | null, avgTimeOnPage = 200) => ({
+  measuredOn: "2026-12-19",
+  period: "2026-12-19",
+  sessions: null,
+  exits: null,
+  exitsAfterAction: null,
+  ctaClicks: null,
+  formAttempts: null,
+  landings: null,
   pagePath,
   avgScrollDepth,
   avgTimeOnPage,
@@ -122,19 +134,19 @@ describe("scroll depth is stored as a percent and judged as a fraction", () => {
     expect(await detectBehaviorIssues("c-1")).toEqual([]);
   });
 
-  it("weights a measured page and an unmeasured one on the same scale in weekly insights", async () => {
-    // 100s at 90% (score 90) must outrank 150s unmeasured (150 × 0.5 = 75), which
-    // must outrank 200s at 20% (score 40). On the percent scale the last one won.
+  it("ranks measured pages only: an unmeasured scroll is not half a page", async () => {
+    // 100s at 90% (score 90) outranks 200s at 20% (score 40). A page whose scroll was
+    // never measured once got an assumed 50% and could outrank a measured one.
     state.rows = [
+      engagement("/another", 0, 200),
       engagement("/skimmed", 20, 200),
       engagement("/unmeasured", null, 150),
       engagement("/read", 90, 100),
     ];
     await run("behavior:generate-insights");
     const top = state.prompts[0]?.split("DEAD ENDS")[0] ?? "";
-    expect(top.match(/^\/\w+/gm)).toEqual(["/read", "/unmeasured", "/skimmed"]);
-    expect(top).toContain("/read: 100s avg time, 90% scroll");
-    expect(top).toContain("/unmeasured: 150s avg time, scroll not measured");
+    expect(top.match(/^\/\w+/gm)).toEqual(["/read", "/skimmed", "/another"]);
+    expect(top).toContain("/read: 100s average length of the visits that included it, 90% scroll");
   });
 
   it("stores PostHog's percent unchanged and null when no scroll event was captured", async () => {
@@ -145,7 +157,12 @@ describe("scroll depth is stored as a percent and judged as a fraction", () => {
       ],
     ];
     await run("behavior:pull-engagement");
-    expect(state.inserted.map((r) => [r.pagePath, r.avgScrollDepth])).toEqual([
+    expect(
+      state.inserted
+        .filter((r) => "pagePath" in r)
+        .slice(0, 2)
+        .map((r) => [r.pagePath, r.avgScrollDepth]),
+    ).toEqual([
       ["/a", 47.5],
       ["/b", null],
     ]);

@@ -10,6 +10,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 const state = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
@@ -25,7 +26,28 @@ vi.mock("../../../src/core/logger.js", () => ({
 vi.mock("../../../src/core/config.js", () => ({ getConfig: () => state.config }));
 vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
   const { schema } = await importOriginal<typeof import("../../../src/core/database/index.js")>();
-  const rowsOf = (table: unknown) => (table === schema.clients ? [state.client] : state.engagement);
+  // Every earlier day was read, so a pull reads yesterday alone.
+  const covered = Array.from({ length: 8 }, (_, back) => ({
+    metadata: {
+      kind: "engagement_coverage",
+      measuredOn: new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10),
+      readAt: "x",
+      pages: 0,
+      truncated: false,
+    },
+  }));
+  const rowsOf = (table: unknown) =>
+    table === schema.clients
+      ? [state.client]
+      : table === schema.jobExecutions
+        ? covered
+        : state.engagement;
+  const insert = () => ({
+    values: (row: Record<string, unknown>) => {
+      if ("pagePath" in row) state.engagement.push(row);
+      return withProps(Promise.resolve(), { onConflictDoUpdate: async () => {} });
+    },
+  });
   return {
     schema,
     getDb: () => ({
@@ -37,11 +59,8 @@ vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
           }),
         }),
       }),
-      insert: () => ({
-        values: async (row: Record<string, unknown>) => {
-          if ("pagePath" in row) state.engagement.push(row);
-        },
-      }),
+      insert,
+      transaction: async (work: (tx: unknown) => Promise<void>) => work({ insert }),
     }),
   };
 });

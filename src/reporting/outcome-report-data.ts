@@ -20,6 +20,7 @@
 import { and, desc, eq, gte, lt, lte, sql } from "drizzle-orm";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
+import { resolveAnalyticsScope } from "../modules/behavior-intelligence/analytics-scope.js";
 import {
   type LeadAttemptsReading,
   readLeadFormAttempts,
@@ -180,15 +181,13 @@ async function loadReferringDomains(
   return { target, snapshots };
 }
 
-function loadLeadAttempts(
-  client: { domain: string; posthogProjectId: string | null; posthogApiKey: string | null },
+async function loadLeadAttempts(
+  client: Parameters<typeof resolveAnalyticsScope>[0],
   period: { from: Date; to: Date },
 ): Promise<LeadAttemptsReading> {
   const config = getConfig();
-  return readLeadFormAttempts(
-    { ...client, period },
-    { baseUrl: config.POSTHOG_API_URL, personalApiKey: config.POSTHOG_PERSONAL_API_KEY },
-  );
+  const scope = await resolveAnalyticsScope(client, config.POSTHOG_PERSONAL_API_KEY);
+  return readLeadFormAttempts({ scope, period }, { baseUrl: config.POSTHOG_API_URL });
 }
 
 export async function loadOutcomeReportInput(
@@ -211,7 +210,7 @@ export async function loadOutcomeReportInput(
     .limit(1);
   if (!row) return null;
   // The PostHog key stays here: the report input carries only what is reported.
-  const { posthogProjectId, posthogApiKey, ...client } = row;
+  const { posthogProjectId: _project, posthogApiKey: _key, ...client } = row;
 
   const { from, to } = period;
   const rankingColumns = {
@@ -322,7 +321,7 @@ export async function loadOutcomeReportInput(
       "referring_domain_snapshots",
       loadReferringDomains(clientId, client.domain, period),
     ),
-    loadLeadAttempts({ domain: client.domain, posthogProjectId, posthogApiKey }, period),
+    loadLeadAttempts(row, period),
   ]);
 
   return {

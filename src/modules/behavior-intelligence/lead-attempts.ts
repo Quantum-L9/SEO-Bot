@@ -11,9 +11,9 @@
  * sends the legacy alias (POSTHOG_LEGACY_EVENT_ALIASES) for the same submit, so
  * counting both would double every attempt.
  *
- * Clients may share a PostHog project, so every query is filtered to the
- * client's own host (`$host`, captured by posthog-js on every event). All values
- * travel in the query's `values` map, which PostHog binds as constants to the
+ * Clients may share a PostHog project, so every query is filtered to the client's
+ * own hosts by the same rule as every other PostHog reader (`analytics-scope.ts`):
+ * its domain, the `www.` twin and its declared aliases. All values travel in the query's `values` map, which PostHog binds as constants to the
  * `{placeholder}`s (HogQLQuery.values in PostHog's query schema; endpoint and
  * key scope: posthog.com/docs/api/queries, retrieved 2026-12-23).
  *
@@ -24,8 +24,7 @@
 import axios from "axios";
 import { POSTHOG_EVENTS } from "../../contracts/posthog_events.js";
 import { createModuleLogger } from "../../core/logger.js";
-import { resolvePostHogQueryApiKey } from "../../core/posthog-auth.js";
-import { bareHost } from "../../services/client-host.js";
+import { type AnalyticsScope, hostFilter, queryUrl } from "./analytics-scope.js";
 
 const logger = createModuleLogger("lead-attempts");
 
@@ -41,13 +40,13 @@ export type LeadAttemptsReading =
         | "no_events";
     };
 
-export const LEAD_ATTEMPTS_QUERY = `
+export const leadAttemptsQuery = (hosts: readonly string[]) => `
   SELECT
     countIf(event = {lead_event}) AS attempts,
     countIf(event = {pageview_event}) AS pageviews
   FROM events
   WHERE event IN ({lead_event}, {pageview_event})
-    AND lower(properties.$host) IN ({host}, {www_host})
+    AND ${hostFilter(hosts).sql}
     AND timestamp >= fromUnixTimestamp({from_unix})
     AND timestamp < fromUnixTimestamp({to_unix})
   LIMIT 1
@@ -64,44 +63,38 @@ const isCount = (value: unknown): value is number =>
 
 export async function readLeadFormAttempts(
   input: {
-    posthogProjectId: string | null;
-    posthogApiKey: string | null;
-    domain: string;
+    scope: AnalyticsScope;
     period: { from: Date; to: Date };
   },
-  deps: { baseUrl: string; personalApiKey: string; post?: Post },
+  deps: { baseUrl: string; post?: Post },
 ): Promise<LeadAttemptsReading> {
   const noData = (
     reason: Extract<LeadAttemptsReading, { status: "no_data" }>["reason"],
   ): LeadAttemptsReading => ({ status: "no_data", reason });
 
-  const projectId = input.posthogProjectId?.trim();
-  if (!projectId) return noData("project_not_mapped");
-  const key = resolvePostHogQueryApiKey(input.posthogApiKey, deps.personalApiKey)?.trim();
-  if (!key) return noData("query_key_missing");
-  const host = bareHost(input.domain);
-  if (!host) return noData("host_unknown");
+  const { scope } = input;
+  if (scope.status !== "ok") return noData(scope.reason);
+  const [host] = scope.hosts;
 
   const post: Post = deps.post ?? ((url, body, options) => axios.post(url, body, options));
   let row: unknown;
   try {
     const { data } = await post(
-      `${deps.baseUrl.replace(/\/$/, "")}/api/projects/${encodeURIComponent(projectId)}/query/`,
+      queryUrl(deps.baseUrl, scope.projectId),
       {
         query: {
           kind: "HogQLQuery",
-          query: LEAD_ATTEMPTS_QUERY,
+          query: leadAttemptsQuery(scope.hosts),
           values: {
             lead_event: POSTHOG_EVENTS.LEAD_FORM_SUBMITTED,
             pageview_event: POSTHOG_EVENTS.PAGEVIEW,
-            host,
-            www_host: `www.${host}`,
+            ...hostFilter(scope.hosts).values,
             from_unix: Math.floor(input.period.from.getTime() / 1000),
             to_unix: Math.floor(input.period.to.getTime() / 1000),
           },
         },
       },
-      { headers: { Authorization: `Bearer ${key}` }, timeout: 30_000 },
+      { headers: { Authorization: `Bearer ${scope.queryKey}` }, timeout: 30_000 },
     );
     row = (data as { results?: unknown[] } | null)?.results?.[0];
   } catch (error) {

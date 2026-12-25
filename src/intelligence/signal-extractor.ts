@@ -194,12 +194,20 @@ export const keywordDropExtractor: SignalExtractor = {
 export const pageExperienceExtractor: SignalExtractor = {
   signalType: "high_exit_bad_lcp",
   description: "Pages combining a high exit rate with poor Largest Contentful Paint.",
+  // The view keeps every period of a page. Only the newest one of the last week says
+  // how the page is now; without that, one bad day would raise this for good.
   query: (clientId) => sql`
-    SELECT page_path, period, exit_rate, bounce_rate, avg_scroll_depth,
-           total_pageviews, device, lcp, inp, cls, risk_level, measured_at
-    FROM reporting.page_experience_risks
-    WHERE client_id = ${clientId}::uuid
-      AND risk_level IN ('critical', 'high')
+    WITH current AS (
+      SELECT DISTINCT ON (page_path, device)
+             page_path, period, exit_rate, bounce_rate, avg_scroll_depth,
+             total_pageviews, device, lcp, inp, cls, risk_level, measured_at
+      FROM reporting.page_experience_risks
+      WHERE client_id = ${clientId}::uuid
+        AND computed_at >= now() - interval '7 days'
+      ORDER BY page_path, device, computed_at DESC
+    )
+    SELECT * FROM current
+    WHERE risk_level IN ('critical', 'high')
     ORDER BY total_pageviews DESC NULLS LAST
     LIMIT 50
   `,

@@ -17,8 +17,8 @@
  *   → [Bot acts on insights]
  *
  * Capabilities:
- * - Daily engagement data pull from PostHog (zero tokens)
- * - Page performance scoring (time on page × scroll depth)
+ * - Daily engagement data pull from PostHog, one complete UTC day at a time (zero tokens)
+ * - Page performance scoring (session length × scroll depth)
  * - Navigation flow analysis (where do visitors go after landing?)
  * - Conversion path identification (most common path to form submission)
  * - Dead-end detection (pages with high exit rates)
@@ -42,13 +42,25 @@ import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { type AnalyticsScope, queryUrl, resolveAnalyticsScope } from "./analytics-scope.js";
 import {
+  completeDays,
   type HogQlQuery,
   landingPagesQuery,
+  landingSegmentsQuery,
+  MAX_ROWS,
+  MIN_EXIT_SESSIONS,
   measured,
   measuredRate,
   pageMetricsQuery,
   pageSessionsQuery,
+  type UtcDay,
 } from "./engagement-queries.js";
+import {
+  type EngagementDayRow,
+  engagementCoverage,
+  type LandingSegment,
+  saveEngagementDay,
+} from "./engagement-store.js";
+import { type PageSummary, summarizeEngagement } from "./engagement-summary.js";
 import { measuredScrollPercent, scrollFraction } from "./scroll-depth.js";
 
 const logger = createModuleLogger("behavior-intelligence");
@@ -64,8 +76,12 @@ class PostHogClient {
     this.apiKey = apiKey;
   }
 
-  /** Rows of a query, or none when it failed: the caller stores nothing it did not read. */
+  /**
+   * Rows of a query. A failed or unreadable answer throws: no rows would say that
+   * nobody visited, and the day would be stored as read.
+   */
   async query(projectId: string, { sql, values }: HogQlQuery): Promise<unknown[][]> {
+    let results: unknown;
     try {
       const response = await axios.post(
         queryUrl(this.baseUrl, projectId),
@@ -77,16 +93,16 @@ class PostHogClient {
           timeout: 30000,
         },
       );
-
-      const results: unknown = response.data?.results;
-      return Array.isArray(results) ? results.filter(Array.isArray) : [];
+      results = response.data?.results;
     } catch (error: unknown) {
-      logger.error(
-        { error: error instanceof Error ? error.message : String(error) },
-        "PostHog query failed",
-      );
-      return [];
+      // Status or transport code only: an axios error object carries the headers.
+      const failure = axios.isAxiosError(error)
+        ? (error.response?.status ?? error.code ?? "network")
+        : "unknown";
+      throw new Error(`PostHog engagement query failed (${failure})`);
     }
+    if (!Array.isArray(results)) throw new Error("PostHog engagement query failed (unreadable)");
+    return results.filter(Array.isArray);
   }
 
   async getInsight(
@@ -120,6 +136,11 @@ class PostHogClient {
 
 // ─── Handler: Pull Engagement Data (ZERO TOKENS) ────────────────────────────
 
+/** Days looked back for one that was never read: a failed or skipped run is made up for. */
+const CATCH_UP_DAYS = 7;
+/** What `page_engagement.page_path` holds. */
+const MAX_PATH_LENGTH = 500;
+
 async function pullEngagementData(job: Job): Promise<void> {
   const { clientId, clientDomain } = job.data;
   if (!clientId) return;
@@ -142,43 +163,134 @@ async function pullEngagementData(job: Job): Promise<void> {
     logger.debug({ clientDomain, reason: scope.reason }, "Behavior pull skipped");
     return;
   }
-  const { projectId, hosts } = scope;
   const posthog = new PostHogClient(config.POSTHOG_API_URL, scope.queryKey);
-  const today = new Date().toISOString().split("T")[0];
 
-  logger.info({ clientDomain }, "Pulling engagement data from PostHog");
+  // Yesterday is always read, because events can arrive late and reading it again
+  // corrects it. An earlier day is read when no run has. Oldest first, so a failure
+  // leaves no gap behind the days that were stored.
+  const days = completeDays(new Date(), CATCH_UP_DAYS);
+  const covered = new Set(
+    (await engagementCoverage(clientId, days[0].day)).map((coverage) => coverage.measuredOn),
+  );
+  const due = days.filter(({ day }, index) => index === days.length - 1 || !covered.has(day));
 
-  const pages = await posthog.query(projectId, pageMetricsQuery(hosts));
-  const sessions = byPage(await posthog.query(projectId, pageSessionsQuery(hosts)));
-  const landings = byPage(await posthog.query(projectId, landingPagesQuery(hosts)));
+  logger.info(
+    { clientDomain, days: due.map(({ day }) => day) },
+    "Pulling engagement data from PostHog",
+  );
+  // One bad day does not cost the others: each is stored or not on its own, and the job
+  // still fails so that the day is seen and read again.
+  let failure: unknown;
+  for (const day of due) {
+    try {
+      await pullDay(posthog, scope, day, clientId, clientDomain);
+    } catch (error: unknown) {
+      logger.error(
+        {
+          clientDomain,
+          day: day.day,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Engagement day not stored",
+      );
+      failure ??= error;
+    }
+  }
+  if (failure !== undefined) throw failure;
+}
 
-  // ─── Store aggregated data ─────────────────────────────────────────────
-  //
+/** Read one day whole, then store it. A query that fails stores nothing of the day. */
+async function pullDay(
+  posthog: PostHogClient,
+  { projectId, hosts }: Extract<AnalyticsScope, { status: "ok" }>,
+  day: UtcDay,
+  clientId: string,
+  clientDomain: string,
+): Promise<void> {
+  const pages = await posthog.query(projectId, pageMetricsQuery(hosts, day));
+  const sessionRows = await posthog.query(projectId, pageSessionsQuery(hosts, day));
+  const landingRows = await posthog.query(projectId, landingPagesQuery(hosts, day));
+  const segmentRows = await posthog.query(projectId, landingSegmentsQuery(hosts, day));
+  const truncated = [pages, sessionRows, landingRows, segmentRows].some(
+    (rows) => rows.length > MAX_ROWS,
+  );
+  const sessions = byPage(sessionRows);
+  const landings = byPage(landingRows);
+  const segments = segmentsByPage(segmentRows);
+
   // A page the session queries say nothing about has an unknown rate, not a rate
   // of 0: a stored 0 reads as "nobody ever leaves here".
-
-  for (const [page, pageviews, uniqueVisitors, scroll] of pages) {
+  const rows: EngagementDayRow[] = [];
+  let unstorable = 0;
+  for (const [page, pageviews, visitors, scroll, ctaClicks, formAttempts] of pages.slice(
+    0,
+    MAX_ROWS,
+  )) {
     if (typeof page !== "string") continue;
+    // Anyone can ask a site for any address. One the column cannot hold is no page of
+    // the site, and must not take the whole day with it.
+    if (page.length > MAX_PATH_LENGTH || page.includes("\u0000")) {
+      unstorable++;
+      continue;
+    }
     const session = sessions.get(page);
-    await db.insert(schema.pageEngagement).values({
-      clientId,
+    const sessionCount = measured(session?.[1]);
+    rows.push({
       pagePath: page,
       avgTimeOnPage: measured(session?.[4]),
       avgScrollDepth: measuredScrollPercent(scroll),
       bounceRate: measuredRate(landings.get(page)?.[2]),
-      exitRate: measuredRate(session?.[3]),
-      uniqueVisitors: measured(uniqueVisitors) ?? 0,
-      totalPageviews: measured(pageviews) ?? 0,
-      period: today,
+      exitRate:
+        sessionCount !== null && sessionCount >= MIN_EXIT_SESSIONS
+          ? measuredRate(session?.[3])
+          : null,
+      uniqueVisitors: measured(visitors),
+      totalPageviews: measured(pageviews),
+      sessions: sessionCount,
+      exits: measured(session?.[2]),
+      exitsAfterAction: measured(session?.[5]),
+      ctaClicks: measured(ctaClicks),
+      formAttempts: measured(formAttempts),
+      landings: segments.get(page) ?? [],
     });
   }
 
-  logger.info({ clientDomain, pagesTracked: pages.length }, "Engagement data stored");
+  await saveEngagementDay(
+    clientId,
+    { measuredOn: day.day, readAt: new Date().toISOString(), pages: rows.length, truncated },
+    rows,
+  );
+  if (unstorable > 0) {
+    logger.warn(
+      { clientDomain, day: day.day, unstorable },
+      "Addresses too long to be pages left out",
+    );
+  }
+  if (truncated) {
+    logger.warn({ clientDomain, day: day.day, limit: MAX_ROWS }, "Engagement day cut at its limit");
+  }
+  logger.info({ clientDomain, day: day.day, pagesTracked: rows.length }, "Engagement data stored");
 }
 
 /** Query rows keyed by their first column, the page. */
 function byPage(rows: unknown[][]): Map<unknown, unknown[]> {
   return new Map(rows.map((row) => [row[0], row]));
+}
+
+/** Rows of `landingSegmentsQuery` by landing page. */
+function segmentsByPage(rows: unknown[][]): Map<string, LandingSegment[]> {
+  const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
+  const byLanding = new Map<string, LandingSegment[]>();
+  for (const [page, channel, device, sessionCount, actedCount] of rows) {
+    const sessions = measured(sessionCount);
+    const acted = measured(actedCount);
+    if (typeof page !== "string" || sessions === null || acted === null) continue;
+    const segment = { channel: text(channel), device: text(device), sessions, acted };
+    const known = byLanding.get(page);
+    if (known) known.push(segment);
+    else byLanding.set(page, [segment]);
+  }
+  return byLanding;
 }
 
 // ─── Handler: Generate Insights (STRATEGIC LLM - weekly) ─────────────────────
@@ -225,27 +337,34 @@ async function generateInsights(job: Job): Promise<void> {
     )
     .orderBy(desc(schema.pageEngagement.totalPageviews));
 
-  if (engagement.length < 3) {
+  // One figure per page. The rows are pages on days, and one page is not five.
+  const pages = summarizeEngagement(engagement);
+  if (pages.length < 3) {
     logger.info({ clientDomain }, "Insufficient engagement data for insights");
     return;
   }
 
-  // Compute rankings
-  const topByEngagement = [...engagement]
-    .sort((a, b) => {
-      const scoreA = (a.avgTimeOnPage || 0) * (scrollFraction(a.avgScrollDepth) || 0.5);
-      const scoreB = (b.avgTimeOnPage || 0) * (scrollFraction(b.avgScrollDepth) || 0.5);
-      return scoreB - scoreA;
+  // Compute rankings. A page whose scroll or session length was not measured has no
+  // score: an assumed one would rank it against pages that were measured.
+  const score = (page: PageSummary) => {
+    const scroll = scrollFraction(page.scrollPercent);
+    return scroll === null || page.sessionSeconds === null ? null : page.sessionSeconds * scroll;
+  };
+  const topByEngagement = pages
+    .flatMap((page) => {
+      const value = score(page);
+      return value === null ? [] : [{ page, value }];
     })
-    .slice(0, 5);
+    .sort((a, b) => b.value - a.value)
+    .slice(0, 5)
+    .map(({ page }) => page);
 
-  const deadEnds = engagement
-    .filter((e) => (e.exitRate || 0) > 0.7 && (e.totalPageviews || 0) >= 5)
-    .slice(0, 5);
-
-  const highBounce = engagement
-    .filter((e) => (e.bounceRate || 0) > 0.8 && (e.totalPageviews || 0) >= 5)
-    .slice(0, 5);
+  // A visitor who clicked a CTA or sent a form and then left is not a dead end.
+  const leaving = (page: PageSummary) => page.exitRateWithoutAction ?? page.exitRate;
+  const deadEnds = pages.filter((p) => (leaving(p) ?? 0) > 0.7 && p.pageviews >= 5).slice(0, 5);
+  const highBounce = pages.filter((p) => (p.bounceRate ?? 0) > 0.8 && p.pageviews >= 5).slice(0, 5);
+  const totalPageviews = pages.reduce((sum, page) => sum + page.pageviews, 0);
+  const percent = (rate: number | null) => `${((rate ?? 0) * 100).toFixed(0)}%`;
 
   // Generate strategic insights
   const insights = await generateText(
@@ -264,16 +383,16 @@ Be specific. Reference actual page paths. Give concrete recommendations.`,
 Industry: ${clientConfig?.industry || "local service"}
 
 TOP ENGAGEMENT PAGES:
-${topByEngagement.map((p) => `${p.pagePath}: ${p.avgTimeOnPage === null ? "time not measured" : `${p.avgTimeOnPage.toFixed(0)}s avg time`}, ${p.avgScrollDepth === null ? "scroll not measured" : `${p.avgScrollDepth.toFixed(0)}% scroll`}, ${p.totalPageviews} views`).join("\n")}
+${topByEngagement.map((p) => `${p.pagePath}: ${(p.sessionSeconds ?? 0).toFixed(0)}s average length of the visits that included it, ${(p.scrollPercent ?? 0).toFixed(0)}% scroll, ${p.pageviews} views`).join("\n")}
 
 DEAD ENDS (high exit rate):
-${deadEnds.map((p) => `${p.pagePath}: ${((p.exitRate || 0) * 100).toFixed(0)}% exit rate, ${p.totalPageviews} views`).join("\n")}
+${deadEnds.map((p) => `${p.pagePath}: ${percent(leaving(p))} of visits ended here without a CTA click or form attempt, ${p.pageviews} views`).join("\n")}
 
 HIGH BOUNCE PAGES:
-${highBounce.map((p) => `${p.pagePath}: ${((p.bounceRate || 0) * 100).toFixed(0)}% bounce rate, ${p.totalPageviews} views`).join("\n")}
+${highBounce.map((p) => `${p.pagePath}: ${percent(p.bounceRate)} bounce rate, ${p.pageviews} views`).join("\n")}
 
-TOTAL PAGES TRACKED: ${engagement.length}
-TOTAL WEEKLY PAGEVIEWS: ${engagement.reduce((sum, e) => sum + (e.totalPageviews || 0), 0)}
+TOTAL PAGES TRACKED: ${pages.length}
+TOTAL WEEKLY PAGEVIEWS: ${totalPageviews}
 
 Generate the behavior intelligence report:`,
     { clientId, module: "behavior-intelligence", purpose: "weekly-insights" },
@@ -290,7 +409,7 @@ Generate the behavior intelligence report:`,
       topPages: topByEngagement.map((p) => p.pagePath),
       deadEnds: deadEnds.map((p) => p.pagePath),
       highBounce: highBounce.map((p) => p.pagePath),
-      totalPageviews: engagement.reduce((sum, e) => sum + (e.totalPageviews || 0), 0),
+      totalPageviews,
     },
   });
 

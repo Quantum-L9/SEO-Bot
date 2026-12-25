@@ -11,13 +11,17 @@ vi.mock("../../../src/core/logger.js", () => ({ createModuleLogger: () => log })
 
 import { AxiosError, AxiosHeaders } from "axios";
 import { POSTHOG_LEGACY_EVENT_ALIASES } from "../../../src/contracts/posthog_events.js";
+import { resolveAnalyticsScope } from "../../../src/modules/behavior-intelligence/analytics-scope.js";
 import {
-  LEAD_ATTEMPTS_QUERY,
+  leadAttemptsQuery,
   readLeadFormAttempts,
 } from "../../../src/modules/behavior-intelligence/lead-attempts.js";
 
 const KEY = "fixture query key";
+const LEAD_QUERY = leadAttemptsQuery(["site.example", "www.site.example"]);
 const input = {
+  id: "c-1",
+  config: {},
   posthogProjectId: "7",
   posthogApiKey: "fixture project key",
   domain: "https://WWW.Site.example/",
@@ -37,7 +41,7 @@ function project(events: StoredEvent[]) {
     const mine = events.filter((e) => {
       const at = Date.parse(e.at) / 1000;
       return (
-        [v.host, v.www_host].includes(e.host.toLowerCase()) &&
+        Object.keys(v).some((k) => k.startsWith("host_") && v[k] === e.host.toLowerCase()) &&
         at >= Number(v.from_unix) &&
         at < Number(v.to_unix)
       );
@@ -46,10 +50,14 @@ function project(events: StoredEvent[]) {
     return { data: { results: [[count(v.lead_event), count(v.pageview_event)]] } };
   });
 }
-const read = (post: ReturnType<typeof project>, over: Partial<typeof input> = {}) =>
+const read = async (
+  post: ReturnType<typeof project>,
+  { period, ...client }: typeof input = input,
+  personalApiKey = KEY,
+) =>
   readLeadFormAttempts(
-    { ...input, ...over },
-    { baseUrl: "http://posthog.test:8000/", personalApiKey: KEY, post },
+    { scope: await resolveAnalyticsScope(client, personalApiKey, async () => false), period },
+    { baseUrl: "http://posthog.test:8000/", post },
   );
 const at = "2026-12-15T10:00:00Z";
 
@@ -71,7 +79,7 @@ describe("readLeadFormAttempts", () => {
     const sent = post.mock.calls[0]?.[1] as { query: { values: object } } | undefined;
     expect(Object.values(sent?.query.values ?? {})).toContain("lead_form_submitted");
     expect(Object.values(sent?.query.values ?? {})).not.toContain(alias);
-    expect(LEAD_ATTEMPTS_QUERY).not.toContain(alias);
+    expect(LEAD_QUERY).not.toContain(alias);
   });
 
   it("never counts another client in the same project, a look-alike host or another period", async () => {
@@ -93,20 +101,20 @@ describe("readLeadFormAttempts", () => {
     expect(post.mock.calls[0]?.[1]).toEqual({
       query: {
         kind: "HogQLQuery",
-        query: LEAD_ATTEMPTS_QUERY,
+        query: LEAD_QUERY,
         values: {
           lead_event: "lead_form_submitted",
           pageview_event: "$pageview",
-          host: "site.example",
-          www_host: "www.site.example",
+          host_0: "site.example",
+          host_1: "www.site.example",
           from_unix: 1797206400,
           to_unix: 1797811200,
         },
       },
     });
-    expect(LEAD_ATTEMPTS_QUERY).not.toMatch(/'/);
-    expect(LEAD_ATTEMPTS_QUERY).toContain("lower(properties.$host) IN ({host}, {www_host})");
-    expect(await read(post, { domain: hostile })).toEqual({
+    expect(LEAD_QUERY).not.toMatch(/'/);
+    expect(LEAD_QUERY).toContain("lower(properties.$host) IN ({host_0}, {host_1})");
+    expect(await read(post, { ...input, domain: hostile })).toEqual({
       status: "no_data",
       reason: "host_unknown",
     });
@@ -123,13 +131,14 @@ describe("readLeadFormAttempts", () => {
 
   it("asks nothing without a project mapping or a query key", async () => {
     const post = project([]);
-    expect(await read(post, { posthogProjectId: null as never })).toEqual({
+    expect(await read(post, { ...input, posthogProjectId: null as never })).toEqual({
       status: "no_data",
       reason: "project_not_mapped",
     });
-    expect(
-      await readLeadFormAttempts(input, { baseUrl: "http://x", personalApiKey: " ", post }),
-    ).toEqual({ status: "no_data", reason: "query_key_missing" });
+    expect(await read(post, input, " ")).toEqual({
+      status: "no_data",
+      reason: "query_key_missing",
+    });
     expect(post).not.toHaveBeenCalled();
   });
 

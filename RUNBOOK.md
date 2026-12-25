@@ -99,6 +99,8 @@ What registration answered for each proposal is in the log line `Named proposals
 
 Exit rate, bounce rate and time on page are read from PostHog's session data since the release that added bot-interop 1.10.0. Before it, every page got an exit rate of 0 that nobody had measured. Those rows stay in `page_engagement`. Page experiments ignore every row older than the client's first exit rate above 0, so a page change released in the first two weeks after the upgrade can end `inconclusive`. Averages over older rows, such as the exit-rate columns of `reporting.portfolio_benchmarks`, are too low for those months.
 
+Since migration `0012_engagement_days`, a row is one page on one complete UTC day (`measured_on`), and reading a day again corrects it. The job reads yesterday, plus any of the six days before it that no run has read. A PostHog query that fails now fails the job and stores nothing of that day, so repeated failures show up as a `job_failure_cluster` finding. Each day read leaves a `job_executions` row named `behavior:pull-engagement:coverage` with the number of pages and whether the day was cut at 1,000 rows; a day without one was not read, which is not the same as a day without visitors. `avg_time_on_page` is the mean length of the whole visits that included the page. PostHog has no time spent on one page.
+
 ## Reporting SQL Plane
 
 Cross-client and cross-module questions go through the named-query gateway, not a database connection.

@@ -13,6 +13,7 @@
 
 import {
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -20,6 +21,7 @@ import {
   real,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
@@ -250,6 +252,8 @@ export const pageEngagement = pgTable(
       .notNull()
       .references(() => clients.id),
     pagePath: varchar("page_path", { length: 500 }).notNull(),
+    // The mean length of the whole sessions that viewed the page. The column name is
+    // older than that finding: PostHog has no time spent on one page.
     avgTimeOnPage: real("avg_time_on_page"),
     avgScrollDepth: real("avg_scroll_depth"),
     bounceRate: real("bounce_rate"),
@@ -257,10 +261,27 @@ export const pageEngagement = pgTable(
     uniqueVisitors: integer("unique_visitors"),
     totalPageviews: integer("total_pageviews"),
     period: varchar("period", { length: 30 }).notNull(),
+    // The complete UTC day the row is of. Null on rows from before migration 0012,
+    // which covered the 24 hours before `computedAt`.
+    measuredOn: date("measured_on", { mode: "string" }),
+    // Sessions that viewed the page, those that ended on it, and those that ended on
+    // it after a CTA click or form attempt there. Null when nobody counted.
+    sessions: integer("sessions"),
+    exits: integer("exits"),
+    exitsAfterAction: integer("exits_after_action"),
+    ctaClicks: integer("cta_clicks"),
+    formAttempts: integer("form_attempts"),
+    // Sessions that started on the page, by channel and device (LandingSegment[]).
+    landings: jsonb("landings"),
     computedAt: timestamp("computed_at").notNull().defaultNow(),
   },
   (table) => ({
     clientPeriodIdx: index("idx_engagement_client_period").on(table.clientId, table.period),
+    clientPageDayIdx: uniqueIndex("uq_page_engagement_client_page_day").on(
+      table.clientId,
+      table.pagePath,
+      table.measuredOn,
+    ),
   }),
 );
 
