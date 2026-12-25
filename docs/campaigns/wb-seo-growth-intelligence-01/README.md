@@ -3,7 +3,7 @@
 
 Search, engagement and backlink observations now become findings, proposals, releases and verdicts
 through the loop that already existed. [ADR-0028](../../../adr/ADR-0028-growth-findings-and-their-limits.md)
-holds the rules. The Website-Bot half of this record is in that repository, under the same path.
+holds the rules, and [HANDOFF.md](HANDOFF.md) the final account. The Website-Bot half of this record is in that repository, under the same path.
 
 **Grade: implemented and qualified on fixtures. Not configured, not operational, no outcome proven.**
 Nothing here was run against a live provider, and no production setting was read or changed.
@@ -14,7 +14,7 @@ Operator approval of the plan: 2026-12-25 (New York time: late on 2026-12-24).
 | Lane | State when work started |
 |---|---|
 | Creative, internal links, local, performance | merged in both repositories |
-| AEO/GEO | SEO-Bot side merged; Website-Bot #545 open. The operator let SEO-Bot work start; Website-Bot work waited for it |
+| AEO/GEO | SEO-Bot side merged; Website-Bot #545 open. The operator let SEO-Bot work start; Website-Bot work waited until it merged on 2026-12-25 |
 
 Baselines: SEO-Bot `6f67d06be3cc8e2c99076a7058c2f08aac9134bc` for the plan, `ba4244c31eec1c2468b56bd7a1bf3d746f5d1d54`
 for the first branch. Website-Bot `04298376bcf4090f194fc639cbc83e8bc09dc046` for the plan.
@@ -30,7 +30,7 @@ for the first branch. Website-Bot `04298376bcf4090f194fc639cbc83e8bc09dc046` for
 ## Findings
 | ID | Disposition | What was found and done |
 |---|---|---|
-| PH-01 | Website-Bot W2 | Canonical events were already counted once. A CTA has only its label; W2 adds where it leads |
+| PH-01 | Fixed in Website-Bot #555 | Canonical events were already counted once. A CTA had only its label; it now says where it leads and stands. Nothing here reads that yet |
 | PH-02 | Already satisfied | No new event, property or tracker in SEO-Bot. The README still told sites to add an old snippet that records sessions; it no longer does. The file stays |
 | PH-03 | Partly blocked | A second project is refused and shown as a conflict. That a public key belongs to a project number needs a live read |
 | PH-04 | Fixed as a reporting limit | Attempts are never leads. The report says that forms in another site's frame are not seen |
