@@ -128,7 +128,7 @@ General modules may **not** directly call Perplexity or another answer-engine AP
   rules would refuse is dropped. A page with an open proposal gets no second one.
 - From there it is the release loop of ADR-0021. Website-Bot receives the checks as
   `evidence_refs` of kind `answer_engine_observation`; the contract is unchanged.
-- Such a release is judged by the client's citation rate on that engine or not at
-  all. It stays unmeasured until the comparison reads only questions asked in both
-  windows, leaves out checks older than the first recorded run, and can judge a
-  rise from 0.
+- The release is judged by the client's citation rate on that engine. That covers
+  all of the client's questions, not one page. Only questions asked in both windows
+  count, checks older than the first recorded run count for nothing, and a rise
+  from 0 of at least 10 points counts as an improvement.
