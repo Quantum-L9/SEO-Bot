@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UnrecoverableError } from "bullmq";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const state = vi.hoisted(() => ({
   dir: "",
@@ -96,7 +97,7 @@ vi.mock("../../src/core/database/index.js", () => {
       update: () => ({
         set: (values: Record<string, unknown>) => ({
           where: async () => {
-            Object.assign(state.attempts[0] ?? {}, values);
+            withProps(state.attempts[0] ?? {}, values);
           },
         }),
       }),

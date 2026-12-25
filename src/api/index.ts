@@ -13,7 +13,6 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { readFileSync } from "node:fs";
 import cors from "@fastify/cors";
 import formBody from "@fastify/formbody";
 import helmet from "@fastify/helmet";
@@ -23,6 +22,7 @@ import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { getScheduler, isTriggerableJob, TRIGGERABLE_JOBS } from "../core/scheduler.js";
+import { PACKAGE_VERSION } from "../core/version.js";
 import { getDailyLlmSpend } from "../llm/index.js";
 import { headlineVitals } from "../modules/web-vitals/headline.js";
 import { primaryMarketRows, storedLocationName } from "../services/search-markets.js";
@@ -37,11 +37,6 @@ import { registerSearchReadinessRoute } from "./search-readiness.js";
 import { registerApiSecurity } from "./security.js";
 
 const logger = createModuleLogger("api");
-
-/** The released version. src/api and dist/api are both two levels below package.json. */
-const PACKAGE_VERSION: string = JSON.parse(
-  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-).version;
 
 /**
  * Maximum time the server waits to receive a complete inbound request, in ms.

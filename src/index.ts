@@ -2,7 +2,6 @@
  * layer: module
  * role: seo_bot_engine
  * status: active
- * version: 2.1.0
  */
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";

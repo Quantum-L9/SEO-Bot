@@ -201,7 +201,7 @@ cmd_setup() {
 
   # Run database migrations
   log "Running database migrations..."
-  compose_with_secrets run --rm "$BOT_SERVICE" npm run migrate
+  compose_with_secrets run --rm "$BOT_SERVICE" node scripts/migrate.mjs
 
   log "Setup complete! Run './scripts/deploy.sh start' to launch."
 }
@@ -265,7 +265,7 @@ cmd_update() {
   # `run --rm` uses the new image but does not start the long-running bot, so a
   # failed migration aborts here (set -e) with the old container still serving.
   log "Running database migrations..."
-  compose_with_secrets run --rm "$BOT_SERVICE" npm run migrate
+  compose_with_secrets run --rm "$BOT_SERVICE" node scripts/migrate.mjs
 
   compose_with_secrets up -d "$BOT_SERVICE"
   log "Bot updated, migrated, and restarted."

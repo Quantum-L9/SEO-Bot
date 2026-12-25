@@ -12,6 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 type Row = Record<string, unknown>;
 interface Posted {
@@ -54,13 +55,13 @@ vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
       ? { where: async () => [] }
       : table === schema.jobExecutions
         ? { where: () => ({ orderBy: async () => coverage() }) }
-        : Object.assign(Promise.resolve(state.clients), {
+        : withProps(Promise.resolve(state.clients), {
             where: () => ({ limit: async () => state.clients.slice(0, 1) }),
           });
   const insert = () => ({
     values: (row: Row) => {
       state.inserted.push(row);
-      return Object.assign(Promise.resolve(), { onConflictDoUpdate: async () => {} });
+      return withProps(Promise.resolve(), { onConflictDoUpdate: async () => {} });
     },
   });
   return {
