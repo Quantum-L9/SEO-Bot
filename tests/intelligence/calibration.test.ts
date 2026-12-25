@@ -235,7 +235,10 @@ WORST_CASE.linkable_resource = () => [
   linkResourceExtractor.mapRow(
     {
       sites: "40",
-      examples: ["a", "b", "c"].map((name) => ({ domain: `${name}.example`, title: "Resin codes" })),
+      examples: ["a", "b", "c"].map((name) => ({
+        domain: `${name}.example`,
+        title: "Resin codes",
+      })),
     },
     CLIENT,
   ),
