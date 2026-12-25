@@ -30,6 +30,9 @@ import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
+import { renderOutcomeEmail } from "../../reporting/outcome-email.js";
+import { buildOutcomeReport, previousWeekPeriod } from "../../reporting/outcome-report.js";
+import { loadOutcomeReportInput } from "../../reporting/outcome-report-data.js";
 import { type DataForSeoClient, DataForSeoTaskError } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import {
@@ -43,7 +46,6 @@ import {
 import {
   type ClientSearchMarkets,
   clientSearchMarkets,
-  primaryMarketRows,
   rankingMarketKeySql,
   storedLocationName,
 } from "../../services/search-markets.js";
@@ -650,50 +652,22 @@ Generate the surpass plan:`,
 
 // ─── Handler: Weekly Report ──────────────────────────────────────────────────
 
+/**
+ * The outcome report of the last closed week, by e-mail to the operator. No model writes
+ * any of it: every figure is one the report holds, and what was not measured is named.
+ */
 async function generateWeeklyReport(job: Job): Promise<void> {
   const { clientId, clientDomain } = job.data;
   if (!clientId) return;
-
-  const db = getDb();
-  const notifications = getNotificationService();
-
-  // Gather week's data
-
-  const rankings = await db
-    .select()
-    .from(schema.serpRankings)
-    .where(and(eq(schema.serpRankings.clientId, clientId)))
-    .orderBy(desc(schema.serpRankings.checkedAt))
-    .limit(200);
-  const latest = primaryMarketRows(rankings).slice(0, 10);
-
-  const recentGaps = await db
-    .select()
-    .from(schema.gapAnalyses)
-    .where(eq(schema.gapAnalyses.clientId, clientId))
-    .orderBy(desc(schema.gapAnalyses.generatedAt))
-    .limit(5);
-
-  // Generate summary with fast LLM (cheap)
-  const summaryContent = await generateText(
-    "serp-analysis",
-    "Generate a concise weekly SEO report summary in HTML format. Include key metrics, wins, and action items.",
-    `Client: ${clientDomain}
-Search location of the rankings: ${latest[0] ? storedLocationName(latest[0]) : "none measured"}
-Rankings data (latest): ${JSON.stringify(latest.map((r) => ({ keyword: r.keyword, position: r.position, prev: r.previousPosition })))}
-Gap analyses: ${recentGaps.length} pending
-Generate a brief HTML report.`,
-    { clientId, module: "serp-intelligence", purpose: "weekly-report-generation" },
-  );
-  const summary = { content: summaryContent };
-
-  await notifications.sendWeeklyReport({
+  const now = new Date();
+  const input = await loadOutcomeReportInput(clientId, previousWeekPeriod(now), now);
+  if (!input) return;
+  await getNotificationService().sendWeeklyReport({
     clientDomain,
     summary: `Weekly SEO Report for ${clientDomain}`,
-    htmlReport: summary.content,
+    htmlReport: renderOutcomeEmail(buildOutcomeReport(input)),
   });
-
-  logger.info({ clientDomain }, "Weekly report sent");
+  logger.info({ clientDomain }, "Weekly report prepared");
 }
 
 // ─── Register Handlers ───────────────────────────────────────────────────────

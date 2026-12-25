@@ -188,14 +188,6 @@ describe("migrated modules run on DeepSeek with no router keys", () => {
     expect(sent[0]?.body.response_format).toBeUndefined();
   });
 
-  it("SERP weekly summary (serp-analysis)", async () => {
-    reply = "<p>report</p>";
-    await handlers(registerSerpHandlers as never).get("reports:weekly-summary")?.(
-      job({ clientId: CLIENT, clientDomain: "a.example" }),
-    );
-    expectDeepSeekCall("serp-analysis");
-  });
-
   it("link-building outreach pitch (link-prospecting)", async () => {
     reply = "Hello there";
     dbRows.rows = [

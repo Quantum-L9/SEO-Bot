@@ -36,7 +36,8 @@ import {
 import type { PerformanceRow, SearchConsoleStore } from "./store.js";
 
 export const ROW_LIMIT = 25_000;
-const MAX_ROWS_PER_DAY = 50_000;
+/** Rows read of one day and dimension. A day with as many stored has more. */
+export const MAX_ROWS_PER_DAY = 50_000;
 /** Days each run looks back. Covers the reporting lag and a first run's previous-period baseline. */
 export const LOOKBACK_DAYS = 28;
 

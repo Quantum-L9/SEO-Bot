@@ -38,7 +38,6 @@ import { paidCallsOff } from "../../core/paid-calls.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import { bareHost } from "../../services/client-host.js";
-import type { DataForSeoClient } from "../../services/dataforseo.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { failOnSpendRefusal, scheduledDataForSeo } from "../../services/scheduled-dataforseo.js";
 import {

@@ -27,6 +27,7 @@
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { getDb, schema } from "../core/database/index.js";
+import { escapeHtml } from "../core/html.js";
 import { createModuleLogger } from "../core/logger.js";
 import { type PlanTemplate, planTemplateFor } from "../intelligence/action-planner.js";
 import {
@@ -39,7 +40,13 @@ import {
 } from "../intelligence/release-candidates.js";
 import { withdrawAcceptance, withdrawRelease } from "../intelligence/release-withdrawal.js";
 import type { OpportunityType } from "../intelligence/types.js";
+import {
+  type PageSummary,
+  summarizeEngagement,
+} from "../modules/behavior-intelligence/engagement-summary.js";
 import { headlineVitals } from "../modules/web-vitals/headline.js";
+import type { LinkObservation } from "../reporting/growth-report.js";
+import { loadEngagement, loadLinks } from "../reporting/growth-report-data.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
 import { getRefreshStatus } from "../reporting/refresh.js";
@@ -52,31 +59,8 @@ import {
 
 const logger = createModuleLogger("dashboard");
 
-/**
- * HTML-escape any interpolated value. DB/LLM-derived strings (client names,
- * keywords, action descriptions, LLM rationales/options) must never be placed
- * into the operator dashboard markup unescaped — a client registered with a
- * `<script>`/`<img onerror>` name would otherwise inject into the operator's
- * session. Numbers/enums pass through harmlessly.
- */
-export function escapeHtml(value: unknown): string {
-  let str: string;
-  if (value == null) str = "";
-  else if (typeof value === "object") str = JSON.stringify(value);
-  else if (typeof value === "string") str = value;
-  // Symbol and function are the two `unknown` cases a bare String() handles
-  // badly: it throws on the first and emits an entire function body into the
-  // page for the second (typescript:S6551).
-  else if (typeof value === "symbol") str = value.description ?? "";
-  else if (typeof value === "function") str = "";
-  else str = String(value);
-  return str
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+export { escapeHtml };
+
 const esc = escapeHtml;
 
 // ─── Presentation helpers ─────────────────────────────────────────────────────
@@ -337,15 +321,15 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       .orderBy(desc(schema.actionLog.createdAt))
       .limit(20);
 
-    // Engagement
-    const engagement = await db
-      .select()
-      .from(schema.pageEngagement)
-      .where(eq(schema.pageEngagement.clientId, clientId))
-      .orderBy(desc(schema.pageEngagement.totalPageviews))
-      .limit(10);
+    // What visitors did and which links exist, by the rules of the outcome report.
+    const now = new Date();
+    const engagement = summarizeEngagement(
+      (await loadEngagement(clientId, { from: new Date(now.getTime() - 28 * 86400000), to: now }))
+        .rows,
+    ).slice(0, 10);
+    const links = await loadLinks(clientId);
 
-    const html = renderClientDetail(client, rankings, actions, engagement);
+    const html = renderClientDetail(client, rankings, actions, engagement, links);
     reply.type("text/html").send(html);
   });
 
@@ -753,7 +737,8 @@ function renderClientDetail(
   client: DashboardClientDetailRow,
   rankings: DashboardRankingRow[],
   actions: DashboardActionRow[],
-  _engagement: unknown[],
+  engagement: readonly PageSummary[],
+  links: readonly LinkObservation[],
 ): string {
   const rankingRows = rankings
     .slice(0, 10)
@@ -787,6 +772,39 @@ function renderClientDetail(
     )
     .join("");
 
+  const share = (rate: number | null) => (rate === null ? "—" : `${(rate * 100).toFixed(0)}%`);
+  const engagementRows = engagement
+    .map(
+      (p) => `
+    <tr>
+      <td>${esc(p.pagePath)}</td>
+      <td>${esc(p.pageviews)}</td>
+      <td>${esc(p.sessions ?? "—")}</td>
+      <td>${share(p.exitRateWithoutAction)}</td>
+      <td>${esc(p.ctaClicks ?? "—")}</td>
+      <td>${esc(p.formAttempts ?? "—")}</td>
+    </tr>
+  `,
+    )
+    .join("");
+
+  const seen = links.filter((link) => link.state === "live" || link.state === "lost");
+  const linkRows = seen
+    .slice(0, 20)
+    .map(
+      (l) => `
+    <tr>
+      <td>${esc(l.site)}</td>
+      <td>${esc(l.targetPage ?? "any page")}</td>
+      <td><span class="badge badge-${l.state === "live" ? "good" : "critical"}">${esc(l.state)}</span></td>
+      <td>${esc(l.rel.join(", ") || "plain link")}</td>
+      <td>${esc(l.lastSeen?.toISOString().slice(0, 10) ?? "—")}</td>
+    </tr>
+  `,
+    )
+    .join("");
+  const drafts = links.filter((link) => link.status === "outreach_queued").length;
+
   const content = `
     <h2 style="margin-bottom: 8px; color: #f8fafc;">${esc(client.name)}</h2>
     <p style="color: #94a3b8; margin-bottom: 24px;">${esc(client.domain)} | ${esc(client.industry)} | ${esc(client.city || "")}, ${esc(client.state || "")}</p>
@@ -803,6 +821,19 @@ function renderClientDetail(
     <table>
       <thead><tr><th>Action</th><th>Description</th><th>Risk</th><th>Status</th><th>Triggered By</th></tr></thead>
       <tbody>${actionRows || '<tr><td colspan="5" style="color: #94a3b8;">No actions yet</td></tr>'}</tbody>
+    </table>
+
+    <h3 style="margin-bottom: 12px; color: #f8fafc;">What Visitors Did (Last 28 Days)</h3>
+    <table>
+      <thead><tr><th>Page</th><th>Views</th><th>Visits</th><th>Left without an action</th><th>CTA clicks</th><th>Form attempts</th></tr></thead>
+      <tbody>${engagementRows || '<tr><td colspan="6" style="color: #94a3b8;">No day has been read yet</td></tr>'}</tbody>
+    </table>
+
+    <h3 style="margin-bottom: 12px; color: #f8fafc;">Links From Other Sites</h3>
+    <p style="color: #94a3b8; font-size: 13px;">Seen on the other site's page. ${drafts} outreach draft(s) prepared; SEO-Bot sends none.</p>
+    <table>
+      <thead><tr><th>Site</th><th>Links to</th><th>State</th><th>Given as</th><th>Last seen</th></tr></thead>
+      <tbody>${linkRows || '<tr><td colspan="5" style="color: #94a3b8;">No link has been seen yet</td></tr>'}</tbody>
     </table>
   `;
 

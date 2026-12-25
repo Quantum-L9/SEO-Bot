@@ -226,6 +226,19 @@ Exit 0 means go ahead. Exit 1 lists each wrong column with its actual and expect
 type first (the columns hold only governed-memory bookkeeping), then migrate. The same check runs
 with the whole pack after every migration.
 
+Sections added with [ADR-0028](../../adr/ADR-0028-growth-findings-and-their-limits.md). A snapshot
+stored before them has none of the four:
+
+| Section | Holds |
+|---|---|
+| `engagement` | days read out of the period's days, top pages, visits and visits with an action by channel and by device |
+| `funnel` | `steps`, each `observed`, `no_data` or `not_connected`. `confirmed_leads`, `qualified_leads` and `revenue` are `not_connected` with a `null` value |
+| `links` | links seen on other sites' pages: live, new, lost, to another page than meant, not readable; and drafts prepared |
+| `changes` | proposals waiting for approval or release, released, being measured, and the verdicts of the last four weeks |
+
+The job `reports:weekly-summary` (Friday 08:00 UTC) mails the same report's figures to
+`OPERATOR_EMAIL`. It uses no model.
+
 ## 3. Search measurement jobs
 
 `src/modules/search-measurement/`. Both use no tokens, are not on the on-demand trigger list, and do

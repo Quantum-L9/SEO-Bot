@@ -22,6 +22,8 @@ const database = vi.hoisted(() => ({
   totals: [] as unknown[][],
   snapshot: undefined as { id: string; metadata: unknown } | undefined,
   failure: undefined as { table: string; code: string; message: string } | undefined,
+  /** status, error, started at */
+  lastPull: undefined as unknown[] | undefined,
 }));
 
 vi.mock("axios", () => ({ default: { post: http.post, isAxiosError: () => false } }));
@@ -50,6 +52,10 @@ vi.mock("../../src/core/database/index.js", async () => {
         rows = [[CLIENT, "Site", "www.site.example", {}, "7", KEY]];
       } else if (text.includes('from "search_console_daily"') && values.includes("total")) {
         rows = database.totals;
+      } else if (values.includes("serp:pull-search-console")) {
+        rows = database.lastPull ? [database.lastPull] : [];
+      } else if (values.includes("behavior:pull-engagement:coverage")) {
+        rows = [];
       } else if (text.startsWith("select") && text.includes('from "job_executions"')) {
         rows = snapshot ? [[snapshot.id, snapshot.metadata]] : [];
       } else if (text.startsWith("insert")) {
@@ -70,7 +76,8 @@ vi.mock("../../src/core/database/index.js", async () => {
     },
   };
   const db = drizzle(client as never);
-  return { schema: { ...base, ...ext }, getDb: () => db };
+  const intel = await import("../../src/core/database/schema-intelligence.js");
+  return { schema: { ...base, ...ext, ...intel }, getDb: () => db };
 });
 
 import {
@@ -85,6 +92,7 @@ beforeEach(() => {
   database.totals = [];
   database.snapshot = undefined;
   database.failure = undefined;
+  database.lastPull = undefined;
   http.post.mockReset();
   http.post.mockResolvedValue({ data: { results: [[2, 40]] } });
 });
@@ -114,9 +122,22 @@ describe("loadOutcomeReportInput", () => {
       [CLIENT, "https://www.site.example/", "total", "2026-12-01", "2026-12-20"],
       [CLIENT, "https://www.site.example/", "page", "2026-12-11", "2026-12-17", 10],
       [CLIENT, "https://www.site.example/", "query", "2026-12-11", "2026-12-17", 10],
+      // Days as long as a pull reads.
+      [CLIENT, "https://www.site.example/", "page", "query", "2026-12-11", "2026-12-17", 50_000],
     ]);
     const domains = statements.find((s) => s.text.includes('from "referring_domain_snapshots"'));
     expect(domains?.values).toEqual([CLIENT, "site.example", "2026-12-20", 26]);
+  });
+});
+
+describe("a Search Console pull that failed", () => {
+  it.each([
+    ["failed", { at: "2026-12-20T11:00:00.000Z", error: "Search Console refused: HTTP 403" }],
+    ["completed", null],
+  ])("is reported when the newest one %s", async (status, expected) => {
+    database.lastPull = [status, "Search Console refused: HTTP 403", "2026-12-20 11:00:00"];
+    const input = await loadOutcomeReportInput(CLIENT, period);
+    expect(input?.searchConsole).toMatchObject({ lastFailure: expected });
   });
 });
 

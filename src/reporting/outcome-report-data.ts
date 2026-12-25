@@ -17,7 +17,7 @@
  * only fills in sections that had failed to load; otherwise it writes nothing.
  */
 
-import { and, desc, eq, gte, lt, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { resolveAnalyticsScope } from "../modules/behavior-intelligence/analytics-scope.js";
@@ -27,7 +27,9 @@ import {
 } from "../modules/behavior-intelligence/lead-attempts.js";
 import { searchConsoleProperty } from "../modules/search-measurement/client-config.js";
 import { propertyOwnership } from "../modules/search-measurement/property-ownership.js";
+import { MAX_ROWS_PER_DAY } from "../modules/search-measurement/search-console.js";
 import { bareHost } from "../services/client-host.js";
+import { loadGrowth } from "./growth-report-data.js";
 import {
   buildOutcomeReport,
   type DayWindow,
@@ -132,10 +134,56 @@ async function loadSearchConsole(
       }),
     );
   const lastDay = lastSearchDay(totals, period);
-  if (lastDay === null) return { property, totals, topPages: [], topQueries: [] };
+  const lastFailure = await lastPullFailure(clientId);
+  if (lastDay === null) return { property, totals, topPages: [], topQueries: [], lastFailure };
   const { current } = searchWindows(lastDay, windowDays);
-  const [topPages, topQueries] = await Promise.all([top("page", current), top("query", current)]);
-  return { property, totals, topPages, topQueries };
+  const [topPages, topQueries, cut] = await Promise.all([
+    top("page", current),
+    top("query", current),
+    db
+      .select({ date: table.date })
+      .from(table)
+      .where(
+        and(
+          eq(table.clientId, clientId),
+          eq(table.property, property),
+          inArray(table.dimension, ["page", "query"]),
+          gte(table.date, current.from),
+          lte(table.date, current.to),
+        ),
+      )
+      .groupBy(table.date, table.dimension)
+      .having(sql`count(*) >= ${MAX_ROWS_PER_DAY}`),
+  ]);
+  const cutDays = new Set(cut.map(({ date }) => date)).size;
+  return { property, totals, topPages, topQueries, lastFailure, cutDays };
+}
+
+/** The newest finished Search Console pull, when it failed. */
+async function lastPullFailure(clientId: string): Promise<{ at: string; error: string } | null> {
+  const { jobExecutions } = schema;
+  const [last] = await getDb()
+    .select({
+      status: jobExecutions.status,
+      error: jobExecutions.error,
+      startedAt: jobExecutions.startedAt,
+    })
+    .from(jobExecutions)
+    .where(
+      and(
+        eq(jobExecutions.jobName, "serp:pull-search-console"),
+        eq(jobExecutions.clientId, clientId),
+        inArray(jobExecutions.status, ["completed", "failed"]),
+      ),
+    )
+    .orderBy(desc(jobExecutions.startedAt))
+    .limit(1);
+  return last?.status === "failed" && last.startedAt
+    ? {
+        at: last.startedAt.toISOString(),
+        error: (last.error ?? "no reason recorded").slice(0, 300),
+      }
+    : null;
 }
 
 /** The client's own rows, and only for a property that is the client's own. */
@@ -248,6 +296,7 @@ export async function loadOutcomeReportInput(
     searchConsole,
     referringDomains,
     leadAttempts,
+    growth,
   ] = await Promise.all([
     db
       .select(rankingColumns)
@@ -322,6 +371,7 @@ export async function loadOutcomeReportInput(
       loadReferringDomains(clientId, client.domain, period),
     ),
     loadLeadAttempts(row, period),
+    loadGrowth(clientId, period),
   ]);
 
   return {
@@ -337,6 +387,7 @@ export async function loadOutcomeReportInput(
     searchConsole,
     referringDomains,
     leadAttempts,
+    growth,
   };
 }
 
@@ -392,7 +443,11 @@ async function repairSnapshot(
 
   const fresh = buildOutcomeReport(input);
   const report: OutcomeReport = { ...stored.report };
-  if (repaired.includes("leads")) report.leads = fresh.leads;
+  if (repaired.includes("leads")) {
+    report.leads = fresh.leads;
+    // The funnel shows the same form attempts.
+    report.funnel = fresh.funnel;
+  }
   if (repaired.includes("searchConsole")) report.searchConsole = fresh.searchConsole;
   if (repaired.includes("referringDomains")) report.referringDomains = fresh.referringDomains;
   const metadata: SnapshotMetadata = {

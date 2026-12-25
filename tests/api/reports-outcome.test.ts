@@ -43,6 +43,17 @@ function input(period: { from: Date; to: Date }): OutcomeReportInput {
     ],
     llmUsage: [],
     leadAttempts: { status: "no_data", reason: "project_not_mapped" },
+    growth: {
+      engagement: { rows: [], coverage: [], days: 7 },
+      links: [],
+      changes: {
+        waitingForApproval: 0,
+        waitingForRelease: 0,
+        releasedInPeriod: 0,
+        measuring: 0,
+        verdicts: [],
+      },
+    },
     searchConsole: {
       property: "https://quantumaipartners.com/",
       totals: [],

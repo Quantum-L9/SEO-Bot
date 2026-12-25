@@ -279,7 +279,7 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     cron: "0 8 * * 5",
     handler: "generateWeeklyReport",
     clientScoped: true,
-    tokenBudget: { maxFastTokensPerRun: 500, maxStrategicTokensPerRun: 2000, cooldownMinutes: 60 },
+    tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 60 },
     enabled: true,
   },
 ];
