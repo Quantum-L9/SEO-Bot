@@ -1,0 +1,241 @@
+# SEO-Bot's deployment contract (l9.deployment-profile/v2, Quantum-L9/l9-deploy ADR 0008).
+# Founder decision 2026-12-24: SEO-Bot runs on C2. PostHog is the hosted service, never a copy
+# on the host. A committed profile deploys nothing: only a release request for an allowed
+# source ref reaches l9-deploy.
+schema: l9.deployment-profile/v2
+project:
+  id: seo-bot
+  repository: Quantum-L9/SEO-Bot
+  owner_team: platform
+  runtime_profile: stateful-container
+artifact:
+  registry: ghcr.io
+  image: ghcr.io/quantum-l9/seo-bot
+runtime:
+  architecture: linux/amd64
+  container_port: 3100
+  user: non_root
+  read_only_root_filesystem: false
+  stop_grace_seconds: 30
+  # Settings that are not secret. Compose gives these precedence over Infisical, so changing one
+  # is a reviewed change to this file. Secrets come from the Infisical project seo-bot:
+  # DATABASE_URL, POSTHOG_PERSONAL_API_KEY, DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD,
+  # PAGESPEED_API_KEY, DEEPSEEK_API_KEY, SEO_BOT_API_KEY, OPERATOR_API_KEY.
+  environment:
+    NODE_ENV: production
+    BOT_PORT: "3100"
+    BOT_TIMEZONE: America/New_York
+    # Caddy is the only way in, so the client address is the one it forwards.
+    TRUST_PROXY: "true"
+    REDIS_URL: redis://seo-bot-redis:6379/0
+    POSTHOG_API_URL: https://us.posthog.com
+    # The bot has no memory credential of its own. Without this it refuses to start.
+    L9_MEMORY_MODE: disabled
+    # Spending, locked by the Founder on 2026-12-24: a hard stop of 1 USD per site per day and
+    # a target of 20 USD per site per month. The global ceiling is one site at its daily stop.
+    DAILY_SPEND_CAP: "1"
+    DEFAULT_CLIENT_MONTHLY_BUDGET: "20"
+    DEFAULT_CLIENT_WEEKLY_TARGET: "5"
+    DEFAULT_CLIENT_WEEKLY_CEILING: "7"
+    GLOBAL_MONTHLY_HARD_CEILING: "31"
+    # The first rung of the staged cutover (RUNBOOK.md): it records what it sees and proposes
+    # nothing. The next rung, recommend, is a change to this line.
+    INTELLIGENCE_MODE: observe
+    INTELLIGENCE_LLM_PLANNING_ENABLED: "false"
+    INTELLIGENCE_ALLOW_OUTREACH_ROUTING: "false"
+    INTELLIGENCE_ALLOW_SITE_MUTATION: "false"
+    SITE_DEPLOY_DRY_RUN: "true"
+    SEARCH_SUBMISSION_DRY_RUN: "true"
+    # Paid Google Maps lookups stay off until the Founder confirms them for this deployment.
+    SERP_MAPS_KEYWORDS_PER_RUN: "0"
+health:
+  startup:
+    type: http
+    path: /health
+    expected_status: 200
+    timeout_seconds: 10
+    interval_seconds: 5
+    attempts: 24
+  post_deploy:
+    type: http
+    path: /health
+    expected_status: 200
+    timeout_seconds: 10
+    interval_seconds: 5
+    attempts: 12
+release:
+  strategy: replace
+  automatic_rollback: true
+  stabilization_seconds: 30
+migrations:
+  # Every file under drizzle/, applied with the release image before the new container starts.
+  enabled: true
+  command:
+    - node
+    - scripts/migrate.mjs
+  mode: pre_start
+  use_release_image: true
+  backup_required: true
+  timeout_seconds: 900
+  # Restoring the previous image does not reverse a schema change.
+  rollback_safe: false
+storage:
+  persistent_volumes:
+    # The model-spend ledger that DAILY_SPEND_CAP is checked against, and the build evidence.
+    # Inside the container only, a release would reset the day's spending to zero.
+    - name: build-intelligence
+      mount_path: /app/.l9/build-intelligence
+      backup_policy: none
+services:
+  # Containers of this product on the network l9-runtime, with no published port, created from
+  # targets.production.host.prerequisites and kept across releases.
+  postgres:
+    mode: external
+    required: true
+    probe:
+      type: database
+      command:
+        - docker
+        - exec
+        - seo-bot-app-1
+        - node
+        - -e
+        - "require('net').connect(5432,'seo-bot-postgres').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      timeout_seconds: 15
+      interval_seconds: 5
+      attempts: 6
+  redis:
+    mode: external
+    required: true
+    probe:
+      type: command
+      command:
+        - docker
+        - exec
+        - seo-bot-app-1
+        - node
+        - -e
+        - "require('net').connect(6379,'seo-bot-redis').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      timeout_seconds: 15
+      interval_seconds: 5
+      attempts: 6
+backup:
+  # The dump runs in the database container, whose local socket needs no password.
+  command:
+    - sh
+    - -c
+    - |-
+      set -eu
+      umask 077
+      dir=/srv/l9/backups/{project}/{environment}
+      out="$dir/{request_id}.sql.gz"
+      mkdir -p "$dir"
+      trap 'rm -f "$out.tmp"' EXIT
+      # sh has no pipefail: the trailer check refuses a dump that pg_dump did not finish.
+      docker exec seo-bot-postgres pg_dump --format=plain --no-owner --no-privileges -U seobot -d seobot | gzip > "$out.tmp"
+      test -s "$out.tmp"
+      gzip -dc "$out.tmp" | tail -n 5 | grep -q 'PostgreSQL database dump complete'
+      mv "$out.tmp" "$out"
+      sha256sum "$out" > "$out.sha256"
+      printf '%s\n' "$out"
+  verify_command:
+    - sh
+    - -c
+    - >-
+      f="$(ls -1t /srv/l9/backups/{project}/{environment}/*.sql.gz | head -n 1)"
+      && test -n "$f"
+      && exec /usr/local/sbin/l9-backup-verify "$f"
+  # The newest dump is loaded into a throwaway container without a network, and must hold the
+  # clients table that the migrations create.
+  restore_test_command:
+    - sh
+    - -c
+    - >-
+      set -eu;
+      f="$(ls -1t /srv/l9/backups/{project}/{environment}/*.sql.gz | head -n 1)";
+      /usr/local/sbin/l9-backup-verify "$f";
+      c="l9-restore-{project}-{environment}";
+      docker rm -f "$c" >/dev/null 2>&1 || true;
+      docker run -d --rm --name "$c" --network none -e POSTGRES_HOST_AUTH_METHOD=trust
+      postgres:16@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97 >/dev/null;
+      trap 'docker rm -f "$c" >/dev/null 2>&1' EXIT;
+      i=0; until docker exec "$c" pg_isready -U postgres -q; do i=$((i+1)); test "$i" -lt 60; sleep 1; done;
+      gzip -dc "$f" | docker exec -i "$c" psql -v ON_ERROR_STOP=1 -q -U postgres -d postgres >/dev/null;
+      docker exec "$c" psql -U postgres -d postgres -tAc
+      "select count(*) from information_schema.tables where table_schema = 'public' and table_name = 'clients'" | grep -qx 1
+  timeout_seconds: 1800
+secrets:
+  authority: infisical
+  runtime_mode: deploy_render
+  project_slug: seo-bot
+targets:
+  production:
+    # C2, over its private address. host_key: the key C2 has had since it was rebuilt on
+    # 2026-12-24; l9-deploy refuses a host with another one.
+    server:
+      address: 10.90.20.10
+      ssh:
+        user: l9deploy
+        port: 22
+      host_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFM29p3jRz8V87LTyq1szc+nTwJ3+ivR5bYpwuo7jALy
+    host:
+      docker: managed
+      backup_tools: postgres
+      prerequisites:
+        networks:
+          - name: l9-runtime
+        # 1000 is the user node, which the image runs as.
+        directories:
+          - path: /srv/l9/data/seo-bot/build-intelligence
+            owner: 1000
+            group: 1000
+            mode: "0750"
+        volumes:
+          - name: seo-bot-postgres-data
+          - name: seo-bot-redis-data
+        containers:
+          - name: seo-bot-postgres
+            image: postgres@sha256:9e2cf6287f25c3151f4c9421ccce2b17f3e60061c111a29165e0d2cdd9ff0a97
+            network: l9-runtime
+            memory_mb: 768
+            # The superuser password is random and recorded nowhere: administration uses the
+            # container's own socket.
+            command:
+              - sh
+              - -c
+              - POSTGRES_PASSWORD="$(head -c 32 /dev/urandom | base64)" exec docker-entrypoint.sh postgres
+            mounts:
+              - type: volume
+                source: seo-bot-postgres-data
+                target: /var/lib/postgresql/data
+            # Creates the role and the empty database that DATABASE_URL names.
+            bootstrap:
+              kind: postgresql-database
+              role: seobot
+              database: seobot
+              dsn_env: DATABASE_URL
+          # It holds the job queue. noeviction, because a queue that drops keys loses jobs.
+          - name: seo-bot-redis
+            image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+            network: l9-runtime
+            memory_mb: 256
+            command:
+              - redis-server
+              - --appendonly
+              - "yes"
+              - --maxmemory
+              - 128mb
+              - --maxmemory-policy
+              - noeviction
+            mounts:
+              - type: volume
+                source: seo-bot-redis-data
+                target: /data
+    ingress:
+      mode: caddy
+      hostnames:
+        - seo-bot.quantumaipartners.com
+      host_port: 18100
+    allowed_source_refs:
+      - refs/tags/v*
+    secrets_environment: prod

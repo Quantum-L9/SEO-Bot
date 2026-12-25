@@ -13,6 +13,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { readFileSync } from "node:fs";
 import cors from "@fastify/cors";
 import formBody from "@fastify/formbody";
 import helmet from "@fastify/helmet";
@@ -36,6 +37,11 @@ import { registerSearchReadinessRoute } from "./search-readiness.js";
 import { registerApiSecurity } from "./security.js";
 
 const logger = createModuleLogger("api");
+
+/** The released version. src/api and dist/api are both two levels below package.json. */
+const PACKAGE_VERSION: string = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+).version;
 
 /**
  * Maximum time the server waits to receive a complete inbound request, in ms.
@@ -146,7 +152,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
         database: dbOk ? "connected" : "disconnected",
         scheduler: scheduler.isRunning() ? "active" : "stopped",
       },
-      version: "1.0.0",
+      version: PACKAGE_VERSION,
     };
   });
 

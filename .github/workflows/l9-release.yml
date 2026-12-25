@@ -1,0 +1,87 @@
+# Thin l9-deploy release caller, in the organization's standard shape (l9-ci-core
+# tools/l9_bindings/standard_release.py). Core analyses the tag, builds one immutable image, binds it
+# to that analysis and asks Quantum-L9/l9-deploy to deploy it. Nothing here reaches a server.
+name: L9 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment target named in .l9/deployment.yaml
+        required: true
+        type: choice
+        options:
+          - production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: l9-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Require an allowed source ref
+    runs-on: ubuntu-latest
+    steps:
+      # Mirrors the profile's allowed_source_refs so a wrong ref fails here,
+      # before an image is published, rather than at l9-deploy.
+      - name: Production releases only from a v<MAJOR.MINOR.PATCH> tag
+        shell: bash
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == production && ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "dispatch a production release on a v<MAJOR.MINOR.PATCH> tag, not $GITHUB_REF" >&2
+            exit 1
+          fi
+
+  analysis:
+    name: Canonical release analysis
+    needs: source
+    uses: Quantum-L9/l9-ci-core/.github/workflows/analyze-semgrep.yml@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+      security-events: write
+    with:
+      # Explicit class: Core maps workflow_dispatch to `nightly` otherwise,
+      # which the `release` profile does not admit.
+      event: release
+      profile: release
+      matrix-id: release-semgrep
+      language: typescript
+
+  release:
+    name: Publish immutable image and request deployment
+    needs: [source, analysis]
+    if: needs.analysis.outputs.gate-status == 'pass'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Publish and request deployment
+        uses: Quantum-L9/l9-ci-core/.github/actions/container-release@e5f21d722ed46ca82e29b5fa017164ee88c154bd
+        with:
+          deployment-profile: .l9/deployment.yaml
+          image-repository: ghcr.io/quantum-l9/seo-bot
+          environment: ${{ inputs.environment }}
+          analysis-artifact: ${{ needs.analysis.outputs.artifact-name }}
+          matrix-id: release-semgrep
+          docker-context: .
+          dockerfile: docker/Dockerfile
+          github-token: ${{ github.token }}
+          # Organization secret; it must be able to POST repository_dispatch to
+          # Quantum-L9/l9-deploy.
+          deployment-broker-token: ${{ secrets.GH_TOKEN }}
