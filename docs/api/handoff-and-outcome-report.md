@@ -204,8 +204,8 @@ reason.
 | `spend` | `llm_usage` | LLM USD by module; third-party API costs (DataForSEO, PageSpeed) are not metered per client |
 
 Lead form attempts count only the canonical event (the site also sends the legacy alias
-`form_submit` for the same submit) and only events whose `$host` is the client's domain or its
-`www.` form, so clients that share a PostHog project are never mixed.
+`form_submit` for the same submit) and only events whose `$host` is the client's domain, its
+`www.` form or an alias its site spec declares, so clients that share a PostHog project are never mixed.
 
 Apply migrations 0007 and 0008 with this version. Without 0007 only the `searchConsole` and
 `referringDomains` sections are `no_data`, with a note naming the migration.
@@ -214,6 +214,9 @@ Apply migrations 0009 and 0010 before deploying this version. 0010 adds the `loc
 table, which every ranking check writes to. Of 0009, ranking checks write its columns and the
 attribution of experiments reads its view. It rebuilds `reporting.mv_weekly_keyword_movements`
 and keeps the grants of the reporting roles. Old rows are not changed.
+
+Apply migrations 0012 and 0013 before deploying the version that adds the sections below. The
+engagement pull and link discovery write their columns. Old rows are kept as they are.
 
 Before applying 0008, check that no one added its columns by hand with another type, which
 `IF NOT EXISTS` would accept silently (read-only):
