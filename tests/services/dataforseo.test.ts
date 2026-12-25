@@ -723,7 +723,12 @@ describe("DataForSeoClient.getDofollowBacklinks", () => {
   });
 
   it("asks which named sites link to a domain, by either spelling, nofollow links included", async () => {
-    answer({ status_code: 20000, result: [{ items: [{ domain_from: "a.example" }] }] });
+    post.mockResolvedValue({
+      data: {
+        status_code: 20000,
+        tasks: [{ status_code: 20000, result: [{ items: [{ domain_from: "a.example" }] }] }],
+      },
+    });
     const client = new DataForSeoClient(() => Promise.resolve());
     await expect(
       client.getBacklinksFrom({ domain: "own.example", fromDomains: ["a.example"] }),
