@@ -96,15 +96,18 @@ vi.mock("../../src/core/database/index.js", () => {
       },
     });
   const table = new Proxy({}, { get: (_t, column) => ({ name: String(column) }) });
+  const db = {
+    // Discovery asks for `{ domain }` of the competitors; no other read names it.
+    select: (columns?: object) =>
+      chain(() => (columns && "domain" in columns ? state.competitors : state.rows)),
+    selectDistinct: () => chain(() => state.competitors),
+    insert: () => chain(() => []),
+    update: () => chain(() => []),
+    execute: () => chain(() => []),
+    transaction: (work: (tx: unknown) => unknown) => work(db),
+  };
   return {
-    getDb: () => ({
-      // Discovery asks for `{ domain }` of the competitors; no other read names it.
-      select: (columns?: object) =>
-        chain(() => (columns && "domain" in columns ? state.competitors : state.rows)),
-      selectDistinct: () => chain(() => state.competitors),
-      insert: () => chain(() => []),
-      update: () => chain(() => []),
-    }),
+    getDb: () => db,
     schema: new Proxy({}, { get: () => table }),
   };
 });

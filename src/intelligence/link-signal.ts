@@ -18,6 +18,7 @@
  */
 
 import { sql } from "drizzle-orm";
+import { strangersText } from "../modules/link-building/prospect-qualification.js";
 import type { SignalExtractor } from "./signal-extractor.js";
 import { type SignalCandidate, signalFingerprint } from "./types.js";
 
@@ -38,10 +39,7 @@ function examplesFrom(value: unknown): Example[] {
       ? [
           {
             domain,
-            title: title
-              .replace(/[\s"\u201c\u201d]+/g, " ")
-              .trim()
-              .slice(0, 120),
+            title: strangersText(title.replace(/["\u201c\u201d]/g, " "), 120) ?? "",
           },
         ]
       : [];

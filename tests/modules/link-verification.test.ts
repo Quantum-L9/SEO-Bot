@@ -71,6 +71,17 @@ describe("readLink", () => {
     });
   });
 
+  it("reads a declared page the same with and without its trailing slash", async () => {
+    body('<a href="https://client.example/guide">x</a>');
+    expect((await read("/guide/")).state).toBe("live");
+  });
+
+  it("keeps a stranger's text storable: no NUL, no half character", async () => {
+    body(`<a href="https://client.example/guide">${"x".repeat(199)}😀\u0000</a>`);
+    const { anchor } = (await read()).evidence;
+    expect(anchor).toBe("x".repeat(199));
+  });
+
   it("calls a link to another page of the client the wrong target", async () => {
     body('<a href="https://alias.example/">x</a>');
     expect((await read()).state).toBe("wrong_target");
@@ -115,6 +126,24 @@ describe("readLink", () => {
     });
     expect(asked.map(({ path }) => path)).toEqual(["/robots.txt"]);
     expect(asked[0].agent).not.toMatch(/client|quantum/i);
+  });
+
+  it.each([429, 503])("does not read a page whose robots.txt answers %i", async (status) => {
+    pages.set("/robots.txt", { status });
+    body('<a href="https://client.example/guide">x</a>');
+    expect((await read()).state).toBe("unverifiable");
+  });
+
+  it("is not held up by a robots.txt written to do so", async () => {
+    const long = `/${"a".repeat(300)}`;
+    pages.set("/robots.txt", {
+      type: "text/plain",
+      body: `User-agent: *\nDisallow: /${"*a".repeat(20)}*Z$`,
+    });
+    pages.set(long, { body: '<a href="https://client.example/guide">x</a>' });
+    const started = performance.now();
+    expect((await read("/guide", long)).state).toBe("live");
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("asks nothing of a private address", async () => {

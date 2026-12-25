@@ -17,6 +17,7 @@
  * text, and never decide anything by what they ask for.
  */
 
+import { boundedUntrustedText } from "@quantum-l9/bot-interop";
 import { queryTerms } from "../../build-intelligence/content-duplication.js";
 import { bareHost } from "../../services/client-host.js";
 
@@ -93,11 +94,17 @@ export interface BacklinkCandidate {
   readonly competitor: string;
 }
 
+/**
+ * A stranger's text on one line, without control characters and cut on a whole character:
+ * the database refuses a NUL and half an emoji, and the row with it.
+ */
+export function strangersText(value: unknown, limit = TEXT_LIMIT): string | null {
+  if (typeof value !== "string") return null;
+  const { text: cut } = boundedUntrustedText(value.replace(/\s+/g, " ").trim(), limit);
+  return cut.trim() === "" ? null : cut;
+}
 /** Only text is text: an object would be stored as "[object Object]". */
-const text = (value: unknown): string | null =>
-  typeof value === "string" && value.trim() !== ""
-    ? value.replace(/\s+/g, " ").trim().slice(0, TEXT_LIMIT)
-    : null;
+const text = (value: unknown) => strangersText(value);
 const num = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
