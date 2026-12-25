@@ -101,11 +101,9 @@ export function newestPerDay<
     const id = JSON.stringify([row.pagePath, row.measuredOn ?? row.period]);
     const seen = newest.get(id);
     // A row that names its day outranks one that only names the day it was read.
-    if (
-      !seen ||
-      (row.measuredOn !== null) > (seen.measuredOn !== null) ||
-      ((row.measuredOn !== null) === (seen.measuredOn !== null) && row.computedAt > seen.computedAt)
-    )
+    const dated = row.measuredOn !== null;
+    const seenDated = seen !== undefined && seen.measuredOn !== null;
+    if (!seen || (dated === seenDated ? row.computedAt > seen.computedAt : dated))
       newest.set(id, row);
   }
   return [...newest.values()];
