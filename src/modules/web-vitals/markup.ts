@@ -20,6 +20,7 @@ import { adapter } from "parse5-htmlparser2-tree-adapter";
 
 export type MarkupDocument = ReturnType<typeof parseDocument>;
 export type MarkupElement = ReturnType<typeof findAll>[number];
+export type MarkupNode = MarkupDocument["children"][number];
 
 /** Parses HTML as a browser does, implied and misplaced tags included. */
 export function parseHtml(html: string): MarkupDocument {
@@ -38,6 +39,10 @@ export function byTag(root: MarkupDocument, ...names: string[]): MarkupElement[]
 /** Every element below `root` that carries at least one of these attributes. */
 export function byAttr(root: MarkupDocument, ...attrs: string[]): MarkupElement[] {
   return findAll((el) => attrs.some((name) => attr(el, name) !== undefined), root.children);
+}
+
+export function isElement(node: MarkupNode): node is MarkupElement {
+  return "attribs" in node;
 }
 
 export function attr(el: MarkupElement, name: string): string | undefined {

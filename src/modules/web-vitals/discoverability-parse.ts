@@ -10,6 +10,7 @@
  * running JavaScript. No I/O here.
  */
 
+import { type PageAnchor, readPageAnchors } from "./internal-link-graph.js";
 import { attr, byTag, type MarkupElement, parseHtml, parseXml, remove, text } from "./markup.js";
 
 // ─── robots.txt (RFC 9309) ───────────────────────────────────────────────────
@@ -135,6 +136,10 @@ export interface PageSignals {
   h1: string;
   hasPasswordInput: boolean;
   links: string[];
+  /** The followable links again, with their place on the page. */
+  anchors: PageAnchor[];
+  /** The document's `<base href>`, from which its relative links start. */
+  base: string | null;
 }
 
 export function extractPageSignals(html: string): PageSignals {
@@ -154,9 +159,22 @@ export function extractPageSignals(html: string): PageSignals {
   const h1 = firstText("h1");
   const hasPasswordInput = byTag(doc, "input").some((el) => lowerAttr(el, "type") === "password");
   const links = byTag(doc, "a").flatMap((el) => attr(el, "href") ?? []);
+  const anchors = readPageAnchors(doc);
+  const base = byTag(doc, "base").find((el) => attr(el, "href") !== undefined);
   for (const el of byTag(doc, "script", "style", "template")) remove(el);
   const visibleText = text(byTag(doc, "body")).replace(/\s+/g, " ").trim();
-  return { canonicals, metaRobots, visibleText, jsonLd, title, h1, hasPasswordInput, links };
+  return {
+    canonicals,
+    metaRobots,
+    visibleText,
+    jsonLd,
+    title,
+    h1,
+    hasPasswordInput,
+    links,
+    anchors,
+    base: (base && attr(base, "href")) ?? null,
+  };
 }
 
 /** Directive tokens from meta robots or X-Robots-Tag values ("googlebot: noindex" too). */

@@ -244,6 +244,19 @@ describe("GET /api/clients/:id/report — outreach drafts are not reported as se
   });
 });
 
+describe("GET /api/clients/:clientId/search-readiness", () => {
+  it("is served, and only to an operator", async () => {
+    const app = await buildApiServer();
+    try {
+      const url = "/api/clients/not-a-uuid/search-readiness";
+      expect((await app.inject({ method: "GET", url })).statusCode).toBe(401);
+      expect((await app.inject({ method: "GET", url, headers: AUTH })).statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe("API error handler — fastify 5 passes `error` as unknown", () => {
   // Routes are added to a fresh, not-yet-ready instance so the shipping error
   // handler (not a test double) is what answers them.

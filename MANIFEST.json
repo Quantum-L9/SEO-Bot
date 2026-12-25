@@ -3000,6 +3000,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/api/search-readiness.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/api/security.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3603,6 +3612,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/intelligence/internal-link-signal.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/intelligence/lifecycle.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -4053,6 +4071,24 @@
       "source_of_generation": null
     },
     {
+      "path": "src/modules/web-vitals/internal-link-graph.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/web-vitals/link-graph-store.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/modules/web-vitals/markup.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -4261,6 +4297,15 @@
     },
     {
       "path": "src/services/scheduled-dataforseo.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/services/search-readiness.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -4549,6 +4594,15 @@
     },
     {
       "path": "tests/api/run-evidence.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/api/search-readiness.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5547,6 +5601,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/live/internal-links.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/live/migrations.live.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5827,6 +5890,15 @@
     },
     {
       "path": "tests/modules/discoverability/fake-site.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/modules/discoverability/internal-link-graph.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -6429,5 +6501,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "c82a61522a821891812622efd7f2ad0d05514acd283a8f452e3ac1a140460f1f"
+  "inventory_digest": "909e3f9974df6954c7d7c9210e672f865fa088cdb05a98998ce492690e08b384"
 }

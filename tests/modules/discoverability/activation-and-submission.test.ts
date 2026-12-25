@@ -87,6 +87,12 @@ vi.mock("../../../src/modules/web-vitals/transport-state-store.js", () => ({
   JobExecutionTransportStateStore: class {},
 }));
 
+const links = vi.hoisted(() => ({ recordLinkGraph: vi.fn(async () => null) }));
+vi.mock("../../../src/modules/web-vitals/link-graph-store.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/modules/web-vitals/link-graph-store.js")>()),
+  recordLinkGraph: links.recordLinkGraph,
+}));
+
 import { registerDiscoverabilityAeoHandlers } from "../../../src/modules/aeo-geo/discoverability-citations.js";
 import {
   registerDiscoverabilitySerpHandlers,
@@ -225,6 +231,21 @@ describe("per-client activation (clientConfig.discoverability.capabilities)", ()
     await handler(job("on", clientConfigWith({ verify: true })));
     expect(transport.verifyTransport).toHaveBeenCalledTimes(1);
     expect(transport.verifyTransport.mock.calls[0]?.[1]).toMatchObject({ clientId: "on" });
+  });
+
+  it("the verifier job keeps the link graph it read", async () => {
+    links.recordLinkGraph.mockClear();
+    await handlers.get("vitals:verify-discoverability")?.(
+      job("on", clientConfigWith({ verify: true })),
+    );
+    expect(links.recordLinkGraph.mock.calls).toEqual([
+      [
+        expect.anything(),
+        "on",
+        expect.objectContaining({ complete: true, orphans: [] }),
+        expect.any(String),
+      ],
+    ]);
   });
 });
 

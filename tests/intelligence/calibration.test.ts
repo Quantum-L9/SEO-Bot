@@ -38,6 +38,7 @@ vi.mock("../../src/core/logger.js", () => ({
 vi.mock("../../src/core/database/index.js", () => ({ getDb: () => ({}), schema: {} }));
 
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
+import { internalLinkExtractor } from "../../src/intelligence/internal-link-signal.js";
 import { buildOpportunities } from "../../src/intelligence/opportunity-scorer.js";
 import {
   citationRateExtractor,
@@ -135,6 +136,12 @@ const WORST_CASE: Record<string, () => (SignalCandidate | null)[]> = {
     ),
     pageExperienceExtractor.mapRow(
       { page_path: "/roofing", risk_level: "critical", total_pageviews: "100000" },
+      CLIENT,
+    ),
+  ],
+  internal_link_repair: () => [
+    internalLinkExtractor.mapRow(
+      { page: "/roofing/", edit: { fault: "too_deep", to: "/contact/" } },
       CLIENT,
     ),
   ],

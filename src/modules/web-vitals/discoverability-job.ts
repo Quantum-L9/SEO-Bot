@@ -35,6 +35,11 @@ import {
   type VerifierDeps,
   verifyDiscoverability,
 } from "./discoverability-verifier.js";
+import {
+  JobExecutionLinkGraphStore,
+  type LinkGraphStore,
+  recordLinkGraph,
+} from "./link-graph-store.js";
 import { type TransportDeps, type TransportReport, verifyTransport } from "./transport-checks.js";
 import { JobExecutionTransportStateStore } from "./transport-state-store.js";
 
@@ -217,6 +222,35 @@ export async function notifyTransportReport(
   });
 }
 
+/**
+ * Keeps the run's link graph. A graph that cannot be stored costs one
+ * observation; the verification outcome and its alerts still go out.
+ */
+export async function keepLinkGraph(
+  clientId: string,
+  report: DiscoverabilityReport,
+  store: LinkGraphStore = new JobExecutionLinkGraphStore(),
+): Promise<void> {
+  const { linkGraph: graph } = report;
+  try {
+    const change = await recordLinkGraph(store, clientId, graph, report.checkedAt);
+    logger.info(
+      {
+        clientId,
+        complete: graph.complete,
+        orphans: graph.orphans.length,
+        repairs: graph.repairs.length,
+        closed: change?.closed,
+        opened: change?.opened,
+      },
+      "Internal links read",
+    );
+  } catch (error) {
+    const err = error instanceof Error ? error.message : String(error);
+    logger.error({ clientId, err }, "Internal link graph could not be stored");
+  }
+}
+
 async function verifyClientDiscoverability(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId || !capabilityGate(job.data, "verify")) return;
@@ -230,6 +264,7 @@ async function verifyClientDiscoverability(job: Job): Promise<void> {
   const findings = outcome.status === "verified" ? outcome.report.findings.length : 1;
   logger.info({ clientId, status: outcome.status, findings }, "Discoverability verified");
   await notifyVerificationOutcome(clientDomain, outcome);
+  if (outcome.status === "verified") await keepLinkGraph(clientId, outcome.report);
 
   // Contract 1.2.0 and later: the transport checks ran inside the verifier, under their
   // contract ids and the contract's thresholds; they are not run twice.

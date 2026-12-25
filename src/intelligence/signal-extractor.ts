@@ -42,6 +42,10 @@ import {
   signalFingerprint,
 } from "./types.js";
 
+// ─── Extractors kept in files of their own ───────────────────────────────────
+
+import { internalLinkExtractor } from "./internal-link-signal.js";
+
 const logger = createModuleLogger("intelligence:signals");
 
 type Row = Record<string, unknown>;
@@ -1140,6 +1144,7 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   poorFieldVitalsExtractor,
   citationRateExtractor,
   competitorCitationExtractor,
+  internalLinkExtractor,
   prospectReadyExtractor,
   jobFailureExtractor,
   marketVisibilityExtractor,

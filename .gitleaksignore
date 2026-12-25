@@ -10,3 +10,5 @@ c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/services/search-submission.test.t
 c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/services/search-submission.test.ts:generic-api-key:181
 # Test fixture: fake DATABASE_URL with a placeholder password in a config test (replaced in 7c92154).
 c62041bdbb84ffeca17727535f0303c1fd0c1ce4:tests/core/config-discoverability.test.ts:l9-postgres-url-password:16
+# Test fixture: fake IndexNow key in the search-readiness test (replaced in the last commit of the same branch).
+5f8845feb377d99b0c547ed317b9412dd3cf5cd0:tests/api/search-readiness.test.ts:generic-api-key:40

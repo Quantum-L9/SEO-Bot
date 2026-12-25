@@ -69,6 +69,7 @@ const PLANE_ACTIONS = [
   "meta_title_update",
   "page_speed_optimization",
   "outreach_email_send",
+  "internal_link_add",
 ];
 
 /**
