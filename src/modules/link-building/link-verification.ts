@@ -21,10 +21,12 @@
  * adds is not seen, so `missing` is what the HTML says and not proof of absence.
  */
 
+import { normalizePageKey } from "../../intelligence/types.js";
 import { bareHost } from "../../services/client-host.js";
 import { guardedFetch, type OutboundPolicy } from "../../services/outbound-guard.js";
 import { isPathAllowed, parseRobots } from "../web-vitals/discoverability-parse.js";
 import { attr, byTag, parseHtml, text } from "../web-vitals/markup.js";
+import { strangersText } from "./prospect-qualification.js";
 
 export type LinkState = "live" | "wrong_target" | "missing" | "lost" | "unverifiable";
 
@@ -75,8 +77,6 @@ async function bodyWithin(response: Response, max: number): Promise<string | nul
   return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
-const pathKey = (url: URL) => url.pathname.replace(/(.)\/+$/, "$1");
-
 /** The best link to the client on a page: to the wanted page before any other. */
 function findLink(
   html: string,
@@ -85,6 +85,7 @@ function findLink(
   target: string | null,
 ) {
   const document = parseHtml(html);
+  const wanted = normalizePageKey(target);
   const baseHref = byTag(document, "base")
     .map((el) => attr(el, "href"))
     .find((href) => href !== undefined);
@@ -112,10 +113,11 @@ function findLink(
     const rel = (attr(el, "rel") ?? "").toLowerCase().split(/[\s,]+/);
     const link = {
       url,
-      anchor: text([el]).replace(/\s+/g, " ").trim().slice(0, 200),
+      anchor: strangersText(text([el]), 200) ?? "",
       rel: REL.filter((value) => rel.includes(value)),
     };
-    if (target === null || pathKey(url) === target) return { link, onTarget: true, noindex };
+    if (wanted === null || normalizePageKey(url.pathname) === wanted)
+      return { link, onTarget: true, noindex };
     other ??= link;
   }
   return { link: other, onTarget: false, noindex };
@@ -160,9 +162,12 @@ export async function readLink(
     );
   try {
     const robots = await get(new URL("/robots.txt", page).href);
-    // Google's reading of the standard: a server error means "do not crawl", and a
-    // missing file means that nothing is forbidden.
-    if (robots.status >= 500) return unknown("robots_unavailable");
+    // Google's reading of the standard: a server error or "too many requests" means
+    // "do not crawl", and a missing file means that nothing is forbidden.
+    if (robots.status >= 500 || robots.status === 429) {
+      await robots.body?.cancel();
+      return unknown("robots_unavailable");
+    }
     if (robots.ok) {
       const rules = await bodyWithin(robots, MAX_ROBOTS_BYTES);
       if (rules === null) return unknown("robots_unreadable");

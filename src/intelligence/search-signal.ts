@@ -95,7 +95,7 @@ function signal(
 
 /** The last window: its bounds, the pages in it, and how many of its days are stored. */
 const lastWindow = (clientId: string) => sql`
-  ${searchPagesCtes(clientId)},
+  ${searchPagesCtes(clientId, sql`site.last_day - ${SEARCH_WINDOW_DAYS - 1}::int`)},
   span AS (
     SELECT last_day AS window_end, last_day - ${SEARCH_WINDOW_DAYS - 1}::int AS window_start
     FROM site
@@ -203,7 +203,7 @@ export const searchClickDeclineExtractor: SignalExtractor = {
   // site is the control. When it fell too, the cause is a season, a holiday or Google,
   // and not this page.
   query: (clientId) => sql`
-    WITH ${searchPagesCtes(clientId)},
+    WITH ${searchPagesCtes(clientId, sql`site.last_day - ${2 * SEARCH_WINDOW_DAYS - 1}::int`)},
     span AS (
       SELECT last_day AS window_end,
              last_day - ${SEARCH_WINDOW_DAYS - 1}::int AS window_start,

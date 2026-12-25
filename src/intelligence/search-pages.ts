@@ -30,28 +30,32 @@ const BARE_DOMAIN = sql`lower(regexp_replace(
 /**
  * CTEs `site` (property, host, last stored day), `days` (every stored day with the
  * site's totals) and `page_days` (path, day, clicks, impressions, position weight).
+ *
+ * `since` is the first day to read, and may name `site.last_day`. It bounds the reading
+ * itself: a site has thousands of page rows a day, kept for good. Each part is read once
+ * (MATERIALIZED); inlined, the days were counted again for every page.
  */
-export const searchPagesCtes = (clientId: string): SQL => sql`
-  site AS (
+export const searchPagesCtes = (clientId: string, since: SQL): SQL => sql`
+  site AS MATERIALIZED (
     SELECT s.property, s.date AS last_day, ${BARE_DOMAIN} AS host
     FROM search_console_daily s JOIN clients c ON c.id = s.client_id
     WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'total'
     ORDER BY s.date DESC, s.fetched_at DESC
     LIMIT 1
   ),
-  days AS (
+  days AS MATERIALIZED (
     SELECT s.date, s.clicks, s.impressions
     FROM search_console_daily s JOIN site USING (property)
-    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'total'
+    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'total' AND s.date >= ${since}
   ),
-  page_days AS (
+  page_days AS MATERIALIZED (
     SELECT regexp_replace(reporting.path_from_url(s.key), '^(.+)/$', '\\1') AS path,
            s.date,
            sum(s.clicks) AS clicks,
            sum(s.impressions) AS impressions,
            sum(s.position * s.impressions) AS position_weight
     FROM search_console_daily s JOIN site USING (property)
-    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'page'
+    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'page' AND s.date >= ${since}
       AND lower(regexp_replace(s.key, '^https?://([^/:?#]+).*$', '\\1', 'i'))
           IN (site.host, 'www.' || site.host)
     GROUP BY 1, 2

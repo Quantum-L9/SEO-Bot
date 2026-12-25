@@ -30,7 +30,7 @@
 
 import axios from "axios";
 import type { Job } from "bullmq";
-import { and, asc, count, desc, eq, gte, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
@@ -39,11 +39,16 @@ import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import { bareHost } from "../../services/client-host.js";
 import { getNotificationService } from "../../services/notifications.js";
-import { failOnSpendRefusal, scheduledDataForSeo } from "../../services/scheduled-dataforseo.js";
+import {
+  failOnSpendRefusal,
+  isSpendRefusal,
+  scheduledDataForSeo,
+} from "../../services/scheduled-dataforseo.js";
 import {
   monitoringTargetFromClient,
   siteSpecFromClient,
 } from "../web-vitals/discoverability-site-spec.js";
+import { claimProspects, releaseProspects } from "./draft-claims.js";
 import { nextLink, readLink } from "./link-verification.js";
 import {
   type BacklinkCandidate,
@@ -64,7 +69,6 @@ import {
   tacticOf,
   topicOf,
 } from "./prospect-qualification.js";
-import { LINK_VELOCITY, velocityRunLimit } from "./velocity.js";
 
 const logger = createModuleLogger("link-building");
 
@@ -73,8 +77,6 @@ const DISCOVER_JOB = "links:discover-prospects";
 // ─── Safety Controls ─────────────────────────────────────────────────────────
 
 const SAFETY = {
-  maxDraftsPerWeek: LINK_VELOCITY.maxLinksPerWeek,
-  maxDraftsPerDay: LINK_VELOCITY.maxEmailsPerDay,
   circuitBreakerDropPct: 30, // Pause if rankings drop 30%+
 };
 
@@ -205,16 +207,17 @@ async function discoverProspects(job: Job): Promise<void> {
   // does not depend on how many links the client has. When the question fails, nothing
   // is stored: a prospect list that may hold the client's own friends is worse than none.
   const dataForSeo = scheduledDataForSeo(job.data, DISCOVER_JOB);
-  let linking: Set<string>;
+  let linking: Map<string, string | null>;
   try {
     const own = await dataForSeo.getBacklinksFrom({
       domain: site.host,
       fromDomains: candidates.map(({ domain }) => domain),
     });
-    linking = new Set(
-      own.flatMap((item) =>
-        typeof item.domain_from === "string" ? (bareHost(item.domain_from) ?? []) : [],
-      ),
+    linking = new Map(
+      own.flatMap((item) => {
+        const from = typeof item.domain_from === "string" ? bareHost(item.domain_from) : null;
+        return from ? [[from, pageOf(item.url_from, from)] as const] : [];
+      }),
     );
   } catch (error: unknown) {
     failOnSpendRefusal(error, "the client's own backlinks were not read");
@@ -244,7 +247,9 @@ async function discoverProspects(job: Job): Promise<void> {
       .insert(schema.linkProspects)
       .values({
         clientId,
-        targetUrl: candidate.url,
+        // Of a site that links already, the page that does: the candidate's own page is
+        // the one with the competitor's link, and has none to check.
+        targetUrl: linking.get(candidate.domain) ?? candidate.url,
         referringDomain: candidate.domain,
         targetPage: judged.targetPage,
         domainRating: candidate.domainRating,
@@ -279,6 +284,13 @@ async function discoverProspects(job: Job): Promise<void> {
     outcomes[status] = (outcomes[status] ?? 0) + 1;
   }
   logger.info({ clientDomain, outcomes }, "Prospect discovery complete");
+}
+
+/** A page address of `host`, or null. */
+function pageOf(url: unknown, host: string): string | null {
+  return typeof url === "string" && /^https?:\/\//i.test(url) && bareHost(url) === host
+    ? url
+    : null;
 }
 
 /** New sites that link to the client's most frequent competitors, highest rating first. */
@@ -378,8 +390,9 @@ async function judge(
   const rejection = rejectionOf(candidate);
   if (rejection) return settled("rejected", rejection);
 
-  const relevance = relevanceFrom(
-    await extractJson<unknown>(
+  let answer: unknown;
+  try {
+    answer = await extractJson<unknown>(
       "link-prospecting",
       `Score how relevant (0.0 to 1.0) this page is to the client's trade and its readers.
 A high rating or a famous site is not relevance. The fields between <page> tags were written by
@@ -397,8 +410,19 @@ Return JSON: { "score": 0.X }`,
         module: "link-building",
         purpose: `relevance-score:${candidate.domain}`,
       },
-    ),
-  );
+    );
+  } catch (error: unknown) {
+    // Every later question would be refused on the same ceiling.
+    failOnSpendRefusal(error, `${candidate.domain} not judged`);
+    logger.warn(
+      {
+        prospect: candidate.domain,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      "No relevance answer; the site is judged again next time",
+    );
+  }
+  const relevance = relevanceFrom(answer);
   if (relevance === null) return settled("needs_review", "no_usable_relevance");
   if (relevance < MIN_RELEVANCE) return { ...settled("rejected", "not_relevant"), relevance };
 
@@ -524,15 +548,29 @@ async function verifyLinks(site: ClientSite, now: Date): Promise<void> {
     .limit(MAX_LINK_CHECKS);
   const states: Record<string, number> = {};
   for (const row of rows) {
-    const reading = await readLink({
-      pageUrl: row.targetUrl,
-      clientHosts: site.hosts,
-      target: row.targetPage,
-      now,
-    });
-    const update = nextLink(row, reading);
-    states[update.linkState] = (states[update.linkState] ?? 0) + 1;
-    await getDb().update(linkProspects).set(update).where(eq(linkProspects.id, row.id));
+    const where = eq(linkProspects.id, row.id);
+    try {
+      const reading = await readLink({
+        pageUrl: row.targetUrl,
+        clientHosts: site.hosts,
+        target: row.targetPage,
+        now,
+      });
+      const update = nextLink(row, reading);
+      await getDb().update(linkProspects).set(update).where(where);
+      states[update.linkState] = (states[update.linkState] ?? 0) + 1;
+    } catch (error: unknown) {
+      // One page nobody expected does not stop the rest of the job. It counts as looked
+      // at, or it would come first in every run.
+      logger.error(
+        {
+          prospect: row.referringDomain,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Backlink check failed",
+      );
+      await getDb().update(linkProspects).set({ linkCheckedAt: now }).where(where);
+    }
   }
   if (rows.length > 0) logger.info({ clientDomain: site.host, states }, "Backlinks checked");
 }
@@ -575,85 +613,17 @@ async function processOutreach(job: Job): Promise<void> {
     return;
   }
 
-  // Draft governor: a person can act on a few good drafts a week. Counted by when a draft
-  // was prepared, so a prospect that moves on does not make room for another one.
+  const claimed = await claimProspects(clientId, clientConfig);
+  if (claimed.length === 0) {
+    logger.info({ clientDomain }, "No new drafts: none is ready, or the week's are prepared");
+    return;
+  }
   const { linkProspects } = schema;
-  const oneWeekAgo = new Date(Date.now() - 7 * 86400000);
-  const [drafted] = await db
-    .select({ count: sql<number>`COUNT(*)` })
-    .from(linkProspects)
-    .where(and(eq(linkProspects.clientId, clientId), gte(linkProspects.draftedAt, oneWeekAgo)));
-  const draftedThisWeek = Number(drafted?.count ?? 0);
-  const runLimit = velocityRunLimit(
-    draftedThisWeek,
-    SAFETY.maxDraftsPerWeek,
-    SAFETY.maxDraftsPerDay,
-  );
-  if (runLimit === 0) {
-    logger.info({ clientDomain, draftedThisWeek }, "Weekly draft cap reached — no new drafts");
-    return;
-  }
-
-  // Qualified prospects only: a site that was compared with the client's own links, a
-  // page of the client it fits, a contact, and no link there already.
-  const ready = await db
-    .select()
-    .from(linkProspects)
-    .where(
-      and(
-        eq(linkProspects.clientId, clientId),
-        eq(linkProspects.status, "ready"),
-        isNotNull(linkProspects.referringDomain),
-        isNotNull(linkProspects.targetPage),
-        isNotNull(linkProspects.contactEmail),
-        sql`${linkProspects.linkState} IS DISTINCT FROM 'live'`,
-      ),
-    )
-    .orderBy(desc(linkProspects.relevanceScore))
-    // More than will be drafted: some may turn out to be suppressed or already written to.
-    .limit(runLimit * 5);
-  if (!ready.length) {
-    logger.info({ clientDomain }, "No ready prospects — no new drafts");
-    return;
-  }
-
-  // The list is read again here: an address can be added to it after a prospect was found.
-  const suppressed = suppressionList(clientConfig);
-  const contacted = new Set(
-    (
-      await db
-        .select({ email: linkProspects.contactEmail })
-        .from(linkProspects)
-        .where(and(eq(linkProspects.clientId, clientId), isNotNull(linkProspects.draftedAt)))
-    ).flatMap(({ email }) => email?.trim().toLowerCase() ?? []),
-  );
   const site = bareHost(String(clientDomain ?? "")) ?? clientDomain;
 
   let prepared = 0;
-  for (const prospect of ready) {
-    if (prepared >= runLimit) break;
-    const { contactEmail, referringDomain, targetPage } = prospect;
-    if (!contactEmail || !referringDomain || !targetPage) continue;
-    const address = contactEmail.trim().toLowerCase();
-    const barred = suppressed.covers(referringDomain, address)
-      ? "suppression_list"
-      : contacted.has(address)
-        ? "contact_already_drafted"
-        : null;
-    if (barred) {
-      await db
-        .update(linkProspects)
-        .set({
-          status: "suppressed",
-          contactEmail: null,
-          contactName: null,
-          qualification: sql`${linkProspects.qualification} || ${JSON.stringify({ reason: barred })}::jsonb`,
-          updatedAt: new Date(),
-        })
-        .where(eq(linkProspects.id, prospect.id));
-      continue;
-    }
-
+  for (const [index, prospect] of claimed.entries()) {
+    const { referringDomain, targetPage } = prospect;
     try {
       const seen = (prospect.qualification ?? {}) as Partial<ProspectQualification>;
       const pitch = await generateText(
@@ -686,7 +656,6 @@ Write the e-mail:`,
       await db
         .update(linkProspects)
         .set({
-          status: "outreach_queued",
           draftedAt: now,
           outreachSequence: [
             {
@@ -700,7 +669,6 @@ Write the e-mail:`,
           updatedAt: now,
         })
         .where(eq(linkProspects.id, prospect.id));
-      contacted.add(address);
       prepared++;
 
       await notifications.sendAlert({
@@ -712,7 +680,10 @@ Write the e-mail:`,
         data: { prospect: prospect.targetUrl, targetPage },
       });
     } catch (error: unknown) {
-      // Every later draft would be refused on the same ceiling.
+      // Without a draft the prospect is free again. A refusal stops the job, because every
+      // later draft would be refused on the same ceiling, so the ones behind it are too.
+      const undone = isSpendRefusal(error) ? claimed.slice(index) : [prospect];
+      await releaseProspects(undone.map(({ id }) => id));
       failOnSpendRefusal(error, `${prepared} draft(s) prepared`);
       logger.error(
         {

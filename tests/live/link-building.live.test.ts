@@ -25,6 +25,8 @@ const world = vi.hoisted(() => ({
   alerts: [] as Array<{ message: string }>,
   mails: 0,
   prompts: [] as string[],
+  /** What the model throws. */
+  modelFails: null as Error | null,
   ledger: "",
 }));
 
@@ -53,7 +55,9 @@ vi.mock("axios", () => ({
       world.asked.push(`${client ? "own" : "rival"}:${task.target}`);
       if (client && world.ownFails) throw new Error("provider down");
       const items = client
-        ? world.own.filter((d) => task.filters[2].includes(d)).map((d) => ({ domain_from: d }))
+        ? world.own
+            .filter((d) => task.filters[2].includes(d))
+            .map((d) => ({ domain_from: d, url_from: `https://${d}/our-friends` }))
         : (world.backlinks[task.target] ?? []);
       return {
         data: {
@@ -72,10 +76,12 @@ vi.mock("../../src/build-intelligence/spend-ledger.js", async (importOriginal) =
 vi.mock("../../src/llm/module-calls.js", () => ({
   extractJson: async (_profile: string, prompt: string) => {
     world.prompts.push(prompt);
+    if (world.modelFails) throw world.modelFails;
     return world.score === undefined ? {} : { score: world.score };
   },
   generateText: async (_profile: string, _system: string, prompt: string) => {
     world.prompts.push(prompt);
+    if (world.modelFails) throw world.modelFails;
     return "Dear editor";
   },
 }));
@@ -171,18 +177,17 @@ describe.skipIf(skip)("a prospect, from discovery to a lost link", () => {
   });
   beforeEach(async () => {
     await wipe();
-    Object.assign(world, {
-      backlinks: {},
-      own: [],
-      ownFails: false,
-      score: 0.8,
-      hunter: {},
-      pages: new Map(),
-      asked: [],
-      alerts: [],
-      mails: 0,
-      prompts: [],
-    });
+    world.backlinks = {};
+    world.own = [];
+    world.ownFails = false;
+    world.score = 0.8;
+    world.hunter = {};
+    world.pages = new Map();
+    world.asked = [];
+    world.alerts = [];
+    world.mails = 0;
+    world.prompts = [];
+    world.modelFails = null;
     config = { discoverability: spec(["/", "/resin-identification-codes"]) };
     for (const id of [clientId, otherId])
       for (const [rival, times] of [
@@ -251,6 +256,36 @@ describe.skipIf(skip)("a prospect, from discovery to a lost link", () => {
     expect(await stored()).toHaveLength(4);
     expect(world.prompts).toHaveLength(calls);
     expect(world.asked.filter((ask) => ask.startsWith("hunter"))).toEqual([]);
+  });
+
+  it("checks a site that links already on the page that does", async () => {
+    world.backlinks["rival.example"] = [link("friend.example")];
+    world.own = ["friend.example"];
+    world.pages.set("friend.example/our-friends", '<a href="https://client.example/">x</a>');
+    await discover();
+    await discover();
+    expect(await stored()).toEqual([
+      expect.objectContaining({ status: "existing_link", link: "live" }),
+    ]);
+  });
+
+  it("goes on when the model's answer cannot be read, and asks again next time", async () => {
+    world.backlinks["rival.example"] = [link("a.example"), link("b.example")];
+    world.modelFails = new Error("not JSON");
+    await discover();
+    expect((await stored()).map((row) => row.status)).toEqual(["needs_review", "needs_review"]);
+    world.modelFails = null;
+    await discover();
+    expect((await stored()).map((row) => row.status)).toEqual(["needs_email", "needs_email"]);
+  });
+
+  it("stores a title that is cut in the middle of an emoji", async () => {
+    const title = `resin codes ${"x".repeat(287)}😀`;
+    world.backlinks["rival.example"] = [
+      link("good.example", { page_from_title: title, anchor: "a\u0000b" }),
+    ];
+    await discover();
+    expect(await stored()).toHaveLength(1);
   });
 
   it("stores nothing when it could not tell who links already", async () => {
@@ -331,6 +366,44 @@ describe.skipIf(skip)("a prospect, from discovery to a lost link", () => {
     expect(JSON.stringify(world.alerts)).not.toContain("@");
     // A draft is no link, and no rank.
     expect(all.map((row) => row.link)).toEqual([null, null, null, null]);
+  });
+
+  it("drafts once per prospect and keeps the cap when two runs meet", async () => {
+    const names = Array.from({ length: 9 }, (_, n) => `s${n}.example`);
+    world.backlinks["rival.example"] = names.map((name) => link(name));
+    for (const name of names) world.hunter[name] = { value: `x@${name}` };
+    await discover();
+    world.prompts = [];
+    await Promise.all([draft(), draft()]);
+    expect(world.prompts).toHaveLength(5);
+    expect(world.alerts).toHaveLength(5);
+  });
+
+  it("gives a prospect back when its draft failed, or its run stopped", async () => {
+    world.backlinks["rival.example"] = [link("good.example")];
+    world.hunter["good.example"] = { value: "e@good.example" };
+    await discover();
+    world.modelFails = new Error("timeout");
+    await draft();
+    expect((await stored())[0].status).toBe("ready");
+    await ctx.db.execute(sql`
+      UPDATE link_prospects SET status = 'outreach_queued', drafted_at = now() - interval '2 hours'
+    `);
+    world.modelFails = null;
+    await draft();
+    expect(world.alerts).toHaveLength(1);
+  });
+
+  it("does not draft for a site that already links to another page", async () => {
+    world.backlinks["rival.example"] = [link("good.example")];
+    world.hunter["good.example"] = { value: "e@good.example" };
+    world.pages.set("good.example/resources/resin", '<a href="https://client.example/">x</a>');
+    await discover();
+    await discover();
+    await draft();
+    expect(await stored()).toEqual([
+      expect.objectContaining({ status: "ready", link: "wrong_target" }),
+    ]);
   });
 
   it("never drafts for a row from before sites were compared", async () => {

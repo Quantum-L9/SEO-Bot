@@ -10,6 +10,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 type Row = Record<string, unknown>;
 
@@ -95,7 +96,7 @@ const field = (metrics: Record<string, unknown>) => ({
   },
 });
 const FIELD = field({ largest_contentful_paint: 2000, cumulative_layout_shift: "0.05" });
-const httpError = (status: number) => Object.assign(new Error("http"), { response: { status } });
+const httpError = (status: number) => withProps(new Error("http"), { response: { status } });
 const rowsOf = (source: string) => state.inserts.filter((row) => row.source === source);
 
 beforeEach(() => {
@@ -149,7 +150,7 @@ describe("what is stored", () => {
     ["a provider that failed", httpError(500), "failed", "http_500"],
     [
       "a provider that did not answer",
-      Object.assign(new Error("t"), { code: "ECONNABORTED" }),
+      withProps(new Error("t"), { code: "ECONNABORTED" }),
       "failed",
       "timeout",
     ],

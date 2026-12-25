@@ -67,15 +67,28 @@ export function parseRobots(text: string): ParsedRobots {
   return { groups, sitemaps };
 }
 
+/**
+ * Whether a robots.txt rule matches a path: `*` for any characters, `$` for the end.
+ *
+ * Walked from left to right. A rule made into a regular expression let whoever wrote the
+ * file stop this process for minutes with a line such as `/*a*a*a*a*Z$`.
+ */
 function patternMatches(pattern: string, path: string): boolean {
   if (pattern === "") return false;
   const anchored = pattern.endsWith("$");
-  const body = anchored ? pattern.slice(0, -1) : pattern;
-  const source = body
-    .split("*")
-    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-    .join(".*");
-  return new RegExp(`^${source}${anchored ? "$" : ""}`).test(path);
+  const [first = "", ...rest] = (anchored ? pattern.slice(0, -1) : pattern).split("*");
+  if (!path.startsWith(first)) return false;
+  const last = rest.pop();
+  if (last === undefined) return !anchored || path === first;
+  let at = first.length;
+  for (const part of rest) {
+    const found = path.indexOf(part, at);
+    if (found === -1) return false;
+    at = found + part.length;
+  }
+  return anchored
+    ? path.length - last.length >= at && path.endsWith(last)
+    : path.includes(last, at);
 }
 
 function groupFor(robots: ParsedRobots, userAgent: string): RobotsGroup | undefined {

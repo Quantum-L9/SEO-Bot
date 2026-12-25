@@ -26,7 +26,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
@@ -204,6 +204,20 @@ export function summarizeExperiment(input: {
       ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})${describeBasis(input.comparison)}`
       : "insufficient data";
 
+  // What people do in Google and on a page has many causes, and a release is one of them.
+  // These say what followed it and never that it was the reason (ADR-0028, decision 6).
+  if (isGrowthTarget(input.targetMetric) && input.verdict !== "inconclusive") {
+    const moved = {
+      improved: "improved",
+      declined: "got worse",
+      unchanged: "did not change noticeably",
+    }[input.verdict];
+    return (
+      `AFTER THE RELEASE: ${input.targetMetric} on ${input.entityId} ${moved}: ${numbers}. ` +
+      `What was expected: ${input.hypothesis} This followed the change; it does not prove the change caused it.`
+    );
+  }
+
   switch (input.verdict) {
     case "improved":
       return `CONFIRMED: ${input.hypothesis} ${input.targetMetric} on ${input.entityId} improved: ${numbers}.`;
@@ -233,6 +247,16 @@ function round(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+/** The windows as UTC text, for `timestamp` columns, which hold UTC. */
+export function utcWindows(windows: WindowSpec): Record<keyof WindowSpec, string> {
+  return {
+    baselineStart: windows.baselineStart.toISOString(),
+    baselineEnd: windows.baselineEnd.toISOString(),
+    measurementStart: windows.measurementStart.toISOString(),
+    measurementEnd: windows.measurementEnd.toISOString(),
+  };
+}
+
 // ─── Measurement queries ─────────────────────────────────────────────────────
 
 async function compareMetric(
@@ -259,6 +283,9 @@ async function compareMetric(
   // release is half of each and belongs to neither window. A row from before
   // `measured_on` covered the 24 hours before it was read and is one sample per day
   // too, however often the job ran.
+  // As UTC text: the driver writes a Date in the process's own time zone, and a
+  // `timestamp` column drops the offset that would say so.
+  const utc = utcWindows(windows);
   const expression = {
     serp_position: sql`
       SELECT
@@ -287,10 +314,10 @@ async function compareMetric(
         ORDER BY coalesce(measured_on, computed_at::date), measured_on NULLS LAST, computed_at DESC
       )
       SELECT
-        avg(exit_rate) FILTER (WHERE starts >= ${windows.baselineStart} AND starts < ${windows.baselineEnd} AND ends <= ${windows.baselineEnd}) AS baseline,
-        count(*)       FILTER (WHERE starts >= ${windows.baselineStart} AND starts < ${windows.baselineEnd} AND ends <= ${windows.baselineEnd}) AS baseline_samples,
-        avg(exit_rate) FILTER (WHERE starts >= ${windows.measurementStart} AND ends <= ${windows.measurementEnd}) AS measured,
-        count(*)       FILTER (WHERE starts >= ${windows.measurementStart} AND ends <= ${windows.measurementEnd}) AS measured_samples
+        avg(exit_rate) FILTER (WHERE starts >= ${utc.baselineStart} AND starts < ${utc.baselineEnd} AND ends <= ${utc.baselineEnd}) AS baseline,
+        count(*)       FILTER (WHERE starts >= ${utc.baselineStart} AND starts < ${utc.baselineEnd} AND ends <= ${utc.baselineEnd}) AS baseline_samples,
+        avg(exit_rate) FILTER (WHERE starts >= ${utc.measurementStart} AND ends <= ${utc.measurementEnd}) AS measured,
+        count(*)       FILTER (WHERE starts >= ${utc.measurementStart} AND ends <= ${utc.measurementEnd}) AS measured_samples
       FROM days
     `,
     // Only questions asked in both windows are compared: a rate over other questions
@@ -583,6 +610,8 @@ async function reopenUnreleasedActions(now: Date): Promise<void> {
   }
 }
 
+const MAX_JUDGED_PER_PASS = 100;
+
 /**
  * Measure every experiment whose window has closed.
  *
@@ -602,11 +631,16 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         lte(schema.intelligenceExperiments.measurementEnd, now),
       ),
     )
-    .limit(100);
+    // Oldest first, and more than one pass judges: some of these wait for their last days
+    // to arrive, and must not keep the ones behind them from being judged.
+    .orderBy(asc(schema.intelligenceExperiments.measurementEnd))
+    .limit(10 * MAX_JUDGED_PER_PASS);
 
   const measured: MeasuredExperiment[] = [];
 
+  let judged = 0;
   for (const experiment of due) {
+    if (judged >= MAX_JUDGED_PER_PASS) break;
     try {
       const metric = experiment.targetMetric as TargetMetric;
       const rules = METRIC_RULES[metric];
@@ -624,6 +658,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         !(await growthDataSettled(metric, experiment.clientId, windows, now))
       )
         continue;
+      judged++;
       const marketKey =
         metric === "serp_position" ? await marketOfDecision(experiment.decisionId) : null;
       const { clientId, entityId } = experiment;
