@@ -258,7 +258,11 @@ const FIXTURES: Record<string, Fixture> = {
       },
     ],
   },
-  "behavior:generate-insights": { hosts: [DEEPSEEK], reply: "report", rows: [page, page, page] },
+  "behavior:generate-insights": {
+    hosts: [DEEPSEEK],
+    reply: "report",
+    rows: ["/", "/a", "/b"].map((pagePath) => ({ ...page, pagePath })),
+  },
   "intel:synthesize-plans": {
     hosts: [DEEPSEEK],
     rows: [{ actionLogId: "a1", clientId: CLIENT, decisionId: "d1", evidenceSummary }],
