@@ -123,6 +123,17 @@ export const PLAN_TEMPLATES: Readonly<Partial<Record<OpportunityType, PlanTempla
     hypothesis: "A direct answer block raises the citation rate on this platform.",
     targetMetric: "aeo_citation_rate",
   },
+  // The page measured is the one that carries the new link: it is the page the
+  // release changes. Whether the links are right is read from the next live graph.
+  internal_link_repair: {
+    action: "internal_link_add",
+    module: "web-vitals",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis: "A useful next page to go to lowers the exit rate on the page that links to it.",
+    targetMetric: "page_exit_rate",
+  },
   link_outreach_batch: {
     action: "outreach_email_send",
     module: "link-building",

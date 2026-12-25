@@ -442,3 +442,26 @@ describe("executeSurpassPlans — GAP-07 (proposal records only)", () => {
     ]);
   });
 });
+
+describe("inferActionType", () => {
+  it("files an instruction by what it asks for, not by the page it names", async () => {
+    const { inferActionType } = await import("../../src/services/plan-executor.js");
+    for (const text of [
+      "Add an internal link to the content page",
+      "Build 3 contextual internal links from the FAQ to /pricing",
+      "- Include internal links to the schema guide",
+    ])
+      expect(inferActionType(text), text).toBe("internal_link_add");
+    expect(inferActionType("Rewrite the content and add internal links")).toBe(
+      "page_content_rewrite",
+    );
+    expect(inferActionType("Add internal links and rewrite the page content")).toBe(
+      "page_content_rewrite",
+    );
+    expect(inferActionType("Add a meta title that mentions internal links")).toBe(
+      "meta_title_update",
+    );
+    expect(inferActionType("Add FAQ content and internal links")).toBe("faq_content_update");
+    expect(inferActionType("Review internal link depth")).toBe("internal_link_add");
+  });
+});

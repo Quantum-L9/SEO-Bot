@@ -32,6 +32,7 @@ import { registerDashboard } from "./dashboard.js";
 import { registerImprovementProposalRoutes } from "./improvement-proposals.js";
 import { registerReportingRoutes } from "./reporting.js";
 import { registerOutcomeReportRoutes } from "./reports/outcome.js";
+import { registerSearchReadinessRoute } from "./search-readiness.js";
 import { registerApiSecurity } from "./security.js";
 
 const logger = createModuleLogger("api");
@@ -125,6 +126,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
   await registerImprovementProposalRoutes(app);
   await registerReportingRoutes(app);
   await registerOutcomeReportRoutes(app);
+  await registerSearchReadinessRoute(app);
 
   app.get("/health", async () => {
     const db = getDb();
