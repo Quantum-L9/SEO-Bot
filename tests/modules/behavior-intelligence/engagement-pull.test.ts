@@ -12,6 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 type Row = Record<string, unknown>;
 interface Posted {
@@ -54,13 +55,13 @@ vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
       ? { where: async () => [] }
       : table === schema.jobExecutions
         ? { where: () => ({ orderBy: async () => coverage() }) }
-        : Object.assign(Promise.resolve(state.clients), {
+        : withProps(Promise.resolve(state.clients), {
             where: () => ({ limit: async () => state.clients.slice(0, 1) }),
           });
   const insert = () => ({
     values: (row: Row) => {
       state.inserted.push(row);
-      return Object.assign(Promise.resolve(), { onConflictDoUpdate: async () => {} });
+      return withProps(Promise.resolve(), { onConflictDoUpdate: async () => {} });
     },
   });
   return {
@@ -347,6 +348,28 @@ describe("behavior:pull-engagement", () => {
       expect(state.inserted).toEqual([]);
     },
   );
+
+  it("reads the other days when one fails, and still fails", async () => {
+    state.covered = EARLIER.filter((day) => day !== "2026-12-18");
+    state.answers = [new Error("posthog down")];
+    await expect(run("behavior:pull-engagement")).rejects.toThrow(
+      "PostHog engagement query failed",
+    );
+    expect(coverageRecords()).toEqual([expect.objectContaining({ measuredOn: "2026-12-19" })]);
+  });
+
+  it("leaves out an address no page can have, and keeps the day", async () => {
+    state.answers = [
+      [
+        [`/${"x".repeat(600)}`, 1, 1, null, 0, 0],
+        ["/a\u0000b", 1, 1, null, 0, 0],
+        ["/services", 12, 9, null, 0, 0],
+      ],
+    ];
+    await run("behavior:pull-engagement");
+    expect(stored().map((row) => row.pagePath)).toEqual(["/services"]);
+    expect(coverageRecords()).toHaveLength(1);
+  });
 
   it("says so when a day has more pages than it read", async () => {
     state.answers = [Array.from({ length: 1001 }, (_, n) => [`/p${n}`, 1, 1, null, 0, 0])];

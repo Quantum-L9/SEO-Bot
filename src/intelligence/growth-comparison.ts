@@ -95,6 +95,16 @@ export function withinChance(
   return Math.abs(hitsA / ofA - hitsB / ofB) <= 1.645 * error;
 }
 
+/** The same for two counts over different numbers of days, each a Poisson count. */
+export function countWithinChance(
+  [countA, daysA]: readonly [number, number],
+  [countB, daysB]: readonly [number, number],
+): boolean {
+  if (daysA <= 0 || daysB <= 0) return true;
+  const error = Math.sqrt(countA / daysA ** 2 + countB / daysB ** 2);
+  return Math.abs(countA / daysA - countB / daysB) <= 1.645 * error;
+}
+
 type Row = Record<string, unknown>;
 const num = (value: unknown): number => {
   const parsed = Number(value ?? 0);
@@ -123,7 +133,7 @@ export async function growthDataSettled(
   if (metric === "verified_backlinks")
     return now.getTime() >= windows.measurementEnd.getTime() + 7 * DAY_MS;
   const row = await one(sql`
-    WITH ${searchPagesCtes(clientId)} SELECT last_day::text AS last_day FROM site
+    WITH ${searchPagesCtes(clientId, sql`site.last_day`)} SELECT last_day::text AS last_day FROM site
   `);
   return typeof row.last_day === "string" && row.last_day >= after.to;
 }
@@ -217,7 +227,7 @@ export async function compareGrowth(
   }
 
   const row = await one(sql`
-    WITH ${searchPagesCtes(clientId)},
+    WITH ${searchPagesCtes(clientId, sql`${before.from}::date`)},
     span AS (
       SELECT date, clicks, date <= ${before.to}::date AS before
       FROM days
@@ -281,6 +291,8 @@ export async function compareGrowth(
     samples,
     withTheSite
       ? `the rest of the site moved the same way (${(restChange * 100).toFixed(0)}%)`
-      : undefined,
+      : countWithinChance([clicks[0], samples[0]], [clicks[1], samples[1]])
+        ? "the difference is within what chance alone would give"
+        : undefined,
   );
 }

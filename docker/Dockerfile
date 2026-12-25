@@ -37,7 +37,7 @@ RUN npm run build \
 FROM node:22-alpine AS production
 WORKDIR /app
 
-RUN apk add --no-cache curl tini
+RUN apk upgrade --no-cache && apk add --no-cache curl tini
 
 COPY --from=workspace /app/packages ./packages
 COPY package.json package-lock.json ./
@@ -54,6 +54,11 @@ RUN test -f dist/index.js \
   && test -d drizzle \
   && mkdir -p /app/data/reports /app/data/assets /app/logs \
   && chown -R node:node /app
+
+# The service runs on node alone. npm, npx, corepack and yarn are build tools, and the packages
+# npm bundles carry vulnerabilities that the release scan refuses.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+  /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 
 USER node
 

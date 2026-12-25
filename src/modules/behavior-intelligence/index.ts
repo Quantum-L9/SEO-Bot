@@ -138,6 +138,8 @@ class PostHogClient {
 
 /** Days looked back for one that was never read: a failed or skipped run is made up for. */
 const CATCH_UP_DAYS = 7;
+/** What `page_engagement.page_path` holds. */
+const MAX_PATH_LENGTH = 500;
 
 async function pullEngagementData(job: Job): Promise<void> {
   const { clientId, clientDomain } = job.data;
@@ -176,7 +178,25 @@ async function pullEngagementData(job: Job): Promise<void> {
     { clientDomain, days: due.map(({ day }) => day) },
     "Pulling engagement data from PostHog",
   );
-  for (const day of due) await pullDay(posthog, scope, day, clientId, clientDomain);
+  // One bad day does not cost the others: each is stored or not on its own, and the job
+  // still fails so that the day is seen and read again.
+  let failure: unknown;
+  for (const day of due) {
+    try {
+      await pullDay(posthog, scope, day, clientId, clientDomain);
+    } catch (error: unknown) {
+      logger.error(
+        {
+          clientDomain,
+          day: day.day,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "Engagement day not stored",
+      );
+      failure ??= error;
+    }
+  }
+  if (failure !== undefined) throw failure;
 }
 
 /** Read one day whole, then store it. A query that fails stores nothing of the day. */
@@ -201,11 +221,18 @@ async function pullDay(
   // A page the session queries say nothing about has an unknown rate, not a rate
   // of 0: a stored 0 reads as "nobody ever leaves here".
   const rows: EngagementDayRow[] = [];
+  let unstorable = 0;
   for (const [page, pageviews, visitors, scroll, ctaClicks, formAttempts] of pages.slice(
     0,
     MAX_ROWS,
   )) {
     if (typeof page !== "string") continue;
+    // Anyone can ask a site for any address. One the column cannot hold is no page of
+    // the site, and must not take the whole day with it.
+    if (page.length > MAX_PATH_LENGTH || page.includes("\u0000")) {
+      unstorable++;
+      continue;
+    }
     const session = sessions.get(page);
     const sessionCount = measured(session?.[1]);
     rows.push({
@@ -233,6 +260,12 @@ async function pullDay(
     { measuredOn: day.day, readAt: new Date().toISOString(), pages: rows.length, truncated },
     rows,
   );
+  if (unstorable > 0) {
+    logger.warn(
+      { clientDomain, day: day.day, unstorable },
+      "Addresses too long to be pages left out",
+    );
+  }
   if (truncated) {
     logger.warn({ clientDomain, day: day.day, limit: MAX_ROWS }, "Engagement day cut at its limit");
   }

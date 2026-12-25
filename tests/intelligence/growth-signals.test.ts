@@ -17,7 +17,7 @@ vi.mock("../../src/core/database/index.js", () => ({ getDb: () => ({}), schema: 
 import { requiresSiteRelease } from "../../src/intelligence/action-effects.js";
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
 import { landingWithoutActionExtractor } from "../../src/intelligence/behavior-signal.js";
-import { withinChance } from "../../src/intelligence/growth-comparison.js";
+import { countWithinChance, withinChance } from "../../src/intelligence/growth-comparison.js";
 import { buildOpportunities } from "../../src/intelligence/opportunity-scorer.js";
 import { judgeComparison, summarizeExperiment } from "../../src/intelligence/outcome-attributor.js";
 import {
@@ -185,6 +185,32 @@ describe("the new remedies", () => {
         comparison,
       }),
     ).toContain("moved from 9.0 to 3.0");
+  });
+
+  it("say what followed a release and never that it was the cause", () => {
+    const comparison = {
+      baseline: 1,
+      measured: 2,
+      delta: 1,
+      sampleCountBaseline: 12,
+      sampleCountMeasured: 27,
+    };
+    for (const verdict of ["improved", "declined", "unchanged"] as const) {
+      const text = summarizeExperiment({
+        hypothesis: "h.",
+        targetMetric: "page_search_clicks",
+        entityId: "/a",
+        verdict,
+        comparison,
+      });
+      expect(text).toContain("does not prove the change caused it");
+      expect(text).not.toMatch(/CONFIRMED|REFUTED|NO EFFECT/);
+    }
+  });
+
+  it("tells chance from a difference in counts over windows of different length", () => {
+    expect(countWithinChance([32, 12], [54, 27])).toBe(true);
+    expect(countWithinChance([60, 12], [324, 27])).toBe(false);
   });
 
   it("tells chance from a difference", () => {

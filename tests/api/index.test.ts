@@ -20,6 +20,7 @@
 
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 // Shared, per-test queue of DB results + a record of every select() column arg.
 const dbState = vi.hoisted(() => ({ queue: [] as unknown[], selectArgs: [] as unknown[] }));
@@ -271,7 +272,7 @@ describe("API error handler — fastify 5 passes `error` as unknown", () => {
 
   it("keeps a 4xx error's status and message", async () => {
     const server = await appWithThrowingRoute(() =>
-      Object.assign(new Error("bad input"), { statusCode: 422 }),
+      withProps(new Error("bad input"), { statusCode: 422 }),
     );
     try {
       const res = await server.inject({ method: "GET", url: "/api/__throws", headers: AUTH });

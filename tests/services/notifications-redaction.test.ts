@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const logged = vi.hoisted(() => [] as Array<{ obj: unknown; msg?: string }>);
 const post = vi.hoisted(() => vi.fn());
@@ -27,7 +28,7 @@ describe("Telegram alerts keep the bot token out of logs", () => {
     const failure = new Error(
       "getaddrinfo ENOTFOUND https://api.telegram.org/bot123456:AA-secret_token/sendMessage",
     );
-    Object.assign(failure, {
+    withProps(failure, {
       config: { url: "https://api.telegram.org/bot123456:AA-secret_token/sendMessage" },
     });
     post.mockRejectedValueOnce(failure);
