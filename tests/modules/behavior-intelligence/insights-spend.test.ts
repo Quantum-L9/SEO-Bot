@@ -10,6 +10,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 const state = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
@@ -44,7 +45,7 @@ vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
   const insert = () => ({
     values: (row: Record<string, unknown>) => {
       if ("pagePath" in row) state.engagement.push(row);
-      return Object.assign(Promise.resolve(), { onConflictDoUpdate: async () => {} });
+      return withProps(Promise.resolve(), { onConflictDoUpdate: async () => {} });
     },
   });
   return {

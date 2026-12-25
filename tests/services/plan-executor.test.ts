@@ -164,7 +164,10 @@ const { axiosSpies, axiosRequest } = vi.hoisted(() => {
     },
   };
 });
-vi.mock("axios", () => ({ default: Object.assign(axiosRequest, axiosSpies) }));
+vi.mock("axios", async () => {
+  const { withProps } = await import("../support/with-props.js");
+  return { default: withProps(axiosRequest, axiosSpies) };
+});
 const fetchSpy = vi.fn().mockRejectedValue(new Error("no network in the plan-executor"));
 
 vi.mock("../../src/core/database/index.js", () => ({

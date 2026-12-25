@@ -16,6 +16,7 @@
 import { existsSync } from "node:fs";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 // The first test imports the whole of src/index.ts cold, which can pass Vitest's
 // default 5 s on a busy machine. Every assertion is unchanged.
@@ -201,7 +202,7 @@ describe("server boot with only the Infisical bootstrap", () => {
     );
     // Built at runtime so no credential-shaped literal is committed.
     const secret = ["vault", "value", "from", "env"].join("-");
-    const leaky = Object.assign(new Error(`connect failed: ${secret}`), { code: secret });
+    const leaky = withProps(new Error(`connect failed: ${secret}`), { code: secret });
     leaky.name = secret;
     expect(describeStartupError(leaky)).toBe("unexpected startup error");
   });

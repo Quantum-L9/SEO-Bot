@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 const state = vi.hoisted(() => ({
   rows: [] as unknown[],
@@ -45,7 +46,7 @@ vi.mock("../../../src/core/database/index.js", async () => {
   const insert = () => ({
     values: (value: Record<string, unknown>) => {
       state.inserted.push(value);
-      return Object.assign(Promise.resolve(), { onConflictDoUpdate: async () => {} });
+      return withProps(Promise.resolve(), { onConflictDoUpdate: async () => {} });
     },
   });
   return {

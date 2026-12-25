@@ -1,6 +1,6 @@
 {
   "name": "l9-seo-bot",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "type": "module",
   "description": "L9 Autonomous SEO Maintenance Bot with persistent router budgets and governed Graphiti memory",
   "main": "dist/index.js",

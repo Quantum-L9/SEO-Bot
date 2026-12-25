@@ -20,6 +20,7 @@ import {
 } from "@quantum-l9/bot-interop";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const post = vi.hoisted(() => vi.fn());
 vi.mock("axios", () => ({
@@ -97,7 +98,7 @@ function serpResponse(cost?: number) {
 }
 
 const transient = () =>
-  Object.assign(new Error("Service Unavailable"), {
+  withProps(new Error("Service Unavailable"), {
     isAxiosError: true,
     response: { status: 503, headers: {} },
   });

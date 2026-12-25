@@ -17,7 +17,10 @@ const { axiosSpies, axiosRequest } = vi.hoisted(() => {
     },
   };
 });
-vi.mock("axios", () => ({ default: Object.assign(axiosRequest, axiosSpies) }));
+vi.mock("axios", async () => {
+  const { withProps } = await import("../support/with-props.js");
+  return { default: withProps(axiosRequest, axiosSpies) };
+});
 
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),

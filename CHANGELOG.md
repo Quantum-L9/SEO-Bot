@@ -2,9 +2,19 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## 2.1.1 - 2026-12-25
+
+The first release that is deployed. The release scan refused 2.1.0, so 2.1.0 never ran on C2.
+
+### Fixed
+
+- The 18 findings of the release scan. Seventeen were tests that used `Object.assign`; they now define the properties, which cannot replace a prototype. The other was the improvement-proposals route: it returns its list, and the response stays the same JSON.
+- The version in `/health` and in build-intelligence artifacts is read from `package.json`.
+- The image no longer carries npm and the other build tools, one of which had a critical vulnerability, and takes the system's security updates.
+
 ## 2.1.0 - 2026-12-25
 
-The first tagged release, and the first that is deployed: on C2, at `seo-bot.quantumaipartners.com` (ADR-0027). It ships on the same bot-interop contract, 1.12.0, as Website-Bot 3.1.0.
+The first tagged release, prepared for C2 at `seo-bot.quantumaipartners.com` (ADR-0027). It ships on the same bot-interop contract, 1.12.0, as Website-Bot 3.1.0.
 
 ### Added
 
