@@ -81,7 +81,7 @@ function selectorsUsed(): string[] {
       if (token === "") continue;
       // Flags, runtime-resolved values, and anything past a pipe/redirect.
       if (token.startsWith("-") || token.includes("$")) continue;
-      if (["|", ">", "gzip", "pg_dumpall", "npm", "run", "migrate"].includes(token)) break;
+      if (["|", ">", "gzip", "pg_dumpall", "node"].includes(token)) break;
       selectors.push(token);
     }
   }
