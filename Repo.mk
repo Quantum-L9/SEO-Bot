@@ -59,6 +59,7 @@ REPO_TEST_FAST := \
 	tests/services/llm \
 	tests/llm \
 	tests/modules/answer-engine-port \
+	tests/modules/aeo-geo \
 	tests/intelligence/plan-synthesizer
 # Campaign 10 lane 2: discoverability verifier, submission adapters, config defaults.
 REPO_TEST_FAST += \

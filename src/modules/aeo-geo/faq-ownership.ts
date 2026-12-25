@@ -19,9 +19,7 @@
  *     it → it is reported unowned, never sent to an invented page;
  *   - answers are written from that route's verified facts only. Nothing asks
  *     for numbers, and an answer with a number no verified fact carries is
- *     dropped, as is a token answer (the build's FAQ coverage floor);
- *   - a citation check that could not observe the answer engine is
- *     `unobserved`, never a negative "not cited" result.
+ *     dropped, as is a token answer (the build's FAQ coverage floor).
  *
  * Everything here is deterministic and pure; index.ts does the I/O.
  * ═══════════════════════════════════════════════════════════════════════════════
@@ -35,67 +33,6 @@ import type {
 import { factNumbers, isFaqContractSection } from "../../build-intelligence/claim-grounding.js";
 import { informationCoverage, queryTerms } from "../../build-intelligence/content-duplication.js";
 import { FAQ_ANSWER_MIN_WORDS } from "../../build-intelligence/structured-content-faq.js";
-
-/* ── Citation observations ──────────────────────────────────────────────────── */
-
-/**
- * One citation check. `unobserved` means the engine was not observed (error,
- * no API for the platform): it says nothing about whether the client is cited,
- * so it is never stored or counted as a negative result.
- */
-export type CitationObservation =
-  | {
-      status: "observed";
-      platform: string;
-      query: string;
-      cited: boolean;
-      citedUrl: string | null;
-      competitorCited: string | null;
-      response: string;
-    }
-  | { status: "unobserved"; platform: string; query: string; reason: string };
-
-/** Classify an answer engine's citations for one client domain. */
-export function classifyCitations(
-  platform: string,
-  query: string,
-  clientDomain: string,
-  observation: { content: string; citations: string[] },
-): CitationObservation {
-  const domain = clientDomain.replace("www.", "");
-  const citedUrl = observation.citations.find((c) => c.includes(domain)) ?? null;
-  return {
-    status: "observed",
-    platform,
-    query,
-    cited: citedUrl !== null,
-    citedUrl,
-    competitorCited: observation.citations.find((c) => !c.includes(domain)) ?? null,
-    response: observation.content.slice(0, 500),
-  };
-}
-
-/** Totals of a citation run: unobserved checks are neither cited nor un-cited. */
-export function citationTotals(observations: readonly CitationObservation[]): {
-  observedCount: number;
-  citedCount: number;
-  unobservedCount: number;
-} {
-  const observed = observations.filter((o) => o.status === "observed");
-  return {
-    observedCount: observed.length,
-    citedCount: observed.filter((o) => o.status === "observed" && o.cited).length,
-    unobservedCount: observations.length - observed.length,
-  };
-}
-
-/** Fewest observed checks before an all-negative run raises a zero-citation alert. */
-export const ZERO_CITATION_ALERT_MIN_OBSERVED = 3;
-
-/** Whether a run is evidence that no checked query cites the client. */
-export function isZeroCitationResult(totals: ReturnType<typeof citationTotals>): boolean {
-  return totals.observedCount >= ZERO_CITATION_ALERT_MIN_OBSERVED && totals.citedCount === 0;
-}
 
 /* ── Route ownership ────────────────────────────────────────────────────────── */
 

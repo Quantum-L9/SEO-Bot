@@ -15,12 +15,13 @@
  *   that route's verified facts only — no invented numbers or data
  * - FAQPage schema markup generation for that route's URL
  * - Conversational query targeting
- * - Self-query feedback loop (checks if AI platforms cite the client); a check
- *   that could not observe the engine is "unobserved", never "not cited"
+ * - Self-query feedback loop (checks if an answer engine cites the client) over a
+ *   fixed question set; a check that could not observe the engine is
+ *   "unobserved", never "not cited"
  * - Monthly freshness updates
  *
  * Token Budget:
- * - checkCitations: ~500 fast tokens (classification only)
+ * - checkCitations: none (questions are read, citations are matched by rule)
  * - optimizeFaqs: ~6000 strategic tokens (monthly content generation)
  * ═══════════════════════════════════════════════════════════════════════════════
  */
@@ -31,22 +32,29 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
-import { extractJson, generateText } from "../../llm/module-calls.js";
+import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
+import {
+  bareHosts,
+  type CitationObservation,
+  type CitationParties,
+  citationTotals,
+  classifyCitations,
+  clientHosts,
+  isZeroCitationResult,
+} from "./citation-attribution.js";
+import { citationQuerySet } from "./citation-queries.js";
+import { citationRunEvidence, recordCitationRun } from "./citation-run-store.js";
 import { registerDiscoverabilityAeoHandlers } from "./discoverability-citations.js";
 
-// Route-owned FAQ optimization and citation classification (campaign 10).
+// Route-owned FAQ optimization (campaign 10).
 import {
   acceptFaqDrafts,
   assignQueriesToRoutes,
-  type CitationObservation,
-  citationTotals,
-  classifyCitations,
   FAQ_OPTIMIZATION_SYSTEM_PROMPT,
   faqDestination,
   faqOptimizationUserPrompt,
-  isZeroCitationResult,
   parseFaqReply,
 } from "./faq-ownership.js";
 
@@ -66,26 +74,26 @@ export type CitationCheckOutcome =
       unobservedCount: number;
     }
   | { status: "not_configured"; engine: "perplexity"; key: "PERPLEXITY_API_KEY" }
-  | { status: "skipped"; reason: "no_client" };
+  /**
+   * Nothing was asked: no client; no usable client host, so no citation could be
+   * attributed; or no declared query, content plan or keyword to ask about.
+   */
+  | { status: "skipped"; reason: "no_client" | "no_client_host" | "no_queries" };
 
 const logger = createModuleLogger("aeo-geo");
 
-// ─── Self-Query: Check if AI Platforms Cite the Client ───────────────────────
+// ─── Self-Query: Check if the Answer Engine Cites the Client ─────────────────
 
 async function checkAiCitation(
   query: string,
-  clientDomain: string,
-  platform: "perplexity" | "chatgpt_search",
+  parties: CitationParties,
 ): Promise<CitationObservation> {
-  if (platform !== "perplexity") {
-    // No observation API for this platform: nothing was measured.
-    return { status: "unobserved", platform, query, reason: "no observation API for platform" };
-  }
+  const platform = "perplexity";
   try {
     // Provider identity is legitimate here: the answer engine itself is the
     // measurement subject. The call is confined behind AnswerEngineObservationPort.
-    const observation = await getAnswerEnginePort("perplexity").observe(query);
-    return classifyCitations(platform, query, clientDomain, observation);
+    const observation = await getAnswerEnginePort(platform).observe(query);
+    return classifyCitations(platform, query, parties, observation);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
     logger.error({ platform, query, error: reason }, "Citation check failed; result unobserved");
@@ -94,7 +102,19 @@ async function checkAiCitation(
   }
 }
 
+/** The hosts this client was seen ranking against: the only ones that can be a rival. */
+async function loadRankedRivals(clientId: string): Promise<ReadonlySet<string>> {
+  const rows = await getDb()
+    .selectDistinct({ domain: schema.competitorSnapshots.competitorDomain })
+    .from(schema.competitorSnapshots)
+    .where(eq(schema.competitorSnapshots.clientId, clientId));
+  return bareHosts(rows.map((row) => row.domain));
+}
+
 // ─── Handler: Check Citations ────────────────────────────────────────────────
+
+/** Pause between two paid requests to the engine. */
+const REQUEST_SPACING_MS = 3000;
 
 async function checkCitations(job: Job): Promise<void> {
   await runCitationCheck(job);
@@ -112,40 +132,38 @@ export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> 
     return { status: "not_configured", engine: "perplexity", key: "PERPLEXITY_API_KEY" };
   }
 
-  const db = getDb();
-  const notifications = getNotificationService();
-
-  // Get target queries from client config
-  const targetQueries = clientConfig?.aeoQueries || [];
-
-  // If no explicit queries, generate them from keywords (fast LLM)
-  let queries = targetQueries;
-  if (!queries.length && clientConfig?.targetKeywords?.length) {
-    const keywordsStr = clientConfig.targetKeywords
-      .slice(0, 5)
-      .map((k: { keyword?: string }) => k.keyword)
-      .join(", ");
-    const generated = await extractJson<{ queries: string[] }>(
-      "aeo-content",
-      `Convert these SEO keywords into natural conversational questions that someone would ask an AI assistant.
-Keywords: ${keywordsStr}
-Industry: ${clientConfig.industry || "local service"}
-City: ${clientConfig.city || ""}
-
-Return JSON: { "queries": ["question 1", "question 2", ...] }
-Generate 3-5 questions.`,
-      { clientId, module: "aeo-geo", purpose: "generate-aeo-queries" },
-    );
-    queries = generated.queries || [];
+  // Everything a paid answer needs to be read against is settled before one is bought.
+  const ownHosts = clientHosts(clientDomain, clientConfig);
+  if (ownHosts.size === 0) {
+    logger.warn({ clientId, clientDomain }, "Client has no usable host; citation check not run");
+    return { status: "skipped", reason: "no_client_host" };
+  }
+  const plan = await loadContentPlan(artifactClientId(clientId, clientConfig));
+  const querySet = citationQuerySet(clientConfig, plan?.contract);
+  if (!querySet) {
+    logger.info({ clientDomain }, "No query to ask about the client; citation check not run");
+    return { status: "skipped", reason: "no_queries" };
   }
 
-  logger.info({ clientDomain, queryCount: queries.length }, "Checking AI citations");
+  const db = getDb();
+  const notifications = getNotificationService();
+  const parties: CitationParties = {
+    clientHosts: ownHosts,
+    rankedRivals: await loadRankedRivals(clientId),
+  };
+  const queries = querySet.queries.map(({ query }) => query);
+  const startedAt = new Date();
+
+  logger.info(
+    { clientDomain, queryCount: queries.length, basis: querySet.basis, querySet: querySet.digest },
+    "Checking AI citations",
+  );
 
   const observations: CitationObservation[] = [];
 
-  for (const query of queries.slice(0, 10)) {
-    // Check Perplexity
-    const result = await checkAiCitation(query, clientDomain, "perplexity");
+  for (const [index, query] of queries.entries()) {
+    if (index > 0) await new Promise((resolve) => setTimeout(resolve, REQUEST_SPACING_MS));
+    const result = await checkAiCitation(query, parties);
     observations.push(result);
 
     // Store only what was observed: an unobserved check is not "not cited".
@@ -159,9 +177,25 @@ Generate 3-5 questions.`,
         competitorCited: result.competitorCited,
       });
     }
+  }
 
-    // Rate limit
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+  // The results are already stored. Losing the evidence row must not fail the job:
+  // a retry would pay for every answer again and store each result twice.
+  try {
+    const evidence = citationRunEvidence({
+      engine: "perplexity",
+      site: clientDomain,
+      contentPlan: plan?.digest ?? null,
+      querySet,
+      observations,
+      checkedAt: new Date(),
+    });
+    await recordCitationRun(clientId, evidence, startedAt);
+  } catch (error: unknown) {
+    logger.error(
+      { clientId, error: error instanceof Error ? error.message : String(error) },
+      "Citation run evidence not recorded",
+    );
   }
 
   const totals = citationTotals(observations);
@@ -184,7 +218,7 @@ Generate 3-5 questions.`,
   if (isZeroCitationResult(totals)) {
     await notifications.sendAlert({
       title: `Zero AI Citations: ${clientDomain}`,
-      message: `Checked ${totalChecked} queries across AI platforms — none cited ${clientDomain}. FAQ optimization recommended.`,
+      message: `Checked ${totalChecked} queries on Perplexity — none cited ${clientDomain}. FAQ optimization recommended.`,
       severity: "warning",
       clientDomain,
       module: "aeo-geo",
@@ -225,7 +259,9 @@ function artifactClientId(clientId: string, clientConfig: unknown): string {
 }
 
 /** The client's latest sealed PageContentContract: the route-owned content plan. */
-async function loadContentPlan(clientId: string): Promise<PageContentContractV1 | undefined> {
+async function loadContentPlan(
+  clientId: string,
+): Promise<{ contract: PageContentContractV1; digest: string | null } | undefined> {
   const table = schema.buildIntelligenceArtifacts;
   const rows = await getDb()
     .select()
@@ -233,10 +269,13 @@ async function loadContentPlan(clientId: string): Promise<PageContentContractV1 
     .where(and(eq(table.clientId, clientId), eq(table.artifactType, "page_content_contract")))
     .orderBy(desc(table.producedAt))
     .limit(1);
-  const payload = (rows[0] as { payload?: unknown } | undefined)?.payload as
-    | PageContentContractV1
-    | undefined;
-  return Array.isArray(payload?.routes) ? payload : undefined;
+  const row = rows[0] as { payload?: unknown; payloadDigest?: unknown } | undefined;
+  const contract = row?.payload as PageContentContractV1 | undefined;
+  if (!contract || !Array.isArray(contract.routes)) return undefined;
+  return {
+    contract,
+    digest: typeof row?.payloadDigest === "string" ? row.payloadDigest : null,
+  };
 }
 
 async function optimizeFaqs(job: Job): Promise<void> {
@@ -268,7 +307,7 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
 
   const uncitedQueries = [...new Set(recentCitations.filter((c) => !c.cited).map((c) => c.query))];
   const citedQueries = [...new Set(recentCitations.filter((c) => c.cited).map((c) => c.query))];
-  const { assignments, unowned } = assignQueriesToRoutes(plan, uncitedQueries);
+  const { assignments, unowned } = assignQueriesToRoutes(plan.contract, uncitedQueries);
 
   logger.info(
     {

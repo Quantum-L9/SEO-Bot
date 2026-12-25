@@ -85,3 +85,35 @@ General modules may **not** directly call Perplexity or another answer-engine AP
 - The FAQ prompt asks for answers from the route's verified facts only and
   sets no statistic or data-point target. A draft with a number no verified
   fact states, or a token answer, is dropped and reported.
+
+## Amendment (2026-12-24, WB-SEO-AEO-GEO-01) — what counts as an observed citation
+
+- **Engine.** Perplexity ended support for Sonar Chat Completions on 2026-09-27
+  and the model this port asked for is gone from its documentation. The port now
+  asks the Agent API (`POST /v1/agent`, `effort: "fast"`, Perplexity's documented
+  replacement for `sonar`), with the same provider and key.
+- **Cited** means a `[n]` marker in the answer names a source the reply returned.
+  A source that was only retrieved is recorded, not counted.
+- **Unobserved** now includes a reply that failed or did not finish, has no
+  answer, returned no sources, or marks none of them. None of these is "not
+  cited". A run that observed nothing is stored as `failed`.
+- **The client** is matched by host against what it declares: its domain, its
+  site spec's origin and `aliases`, and the addresses it moved from, with or
+  without `www.`. A client address inside another site's URL is not a citation.
+- **A competitor** is a business the client was seen ranking against
+  (`competitor_snapshots`) that `domain-classification.ts` does not exclude as a
+  directory, publisher, social network or marketplace. Its host is stored, not
+  its URL. Every other source claims nothing.
+- **Questions** are read, never generated: the operator's `aeoQueries`, else the
+  sealed content plan's questions and primary queries, else the target keywords.
+  The last two are recorded as `inferred`. Runs whose question set has the same
+  digest are comparable.
+- **Evidence** of each run is an `aeo:check-citations:evidence` row in
+  `job_executions`: engine, model, question set, content plan, every source and
+  what it was taken for, unobserved reasons, and the cost the engine reported.
+- **Limits.** This observes an API. It is not proof of what a person sees in
+  Perplexity's app. ChatGPT Search, Gemini, Copilot, Claude Search and Google's
+  AI Overviews and AI Mode have no observation port and stay unobserved.
+- `aeo_citations` rows written before this amendment used substring matching and
+  questions that changed weekly. They are kept, and are not comparable with
+  later ones.

@@ -35,6 +35,8 @@ const db = vi.hoisted(() => ({
   inserts: [] as Array<{ table: string; values: Record<string, unknown> }>,
   /** `eq(column, value)` filters of the select being built, by column name. */
   filters: {} as Record<string, unknown>,
+  /** A table whose inserts are refused. */
+  failInsertsInto: null as string | null,
 }));
 // `eq` keeps its real behaviour and also records the filter, so a fixture row
 // that carries a `clientId` is returned only to a select that asked for it.
@@ -79,19 +81,20 @@ vi.mock("../../src/core/database/index.js", () => {
       },
     },
   );
+  // `from` runs before the `where` arguments are evaluated, so each select
+  // starts with its own empty filter record.
+  const from = (t: { __table: string }) => {
+    db.filters = {};
+    return query(t.__table, db.filters);
+  };
   return {
     schema,
     getDb: () => ({
-      select: () => ({
-        // `from` runs before the `where` arguments are evaluated, so each
-        // select starts with its own empty filter record.
-        from: (t: { __table: string }) => {
-          db.filters = {};
-          return query(t.__table, db.filters);
-        },
-      }),
+      select: () => ({ from }),
+      selectDistinct: () => ({ from }),
       insert: (t: { __table: string }) => ({
         values: async (values: Record<string, unknown>) => {
+          if (db.failInsertsInto === t.__table) throw new Error("insert refused");
           db.inserts.push({ table: t.__table, values });
         },
       }),
@@ -230,6 +233,7 @@ beforeEach(() => {
   db.rows = {};
   db.inserts = [];
   db.filters = {};
+  db.failInsertsInto = null;
   alerts.sent = [];
   engine.configured = true;
   engine.observe.mockReset();
@@ -421,44 +425,41 @@ describe("FAQ optimization never asks for invented numbers", () => {
 
 /* ── Unobserved is not a negative citation result ──────────────────────────── */
 
+const NORTHBEAM = { clientId: "c-1", clientDomain: "northbeam.example" };
+const stored = (table: string) =>
+  db.inserts.filter((insert) => insert.table === table).map((insert) => insert.values);
+const check = (data: Record<string, unknown>) => runCitationCheck(job(data));
+
 describe("citation checks distinguish unobserved from not cited", () => {
-  const queries = ["q one?", "q two?", "q three?"];
+  const clientConfig = { aeoQueries: ["q one?", "q two?", "q three?"] };
 
   it("an engine that cannot be observed stores no 'not cited' rows and raises no alert", async () => {
     engine.observe.mockRejectedValue(new Error("upstream 503"));
-    const outcome = await runCitationCheck(
-      job({
-        clientId: "c-1",
-        clientDomain: "northbeam.example",
-        clientConfig: { aeoQueries: queries },
-      }),
-    );
+    const outcome = await check({ ...NORTHBEAM, clientConfig });
     expect(outcome).toEqual({
       status: "checked",
       totalChecked: 0,
       citedCount: 0,
       unobservedCount: 3,
     });
-    expect(db.inserts).toEqual([]);
+    expect(stored("aeoCitations")).toEqual([]);
     expect(alerts.sent).toEqual([]);
+    // The blind run is visible as a failure, with its reason.
+    expect(stored("jobExecutions")).toEqual([
+      expect.objectContaining({ status: "failed", error: "nothing observed: upstream 503" }),
+    ]);
   });
 
   it("observed negatives are stored and do raise the zero-citation alert", async () => {
     engine.observe.mockResolvedValue({ content: "answer", citations: ["https://rival.example/a"] });
-    const outcome = await runCitationCheck(
-      job({
-        clientId: "c-1",
-        clientDomain: "northbeam.example",
-        clientConfig: { aeoQueries: queries },
-      }),
-    );
+    const outcome = await check({ ...NORTHBEAM, clientConfig });
     expect(outcome).toEqual({
       status: "checked",
       totalChecked: 3,
       citedCount: 0,
       unobservedCount: 0,
     });
-    expect(db.inserts.map((insert) => insert.values.cited)).toEqual([false, false, false]);
+    expect(stored("aeoCitations").map((row) => row.cited)).toEqual([false, false, false]);
     expect(alerts.sent).toHaveLength(1);
   });
 
@@ -467,18 +468,116 @@ describe("citation checks distinguish unobserved from not cited", () => {
       content: "answer",
       citations: ["https://www.northbeam.example/multi-state-payroll"],
     });
-    const outcome = await runCitationCheck(
-      job({
-        clientId: "c-1",
-        clientDomain: "www.northbeam.example",
-        clientConfig: { aeoQueries: ["q?"] },
-      }),
-    );
+    const outcome = await check({
+      clientId: "c-1",
+      clientDomain: "www.northbeam.example",
+      clientConfig: { aeoQueries: ["q?"] },
+    });
     expect(outcome).toEqual({
       status: "checked",
       totalChecked: 1,
       citedCount: 1,
       unobservedCount: 0,
+    });
+  });
+
+  it("losing the evidence row does not fail a run whose answers are already paid for", async () => {
+    engine.observe.mockResolvedValue({ content: "answer", citations: [] });
+    db.failInsertsInto = "jobExecutions";
+    await expect(check({ ...NORTHBEAM, clientConfig })).resolves.toMatchObject({ totalChecked: 3 });
+    expect(stored("aeoCitations")).toHaveLength(3);
+  });
+});
+
+/* ── What a check asks, whom it credits, and what it keeps ─────────────────── */
+
+describe("a citation check asks a fixed set and credits only declared parties", () => {
+  it("asks the content plan's own questions, with no LLM call, the same ones each run", async () => {
+    engine.observe.mockResolvedValue({ content: "answer", citations: [] });
+    db.rows.buildIntelligenceArtifacts = [{ payload: PAYROLL_PLAN, payloadDigest: "sha256:plan" }];
+    await check({ ...NORTHBEAM, clientConfig: {} });
+    const first = engine.observe.mock.calls.map(([query]) => query);
+    engine.observe.mockClear();
+    await check({ ...NORTHBEAM, clientConfig: {} });
+    expect(first.length).toBeGreaterThan(0);
+    expect(engine.observe.mock.calls.map(([query]) => query)).toEqual(first);
+    expect(llm.extractJson).not.toHaveBeenCalled();
+    expect(llm.generateText).not.toHaveBeenCalled();
+    const [one, two] = stored("jobExecutions").map(
+      (row) => row.metadata as { contentPlan: string; querySet: Record<string, unknown> },
+    );
+    expect(one).toMatchObject({
+      contentPlan: "sha256:plan",
+      querySet: { basis: "content_plan", provenance: "inferred" },
+    });
+    expect(two?.querySet.digest).toBe(one?.querySet.digest);
+  });
+
+  it("asks nothing when there is nothing to ask, or no host to credit", async () => {
+    expect(await check({ ...NORTHBEAM, clientConfig: {} })).toEqual({
+      status: "skipped",
+      reason: "no_queries",
+    });
+    expect(
+      await check({
+        clientId: "c-1",
+        clientDomain: "localhost",
+        clientConfig: { aeoQueries: ["q"] },
+      }),
+    ).toEqual({ status: "skipped", reason: "no_client_host" });
+    expect(engine.observe).not.toHaveBeenCalled();
+  });
+
+  it("stores a rival's host only when this client was seen ranking against it", async () => {
+    db.rows.competitorSnapshots = [
+      { clientId: "c-1", domain: "www.rival.example" },
+      { clientId: "c-2", domain: "someone-elses-rival.example" },
+    ];
+    const cite = (url: string) => ({ content: "answer", citations: [url] });
+    engine.observe
+      .mockResolvedValueOnce(cite("https://rival.example/pricing"))
+      .mockResolvedValueOnce(cite("https://someone-elses-rival.example/"))
+      .mockResolvedValueOnce(cite("https://www.yelp.com/biz/northbeam"));
+    await check({ ...NORTHBEAM, clientConfig: { aeoQueries: ["a?", "b?", "c?"] } });
+    expect(stored("aeoCitations").map((row) => row.competitorCited)).toEqual([
+      "rival.example",
+      null,
+      null,
+    ]);
+  });
+
+  it("reads another client's content plan for nobody", async () => {
+    db.rows.buildIntelligenceArtifacts = [{ clientId: "c-2", payload: PAYROLL_PLAN }];
+    expect(await check({ ...NORTHBEAM, clientConfig: {} })).toEqual({
+      status: "skipped",
+      reason: "no_queries",
+    });
+  });
+
+  it("keeps the model, the reported cost and every source with the run", async () => {
+    engine.observe.mockResolvedValue({
+      content: "answer",
+      citations: ["https://northbeam.example/a", "https://www.reddit.com/r/payroll"],
+      model: "engine-model",
+      costUsd: 0.004,
+    } as never);
+    await check({ ...NORTHBEAM, clientConfig: { aeoQueries: ["a?", "b?"] } });
+    const [row] = stored("jobExecutions");
+    expect(row).toMatchObject({ jobName: "aeo:check-citations:evidence", clientId: "c-1" });
+    expect(row?.metadata).toMatchObject({
+      surface: "api",
+      site: "northbeam.example",
+      reportedCostUsd: 0.008,
+      querySet: { basis: "declared", provenance: "declared" },
+      results: [
+        {
+          query: "a?",
+          cited: true,
+          model: "engine-model",
+          sources: [{ kind: "client" }, { host: "reddit.com", kind: "non_competitor" }],
+        },
+        { query: "b?" },
+      ],
     });
   });
 });
