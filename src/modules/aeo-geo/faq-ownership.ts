@@ -28,9 +28,15 @@
 import type {
   PageContentContractRoute,
   PageContentContractV1,
-  VerifiedBusinessFact,
+  StructuredContentRoute,
 } from "@quantum-l9/bot-interop";
-import { factNumbers, isFaqContractSection } from "../../build-intelligence/claim-grounding.js";
+import {
+  checkRouteGrounding,
+  containsForbiddenClaim,
+  factNumbers,
+  isFaqContractSection,
+  withoutVerifiedFactSentences,
+} from "../../build-intelligence/claim-grounding.js";
 import { informationCoverage, queryTerms } from "../../build-intelligence/content-duplication.js";
 import { FAQ_ANSWER_MIN_WORDS } from "../../build-intelligence/structured-content-faq.js";
 
@@ -153,18 +159,44 @@ function textNumbers(text: string): string[] {
 }
 
 /**
+ * Why the build would refuse this copy on this page, by the build's own claim rules:
+ * a claim no verified fact supports, or one the page's plan forbids. Null when it
+ * would not. Page-level rules (section length, required topics) say nothing about
+ * one answer and are not read here.
+ */
+function refusedClaim(draft: FaqDraft, route: PageContentContractRoute): string | null {
+  const copy: StructuredContentRoute = {
+    route_id: route.route_id,
+    path: route.path,
+    metadata: { title: "", description: "" },
+    sections: [],
+    faqs: [draft],
+    internal_links: [],
+    schema_content_inputs: {},
+  };
+  const unsupported = checkRouteGrounding(copy, route).unsupportedClaims[0];
+  if (unsupported) return unsupported;
+  const text = `${draft.question}\n${draft.answer}`;
+  const forbidden = route.forbidden_claims.find((claim) =>
+    containsForbiddenClaim(withoutVerifiedFactSentences(text, route.business_facts, claim), claim),
+  );
+  return forbidden ? `makes the forbidden claim "${forbidden}"` : null;
+}
+
+/**
  * Keep the drafts that a build would accept: a real question, an answer of at
- * least FAQ_ANSWER_MIN_WORDS words, and no number a verified fact does not
- * state. Each dropped draft is reported with its reason; nothing is rewritten.
+ * least FAQ_ANSWER_MIN_WORDS words, no number a verified fact does not state, and
+ * no claim the page's facts do not support or its plan forbids. Each dropped draft
+ * is reported with its reason; nothing is rewritten.
  */
 export function acceptFaqDrafts(
   drafts: unknown,
-  facts: readonly VerifiedBusinessFact[],
+  route: PageContentContractRoute,
 ): { accepted: FaqDraft[]; rejected: Array<{ question: string; reason: string }> } {
   const accepted: FaqDraft[] = [];
   const rejected: Array<{ question: string; reason: string }> = [];
   if (!Array.isArray(drafts)) return { accepted, rejected };
-  const grounded = factNumbers([...facts]);
+  const grounded = factNumbers(route.business_facts);
   for (const raw of drafts) {
     const item = raw as { question?: unknown; answer?: unknown };
     const question = typeof item?.question === "string" ? item.question.trim() : "";
@@ -183,6 +215,11 @@ export function acceptFaqDrafts(
         question,
         reason: `states ${invented.join(", ")}, which no verified fact states`,
       });
+      continue;
+    }
+    const refused = refusedClaim({ question, answer }, route);
+    if (refused) {
+      rejected.push({ question, reason: refused });
       continue;
     }
     accepted.push({ question, answer });

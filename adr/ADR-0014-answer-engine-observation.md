@@ -117,3 +117,18 @@ General modules may **not** directly call Perplexity or another answer-engine AP
 - `aeo_citations` rows written before this amendment used substring matching and
   questions that changed weekly. They are kept, and are not comparable with
   later ones.
+
+### From an un-cited question to a measured site change
+
+- `aeo:optimize-faqs` reads the newest check of each question in the last 30 days,
+  counted from the client's first recorded run. A question cited since is no gap.
+- For a page that owns such questions it stores one `faq_content_add` row in
+  `action_log`: proposal only, `pending_approval`, with the exact questions and
+  answers and the ids of the checks it rests on. A draft the build's own claim
+  rules would refuse is dropped. A page with an open proposal gets no second one.
+- From there it is the release loop of ADR-0021. Website-Bot receives the checks as
+  `evidence_refs` of kind `answer_engine_observation`; the contract is unchanged.
+- Such a release is judged by the client's citation rate on that engine or not at
+  all. It stays unmeasured until the comparison reads only questions asked in both
+  windows, leaves out checks older than the first recorded run, and can judge a
+  rise from 0.

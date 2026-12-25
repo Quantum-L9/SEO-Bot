@@ -13,7 +13,8 @@
  * - FAQ optimization for AI citation on the route that owns each query's
  *   information need (the client's sealed PageContentContract), answered from
  *   that route's verified facts only — no invented numbers or data
- * - FAQPage schema markup generation for that route's URL
+ * - One site-change proposal per such route, for the operator to accept; the
+ *   FAQPage markup is Website-Bot's, compiled from the questions the page shows
  * - Conversational query targeting
  * - Self-query feedback loop (checks if an answer engine cites the client) over a
  *   fixed question set; a check that could not observe the engine is
@@ -32,6 +33,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
+import { normalizePageKey } from "../../intelligence/types.js";
 import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
 import { getAnswerEnginePort } from "./answer-engine-port.js";
@@ -57,6 +59,12 @@ import {
   faqOptimizationUserPrompt,
   parseFaqReply,
 } from "./faq-ownership.js";
+import {
+  latestObservations,
+  openFaqProposalPages,
+  proposedFaqText,
+  recordFaqProposal,
+} from "./faq-proposal.js";
 
 /**
  * What one citation-check run did. `not_configured` is the typed result when
@@ -233,6 +241,18 @@ export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> 
 /** Most routes one monthly run writes FAQs for (one strategic call each). */
 const FAQ_OPTIMIZATION_MAX_ROUTES = 3;
 
+/** What the run did for one owning route. */
+export interface FaqRouteOutcome {
+  route_id: string;
+  page_url: string;
+  accepted: number;
+  rejected: number;
+  /** The proposal now waiting for the operator, or null when none was recorded. */
+  proposal_id: string | null;
+  /** The page already has a proposal no release has carried out: nothing was written. */
+  already_proposed?: true;
+}
+
 /** What one FAQ optimization run did. */
 export type FaqOptimizationOutcome =
   | { status: "skipped"; reason: "no_client" }
@@ -242,7 +262,7 @@ export type FaqOptimizationOutcome =
   | { status: "nothing_owned"; unowned: string[] }
   | {
       status: "optimized";
-      routes: Array<{ route_id: string; page_url: string; accepted: number; rejected: number }>;
+      routes: FaqRouteOutcome[];
       unowned: string[];
     };
 
@@ -286,7 +306,6 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return { status: "skipped", reason: "no_client" };
 
-  const db = getDb();
   const notifications = getNotificationService();
 
   const plan = await loadContentPlan(artifactClientId(clientId, clientConfig));
@@ -295,18 +314,11 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
     return { status: "no_content_plan" };
   }
 
-  // Observed citation results only: rows are written for observed checks.
-  const recentCitations = (
-    await db
-      .select()
-      .from(schema.aeoCitations)
-      .where(eq(schema.aeoCitations.clientId, clientId))
-      .orderBy(desc(schema.aeoCitations.checkedAt))
-      .limit(20)
-  ).filter((row) => typeof (row as { query?: unknown }).query === "string");
-
-  const uncitedQueries = [...new Set(recentCitations.filter((c) => !c.cited).map((c) => c.query))];
-  const citedQueries = [...new Set(recentCitations.filter((c) => c.cited).map((c) => c.query))];
+  // What the engine last showed for each query: a query cited since is no longer a gap.
+  const platform = "perplexity";
+  const observed = await latestObservations(clientId, platform, new Date());
+  const uncitedQueries = observed.filter((c) => !c.cited).map((c) => c.query);
+  const citedQueries = observed.filter((c) => c.cited).map((c) => c.query);
   const { assignments, unowned } = assignQueriesToRoutes(plan.contract, uncitedQueries);
 
   logger.info(
@@ -321,8 +333,25 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
   );
   if (assignments.length === 0) return { status: "nothing_owned", unowned };
 
-  const results: Extract<FaqOptimizationOutcome, { status: "optimized" }>["routes"] = [];
-  for (const { route, queries } of assignments.slice(0, FAQ_OPTIMIZATION_MAX_ROUTES)) {
+  const results: FaqRouteOutcome[] = [];
+  const alreadyProposed = (page_url: string, route_id: string): FaqRouteOutcome => ({
+    route_id,
+    page_url,
+    accepted: 0,
+    rejected: 0,
+    proposal_id: null,
+    already_proposed: true,
+  });
+  const openPages = await openFaqProposalPages(clientId);
+  // A page that waits for its release costs no call, and takes no other page's turn.
+  const waiting = assignments.filter(({ route }) =>
+    openPages.has(normalizePageKey(route.path) ?? route.path),
+  );
+  for (const { route } of waiting) {
+    results.push(alreadyProposed(faqDestination(clientDomain, route), route.route_id));
+  }
+  const open = assignments.filter((assignment) => !waiting.includes(assignment));
+  for (const { route, queries } of open.slice(0, FAQ_OPTIMIZATION_MAX_ROUTES)) {
     // Strategic LLM, monthly only, from this route's verified facts.
     const reply = await generateText(
       "aeo-content",
@@ -335,53 +364,45 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
       }),
       { clientId, module: "aeo-geo", purpose: `faq-optimization:${route.route_id}` },
     );
-    const { accepted, rejected } = acceptFaqDrafts(parseFaqReply(reply), route.business_facts);
+    const { accepted, rejected } = acceptFaqDrafts(parseFaqReply(reply), route);
     const pageUrl = faqDestination(clientDomain, route);
-    results.push({
-      route_id: route.route_id,
-      page_url: pageUrl,
-      accepted: accepted.length,
-      rejected: rejected.length,
-    });
     if (rejected.length > 0) {
       logger.warn({ clientDomain, routeId: route.route_id, rejected }, "FAQ drafts rejected");
     }
-    if (accepted.length === 0) continue;
-
-    await db.insert(schema.faqOptimizations).values({
-      clientId,
-      pageUrl,
-      questions: accepted.map((faq) => ({
-        ...faq,
-        route_id: route.route_id,
-        provenance: { kind: "uncited_query", queries },
-      })),
-      schemaInjected: false,
-    });
-
-    const schemaMarkup = {
-      "@context": "https://schema.org",
-      "@type": "FAQPage",
-      mainEntity: accepted.map((faq) => ({
-        "@type": "Question",
-        name: faq.question,
-        acceptedAnswer: { "@type": "Answer", text: faq.answer },
-      })),
+    const { included } = proposedFaqText(accepted);
+    const outcome: FaqRouteOutcome = {
+      route_id: route.route_id,
+      page_url: pageUrl,
+      accepted: included.length,
+      rejected: rejected.length + accepted.length - included.length,
+      proposal_id: null,
     };
+    if (included.length === 0) {
+      results.push(outcome);
+      continue;
+    }
+
+    const proposalId = await recordFaqProposal({
+      clientId,
+      routeId: route.route_id,
+      pageUrl,
+      platform,
+      drafts: included,
+      observations: observed.filter((c) => queries.includes(c.query)),
+    });
+    if (!proposalId) {
+      results.push(alreadyProposed(pageUrl, route.route_id));
+      continue;
+    }
+    results.push({ ...outcome, proposal_id: proposalId });
 
     await notifications.sendAlert({
-      title: `FAQ Optimization Ready: ${clientDomain}${route.path}`,
-      message: `Generated ${accepted.length} FAQ entries for ${pageUrl} from its verified facts. Schema markup ready for injection.`,
+      title: `FAQ proposal waiting: ${clientDomain}${route.path}`,
+      message: `Wrote ${included.length} FAQ entries for ${pageUrl} from its verified facts. The proposal waits for your approval; the site changes only when a Website-Bot release ships it.`,
       severity: "info",
       clientDomain,
       module: "aeo-geo",
-      data: {
-        routeId: route.route_id,
-        pageUrl,
-        faqCount: accepted.length,
-        rejected,
-        schemaMarkup: `${JSON.stringify(schemaMarkup, null, 2).slice(0, 500)}...`,
-      },
+      data: { routeId: route.route_id, pageUrl, faqCount: included.length, rejected, proposalId },
     });
   }
 

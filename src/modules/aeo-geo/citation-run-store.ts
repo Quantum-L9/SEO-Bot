@@ -14,11 +14,24 @@
  * what each cited source was taken for, what could not be observed, and the cost.
  */
 
+import { type SQL, sql } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import type { CitationObservation } from "./citation-attribution.js";
 import type { CitationQuerySet } from "./citation-queries.js";
 
 export const CITATION_RUN_JOB = "aeo:check-citations:evidence";
+
+/**
+ * SQL: when this client's first recorded run started, or NULL when it has none.
+ *
+ * `aeo_citations` rows older than that were matched by substring, over questions
+ * that changed weekly (ADR-0014, amendment of 2026-12-24). They are kept, but they
+ * are not comparable with later ones, so no trend, verdict or proposal may mix the two.
+ */
+export function firstCitationRunSql(clientId: string): SQL {
+  return sql`(SELECT min(started_at) FROM job_executions
+    WHERE client_id = ${clientId}::uuid AND job_name = ${CITATION_RUN_JOB})`;
+}
 
 export interface CitationRunEvidence {
   kind: "citation_run";

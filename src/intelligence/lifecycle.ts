@@ -507,16 +507,28 @@ interface MeasurementPlan {
   readonly hypothesis: string;
 }
 
+/** Whether a record asks to be judged by an answer engine (`metadata.measurement`). */
+function judgedByAnswerEngine(metadata: unknown): boolean {
+  const { measurement } = (metadata ?? {}) as { measurement?: unknown };
+  return (measurement as { metric?: unknown } | null | undefined)?.metric === "aeo_citation_rate";
+}
+
 /**
  * What a proposal-only record can be judged by, read from its own metadata.
  *
- * The keyword comes first because a surpass plan exists to win one: its ranking
+ * A record written because an answer engine did not cite the site is judged by that
+ * engine or not at all: a position or an exit rate says nothing about it. It stays
+ * unmeasured until the citation comparison reads only questions asked both before
+ * and after the release (ADR-0014).
+ *
+ * Otherwise the keyword comes first because a surpass plan exists to win one: its ranking
  * is the claim under test. The page's exit rate is the fallback for a record
  * that names only a URL. Null when it names neither. The hypothesis names the
  * action and not its description: that text is model-written, and a hypothesis is
  * quoted into governed memory.
  */
 export function measurementFromProposal(action: string, metadata: unknown): MeasurementPlan | null {
+  if (judgedByAnswerEngine(metadata)) return null;
   const { keyword, clientUrl } = (metadata ?? {}) as { keyword?: unknown; clientUrl?: unknown };
   if (typeof keyword === "string" && keyword.trim() !== "") {
     return {

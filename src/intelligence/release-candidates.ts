@@ -139,6 +139,9 @@ function selectedOptionText(row: ProposalRow): string | undefined {
   return [id, text(chosen?.label), text(chosen?.description)].filter(Boolean).join(": ");
 }
 
+/** The contract holds 20 references; two are kept for the other kinds. */
+const MAX_OBSERVATION_REFS = 18;
+
 function evidenceRefs(
   metadata: Record<string, unknown>,
   createdAt: Date,
@@ -147,6 +150,15 @@ function evidenceRefs(
   const gapAnalysis = text(metadata.gapAnalysisId);
   if (gapAnalysis && isUtcInstant(metadata.gapAnalysedAt)) {
     refs.push({ kind: "gap_analysis", id: gapAnalysis, observed_at: metadata.gapAnalysedAt });
+  }
+  // The citation checks behind an FAQ proposal, one reference each.
+  const observations = Array.isArray(metadata.observations) ? metadata.observations : [];
+  for (const observation of observations.slice(0, MAX_OBSERVATION_REFS)) {
+    const { id, observedAt } = (observation ?? {}) as { id?: unknown; observedAt?: unknown };
+    const check = text(id);
+    if (check && isUtcInstant(observedAt)) {
+      refs.push({ kind: "answer_engine_observation", id: check, observed_at: observedAt });
+    }
   }
   // The run that scored the opportunity wrote this row, so the row dates it.
   const opportunity = text(metadata.opportunity_fingerprint);
