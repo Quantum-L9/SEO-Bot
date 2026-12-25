@@ -225,6 +225,16 @@ function round(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+/** The windows as UTC text, for `timestamp` columns, which hold UTC. */
+export function utcWindows(windows: WindowSpec): Record<keyof WindowSpec, string> {
+  return {
+    baselineStart: windows.baselineStart.toISOString(),
+    baselineEnd: windows.baselineEnd.toISOString(),
+    measurementStart: windows.measurementStart.toISOString(),
+    measurementEnd: windows.measurementEnd.toISOString(),
+  };
+}
+
 // ─── Measurement queries ─────────────────────────────────────────────────────
 
 async function compareMetric(
@@ -251,6 +261,9 @@ async function compareMetric(
   // release is half of each and belongs to neither window. A row from before
   // `measured_on` covered the 24 hours before it was read and is one sample per day
   // too, however often the job ran.
+  // As UTC text: the driver writes a Date in the process's own time zone, and a
+  // `timestamp` column drops the offset that would say so.
+  const utc = utcWindows(windows);
   const expression = {
     serp_position: sql`
       SELECT
@@ -279,10 +292,10 @@ async function compareMetric(
         ORDER BY coalesce(measured_on, computed_at::date), measured_on NULLS LAST, computed_at DESC
       )
       SELECT
-        avg(exit_rate) FILTER (WHERE starts >= ${windows.baselineStart} AND starts < ${windows.baselineEnd} AND ends <= ${windows.baselineEnd}) AS baseline,
-        count(*)       FILTER (WHERE starts >= ${windows.baselineStart} AND starts < ${windows.baselineEnd} AND ends <= ${windows.baselineEnd}) AS baseline_samples,
-        avg(exit_rate) FILTER (WHERE starts >= ${windows.measurementStart} AND ends <= ${windows.measurementEnd}) AS measured,
-        count(*)       FILTER (WHERE starts >= ${windows.measurementStart} AND ends <= ${windows.measurementEnd}) AS measured_samples
+        avg(exit_rate) FILTER (WHERE starts >= ${utc.baselineStart} AND starts < ${utc.baselineEnd} AND ends <= ${utc.baselineEnd}) AS baseline,
+        count(*)       FILTER (WHERE starts >= ${utc.baselineStart} AND starts < ${utc.baselineEnd} AND ends <= ${utc.baselineEnd}) AS baseline_samples,
+        avg(exit_rate) FILTER (WHERE starts >= ${utc.measurementStart} AND ends <= ${utc.measurementEnd}) AS measured,
+        count(*)       FILTER (WHERE starts >= ${utc.measurementStart} AND ends <= ${utc.measurementEnd}) AS measured_samples
       FROM days
     `,
     // Only questions asked in both windows are compared: a rate over other questions
