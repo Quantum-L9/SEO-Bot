@@ -12,6 +12,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 type Row = Record<string, unknown>;
 interface Posted {
@@ -40,7 +41,7 @@ vi.mock("../../../src/core/database/index.js", async (importOriginal) => {
   const from = (table: unknown) =>
     table === schema.webVitals
       ? { where: async () => [] }
-      : Object.assign(Promise.resolve(state.clients), {
+      : withProps(Promise.resolve(state.clients), {
           where: () => ({ limit: async () => state.clients.slice(0, 1) }),
         });
   return {

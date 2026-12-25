@@ -27,6 +27,7 @@
 
 import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const CLIENT = "3f1b0c4e-8a2d-4f6b-9c1e-2a7d5b3e9f04";
 const CLIENT_CONFIG = { targetKeywords: [{ keyword: "roofing austin" }] };
@@ -234,7 +235,7 @@ function rowsFor(table: string): Record<string, unknown>[] {
 
 /** Run one rung and return everything it touched. */
 async function runStage(settings: Partial<typeof rollout>): Promise<Ledger> {
-  Object.assign(rollout, settings);
+  withProps(rollout, settings);
   seed();
   const summary = await runClientTriage(CLIENT, "cron", scheduler);
   return {

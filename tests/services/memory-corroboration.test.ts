@@ -11,6 +11,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const DAY = 86_400_000;
 const CLIENT = "3f1b0c4e-8a2d-4f6b-9c1e-2a7d5b3e9f04";
@@ -51,7 +52,7 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
       from: (table: unknown) => ({
         where: () => {
           const rows = table === schema.actionOutcomes ? state.outcomes : [];
-          return Object.assign(Promise.resolve(rows), { limit: async () => rows });
+          return withProps(Promise.resolve(rows), { limit: async () => rows });
         },
       }),
     }),

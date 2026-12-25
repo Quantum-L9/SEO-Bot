@@ -5,6 +5,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const post = vi.hoisted(() => vi.fn());
 vi.mock("axios", () => ({
@@ -17,7 +18,7 @@ vi.mock("axios", () => ({
   },
 }));
 const axiosError = (message: string, extras: Record<string, unknown> = {}) =>
-  Object.assign(new Error(message), { isAxiosError: true, ...extras });
+  withProps(new Error(message), { isAxiosError: true, ...extras });
 /** The validated env config the client reads; hoisted so assertions can cite it. */
 const config = vi.hoisted(() => ({
   DATAFORSEO_LOGIN: "login",
@@ -711,7 +712,7 @@ describe('DataForSeoClient.getRankings: a failed task is not "not ranking"', () 
 describe("DataForSeoClient.getDofollowBacklinks", () => {
   it("makes one paid attempt and never retries", async () => {
     post.mockRejectedValue(
-      Object.assign(new Error("reset"), { isAxiosError: true, code: "ECONNRESET" }),
+      withProps(new Error("reset"), { isAxiosError: true, code: "ECONNRESET" }),
     );
     await expect(
       new DataForSeoClient(() => Promise.resolve()).getDofollowBacklinks({

@@ -143,6 +143,7 @@ export async function registerImprovementProposalRoutes(
       // The last row read, skipped or not: the next page starts after it.
       ...(rows.length > limit && last ? { next_cursor: encodeCursor(listPositionOf(last)) } : {}),
     };
-    return reply.send(list);
+    // Returned, not written to the reply: Fastify serializes an object to JSON.
+    return list;
   });
 }
