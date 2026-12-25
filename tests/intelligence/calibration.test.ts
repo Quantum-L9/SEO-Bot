@@ -38,8 +38,13 @@ vi.mock("../../src/core/logger.js", () => ({
 vi.mock("../../src/core/database/index.js", () => ({ getDb: () => ({}), schema: {} }));
 
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
+import { landingWithoutActionExtractor } from "../../src/intelligence/behavior-signal.js";
 import { internalLinkExtractor } from "../../src/intelligence/internal-link-signal.js";
 import { buildOpportunities } from "../../src/intelligence/opportunity-scorer.js";
+import {
+  searchCtrGapExtractor,
+  searchNearPageOneExtractor,
+} from "../../src/intelligence/search-signal.js";
 import {
   citationRateExtractor,
   competitorCitationExtractor,
@@ -198,6 +203,43 @@ WORST_CASE.service_area_visibility = () => [
 WORST_CASE.keyword_page_mismatch = () => [
   rankingPageExtractor.mapRow(
     { ...AUSTIN, urls: Array(3).fill("https://client.example/blog") },
+    CLIENT,
+  ),
+];
+
+const WINDOW = { window_start: "2026-11-24", window_end: "2026-12-21" };
+WORST_CASE.search_snippet_improvement = () => [
+  searchCtrGapExtractor.mapRow(
+    {
+      ...WINDOW,
+      path: "/roofing",
+      clicks: "4",
+      impressions: "90000",
+      position: "2.4",
+      ctr: "0.00004",
+      peer_ctr: "0.12",
+      peer_pages: "9",
+    },
+    CLIENT,
+  ),
+];
+// The weaker of the two signals that can form it alone.
+WORST_CASE.search_page_improvement = () => [
+  searchNearPageOneExtractor.mapRow(
+    { ...WINDOW, path: "/roofing", clicks: "9", impressions: "40000", position: "11.2" },
+    CLIENT,
+  ),
+];
+WORST_CASE.landing_action_improvement = () => [
+  landingWithoutActionExtractor.mapRow(
+    {
+      ...WINDOW,
+      page_path: "/roofing",
+      sessions: "9000",
+      acted: "1",
+      peer_sessions: "9000",
+      peer_acted: "900",
+    },
     CLIENT,
   ),
 ];

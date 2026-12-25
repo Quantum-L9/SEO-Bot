@@ -5,10 +5,11 @@
  */
 
 /**
- * Search measurement jobs. Zero tokens, client scoped, shipped disabled in the
- * scheduler registry, and each a no-op for a client whose capability is off:
- *   - `serp:pull-search-console` (free): capability `search_performance`;
- *   - `links:snapshot-referring-domains` (PAID): capability `referring_domains`.
+ * Search measurement jobs. Zero tokens, client scoped, and each a no-op for a client
+ * whose capability is off:
+ *   - `serp:pull-search-console` (free, scheduled): capability `search_performance`;
+ *   - `links:snapshot-referring-domains` (PAID, shipped disabled in the scheduler
+ *     registry): capability `referring_domains`.
  */
 
 import type { Job } from "bullmq";

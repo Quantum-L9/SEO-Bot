@@ -249,9 +249,11 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     enabled: false,
   },
   // ── Search measurement (src/modules/search-measurement) ──────────────────
-  // Both ship DISABLED, and each run proceeds only for a client whose
-  // clientConfig.discoverability.capabilities switch is true: search_performance
-  // (free) and referring_domains (paid, spend-gated). The snapshot runs on Sunday so it
+  // Each run proceeds only for a client whose clientConfig.discoverability.capabilities
+  // switch is exactly true: search_performance (free) and referring_domains (paid,
+  // spend-gated). Both switches are off when absent. The Search Console job is
+  // scheduled, so turning a client on is a setting and not a code change (operator
+  // decision 2026-12-25). The paid snapshot stays DISABLED. It runs on Sunday so it
   // lands inside the ISO week the Monday outcome report closes.
   {
     name: "serp:pull-search-console",
@@ -260,7 +262,7 @@ const JOB_DEFINITIONS: JobDefinition[] = [
     handler: "pullSearchConsole",
     clientScoped: true,
     tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0, cooldownMinutes: 0 },
-    enabled: false,
+    enabled: true,
   },
   {
     name: "links:snapshot-referring-domains",

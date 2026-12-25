@@ -22,7 +22,9 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { describeLandingSignal } from "./behavior-signal.js";
 import { describeLinkEdit } from "./internal-link-signal.js";
+import { describeSearchSignal } from "./search-signal.js";
 import {
   type OpportunityType,
   opportunityFingerprint,
@@ -161,6 +163,33 @@ const OPPORTUNITY_SHAPES: Readonly<Record<OpportunityType, OpportunityShape>> = 
         .map((signal) => `${signal.entityId} ranks with ${String(signal.evidence.ranking_page)}`)
         .join("; ")}.`,
   },
+  search_snippet_improvement: {
+    impact: 5,
+    effort: 1,
+    risk: 1,
+    title: "Seen in Google, rarely clicked",
+    describe: (signals, target) =>
+      `${target ?? "A page"}: rewrite the title and description so they say what the page answers. ` +
+      `Do not promise what the page does not hold. ${signals.map(describeSearchSignal).join(" ")}`,
+  },
+  search_page_improvement: {
+    impact: 6,
+    effort: 3,
+    risk: 2,
+    title: "Page with search demand it does not win",
+    describe: (signals, target) =>
+      `${target ?? "A page"}: answer the search better with facts the business can confirm. ` +
+      `${signals.map(describeSearchSignal).join(" ")}`,
+  },
+  landing_action_improvement: {
+    impact: 6,
+    effort: 2,
+    risk: 2,
+    title: "Visitors from Google arrive and do nothing",
+    describe: (signals, target) =>
+      `${target ?? "A page"}: give these visitors a clear next step that fits what they came for. ` +
+      `${signals.map(describeLandingSignal).join(" ")}`,
+  },
   geographic_claim_review: {
     impact: 5,
     effort: 1,
@@ -276,6 +305,10 @@ export const GROUPING_RULES: readonly GroupingRule[] = [
   { opportunityType: "service_area_visibility", requires: ["market_visibility_gap"] },
   { opportunityType: "service_area_visibility", requires: ["local_competitor_advantage"] },
   { opportunityType: "geographic_claim_review", requires: ["undeclared_place_keyword"] },
+  { opportunityType: "search_snippet_improvement", requires: ["search_ctr_gap"] },
+  { opportunityType: "search_page_improvement", requires: ["search_click_decline"] },
+  { opportunityType: "search_page_improvement", requires: ["search_near_page_one"] },
+  { opportunityType: "landing_action_improvement", requires: ["landing_without_action"] },
 ];
 
 export function classifyGroup(signals: readonly SignalCandidate[]): OpportunityType | null {

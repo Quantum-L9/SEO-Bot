@@ -56,6 +56,9 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 > ADR-0027 (accepted 2026-12-24): production runs on C2, deployed by l9-deploy from a release tag. PostHog is
 > the hosted service. The spending limits are in `.l9/deployment.yaml`.
 
+> ADR-0028 (accepted 2026-12-25): [findings from search and behavior](ADR-0028-growth-findings-and-their-limits.md)
+> compare a client with itself, and a verdict is withheld while another explanation stands.
+
 > ADR-0025 (accepted 2026-12-24): findings about a declared place propose better
 > existing pages, never a page per place, and are judged in that place.
 
