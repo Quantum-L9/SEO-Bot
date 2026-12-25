@@ -32,6 +32,15 @@ import {
   storedLocationName,
   storedMarketKey,
 } from "../services/search-markets.js";
+import {
+  buildGrowthSections,
+  changeLines,
+  engagementLines,
+  funnelLines,
+  type GrowthInput,
+  type GrowthSections,
+  linkLines,
+} from "./growth-report.js";
 
 export const OUTCOME_REPORT_SCHEMA = "l9.seo-bot.outcome-report.v1" as const;
 
@@ -117,6 +126,10 @@ export interface SearchConsoleObservations {
   property: string;
   /** Every stored day of the comparison windows (see searchWindows). */
   totals: SearchConsoleTotal[];
+  /** The last pull failed, and none succeeded since: its error. */
+  lastFailure?: { at: string; error: string } | null;
+  /** Stored days as long as a pull reads: rows past that are missing. */
+  cutDays?: number;
   /** Summed over the current window. */
   topPages: SearchConsoleKeyTotal[];
   topQueries: SearchConsoleKeyTotal[];
@@ -150,6 +163,7 @@ export interface OutcomeReportInput {
   leadAttempts: LeadAttemptsReading;
   searchConsole: SearchConsoleObservations | SectionUnavailable;
   referringDomains: ReferringDomainObservations | SectionUnavailable;
+  growth: Pick<GrowthInput, "engagement" | "links" | "changes">;
 }
 
 // ─── Output ──────────────────────────────────────────────────────────────────
@@ -271,7 +285,7 @@ export interface LeadAttemptsOutcome {
   host: string;
 }
 
-export interface OutcomeReport {
+export interface OutcomeReport extends GrowthSections {
   schema: typeof OUTCOME_REPORT_SCHEMA;
   client: { id: string; canonicalClientId: string | null; name: string; domain: string };
   period: { from: string; to: string };
@@ -697,14 +711,20 @@ function searchConsoleSection(input: OutcomeReportInput): OutcomeReport["searchC
   if ("unavailable" in reading) {
     return unavailableSection(source, enabled || reading.retry ? reading : off);
   }
-  const { property, totals, topPages, topQueries } = reading;
+  const { property, totals, topPages, topQueries, lastFailure, cutDays } = reading;
+  // Google being late and a pull being refused look the same in the stored days.
+  const failure = lastFailure
+    ? `The last pull failed on ${lastFailure.at.slice(0, 10)}: ${lastFailure.error}`
+    : null;
   const lastDay = lastSearchDay(totals, input.period);
   if (lastDay === null) {
     return unavailableSection(
       source,
       enabled
         ? {
-            unavailable: `no finalized Search Console day is stored for ${property} in this period. Google finalizes data 2-3 days late.`,
+            unavailable:
+              `no finalized Search Console day is stored for ${property} in this period. ` +
+              (failure ?? "Google finalizes data 2-3 days late."),
             retry: false,
           }
         : off,
@@ -724,7 +744,11 @@ function searchConsoleSection(input: OutcomeReportInput): OutcomeReport["searchC
     note:
       `Covers the latest ${windowDays} finalized days, ${current.from} to ${current.to}, ${comparison}. ` +
       "Google finalizes data 2-3 days late and omits days without data. Days are Pacific Time. " +
-      "Page and query rows need not add up to the totals.",
+      "Page and query rows need not add up to the totals." +
+      (cutDays
+        ? ` ${cutDays} stored days are longer than a pull reads; their quietest rows are missing.`
+        : "") +
+      (failure ? ` ${failure}` : ""),
     data: {
       property,
       windowDays,
@@ -849,6 +873,11 @@ export function buildOutcomeReport(input: OutcomeReportInput): OutcomeReport {
     referringDomains: referringDomainsSection(input),
     leads: leadsSection(input),
     spend: spendSection(input),
+    ...buildGrowthSections({
+      period: input.period,
+      leadAttempts: input.leadAttempts,
+      ...input.growth,
+    }),
   };
 }
 
@@ -1000,6 +1029,23 @@ export function renderOutcomeReportMarkdown(report: OutcomeReport): string {
   lines.push(...sectionHeader("Lead form submit attempts", report.leads));
   if (report.leads.data)
     lines.push(`Lead form submit attempts: ${report.leads.data.formSubmitAttempts}.`, "");
+
+  // A snapshot stored before these sections existed has none of them.
+  const growth: Array<[string, ReportSection<unknown> | undefined, () => string[]]> = [
+    [
+      "What visitors did",
+      report.engagement,
+      () => engagementLines(report.engagement.data as never),
+    ],
+    ["From visit to lead", report.funnel, () => funnelLines(report.funnel.data as never)],
+    ["Links from other sites", report.links, () => linkLines(report.links.data as never)],
+    ["Changes and what they did", report.changes, () => changeLines(report.changes.data as never)],
+  ];
+  for (const [title, section, body] of growth) {
+    if (!section) continue;
+    lines.push(...sectionHeader(title, section));
+    if (section.data) lines.push(...body());
+  }
 
   lines.push(...sectionHeader("SEO-Bot spend", report.spend));
   const sp = report.spend.data;

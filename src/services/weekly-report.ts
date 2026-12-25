@@ -6,7 +6,10 @@
 
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * L9 SEO Bot - Weekly Report Generator
+ * L9 SEO Bot - Weekly Report Generator (not in use: no job calls it)
+ *
+ * The weekly e-mail that is sent is `src/reporting/outcome-email.ts`. This one is kept
+ * and is not to be scheduled as it is.
  *
  * Generates and delivers comprehensive weekly SEO reports:
  * - TO: Domain owner (per-client config)
@@ -246,7 +249,8 @@ export async function collectWeeklyData(clientId: string): Promise<WeeklyReportD
     linkBuilding: {
       prospectsDiscovered: prospects.length,
       outreachDrafted: prospects.filter((p) => p.status === "outreach_queued").length,
-      linksAcquired: prospects.filter((p) => p.status === "link_acquired").length,
+      // Seen on the other site's page, never inferred from what became of a draft.
+      linksAcquired: prospects.filter((p) => p.linkState === "live").length,
       pendingResponses: prospects.filter((p) => p.status === "awaiting_response").length,
     },
     aeo: {

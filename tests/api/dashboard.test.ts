@@ -108,6 +108,55 @@ describe("dashboard render call sites escape hostile DB values (GAP-008)", () =>
     await app.close();
   });
 
+  it("shows what visitors did per page and which links were seen, hostile text escaped", async () => {
+    const day = (measuredOn: string, over = {}) => ({
+      pagePath: `/roofing${XSS}`,
+      measuredOn,
+      period: measuredOn,
+      computedAt: new Date(),
+      totalPageviews: 10,
+      sessions: 10,
+      exits: 8,
+      exitsAfterAction: 3,
+      ctaClicks: 2,
+      formAttempts: 1,
+      exitRate: 0.8,
+      bounceRate: null,
+      avgTimeOnPage: null,
+      avgScrollDepth: null,
+      landings: [],
+      ...over,
+    });
+    dbResults.queue = [
+      [{ id: "c1", name: "Acme", domain: "acme.example", industry: "roofing" }],
+      [], // rankings
+      [], // actions
+      [day("2026-12-18"), day("2026-12-19")],
+      [], // coverage
+      [
+        {
+          site: XSS,
+          page: "https://x.example/",
+          targetPage: "/roofing",
+          status: "outreach_queued",
+          state: "live",
+          evidence: { rel: ["nofollow"] },
+          firstSeen: new Date("2026-12-01"),
+          lastSeen: new Date("2026-12-15"),
+          checkedAt: new Date("2026-12-15"),
+          draftedAt: null,
+        },
+      ],
+    ];
+    const { body } = await app.inject({ method: "GET", url: "/dashboard/c1" });
+    expect(body).not.toContain(XSS);
+    // One page on two days is one row, and 6 of 20 visits left after acting.
+    expect(body.match(/\/roofing&lt;script/g)).toHaveLength(1);
+    expect(body).toContain("<td>50%</td>");
+    expect(body).toContain("nofollow");
+    expect(body).toContain("1 outreach draft(s) prepared; SEO-Bot sends none");
+  });
+
   it("escapes a hostile client name in the document <title> (the audited bypass)", async () => {
     // /dashboard/:id sequence: client, rankings, actions, engagement.
     dbResults.queue = [

@@ -139,10 +139,10 @@ curl http://localhost:3100/health
 - Safety: velocity governor, DR gate, circuit breaker
 
 ### Module 5: Behavior Intelligence (PostHog)
-- Daily engagement data pull (zero tokens)
-- Page performance scoring (time × scroll depth)
+- Daily engagement data pull, one complete UTC day at a time (zero tokens)
+- Page performance scoring (length of visit × scroll depth)
 - Dead-end detection (high exit rate pages)
-- Conversion path identification
+- Visits and actions by channel and device
 - Weekly strategic insights (LLM, Fridays only)
 - Cross-portfolio benchmarking
 
@@ -150,18 +150,14 @@ curl http://localhost:3100/health
 
 ## Client Site Integration
 
-Add this snippet to your Astro site's `<head>`:
+A site compiled by Website-Bot carries its own analytics client
+(Website-Bot ADR-0026, amendment 1). Add nothing to it.
 
-```html
-<!-- See client-snippets/posthog-tracking.html for the full snippet -->
-```
+It sends pageviews, scroll depth, CTA clicks, form submit attempts and Core Web Vitals, by the names in
+`packages/bot-interop/src/posthog-events.ts`. It records no session and captures no other click.
 
-This captures:
-- Page views with timing
-- Scroll depth
-- Core Web Vitals (LCP, INP, CLS, FCP, TTFB)
-- Click events
-- Form submissions
+`client-snippets/posthog-tracking.html` is from before that and is for no compiled site. It turns on
+autocapture and session recording, which this system does not use.
 
 ---
 

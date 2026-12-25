@@ -31,6 +31,17 @@ function emptyInput(config: unknown = {}): OutcomeReportInput {
       topQueries: [],
     },
     referringDomains: { target: "quantumaipartners.com", snapshots: [] },
+    growth: {
+      engagement: { rows: [], coverage: [], days: 7 },
+      links: [],
+      changes: {
+        waitingForApproval: 0,
+        waitingForRelease: 0,
+        releasedInPeriod: 0,
+        measuring: 0,
+        verdicts: [],
+      },
+    },
   };
 }
 
@@ -311,6 +322,10 @@ describe("buildOutcomeReport — populated period", () => {
       report.searchConsole,
       report.referringDomains,
       report.leads,
+      report.engagement,
+      report.funnel,
+      report.links,
+      report.changes,
       report.spend,
     ]) {
       expect(md).toContain(`_Source: ${section.source}_`);
@@ -411,6 +426,15 @@ describe("buildOutcomeReport — Search Console", () => {
     );
   });
 
+  it("says that the last pull failed instead of blaming Google's delay", () => {
+    const input = emptyInput({ discoverability: { capabilities: { search_performance: true } } });
+    if ("unavailable" in input.searchConsole) throw new Error("fixture");
+    input.searchConsole.lastFailure = { at: "2026-11-15T11:00:00.000Z", error: "HTTP 403" };
+    const { note } = buildOutcomeReport(input).searchConsole;
+    expect(note).toContain("The last pull failed on 2026-11-15: HTTP 403");
+    expect(note).not.toContain("2-3 days late");
+  });
+
   it("names a missing migration, and a refused property only when collection is on", () => {
     const missing = emptyInput();
     missing.searchConsole = { unavailable: "Apply migration 0007.", retry: true };
@@ -505,6 +529,9 @@ describe("buildOutcomeReport — no data yet", () => {
       report.searchConsole,
       report.referringDomains,
       report.leads,
+      report.engagement,
+      report.links,
+      report.changes,
       report.spend,
     ]) {
       expect(section.status).toBe("no_data");

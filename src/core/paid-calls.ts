@@ -27,7 +27,6 @@ export const PAID_JOBS: ReadonlySet<string> = new Set([
   "serp:competitor-analysis",
   "serp:generate-surpass-plan",
   "serp:discoverability-rank-monitor",
-  "reports:weekly-summary",
   "aeo:check-citations",
   "aeo:optimize-faqs",
   "aeo:discoverability-citation-monitor",

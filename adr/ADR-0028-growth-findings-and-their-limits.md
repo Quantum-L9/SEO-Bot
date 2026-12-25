@@ -54,6 +54,15 @@ who reads the answer or calls the number has not failed.
     list and keep a record of the send.
 13. No link is bought, traded or placed.
 
+## Decision, what is reported
+14. The outcome report shows visits, visits with an action, CTA clicks and form attempts, each counted
+    on its own. Confirmed leads, qualified leads and revenue are listed as not connected and never as 0,
+    until an authorized read of the form provider or CRM exists.
+15. A day nobody read is not a day without visitors, and a failed Search Console pull is not Google
+    being late. The report says which it is.
+16. The weekly e-mail is the outcome report's figures. No model writes any of it. The older generator
+    in `src/services/weekly-report.ts` stays in the tree, uncalled.
+
 ## Consequences
 - A client with few pages or little traffic gets few of these findings. That is intended.
 - The home page is left out of `search_ctr_gap`, because it is found mostly by the business's name.

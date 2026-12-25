@@ -17,7 +17,8 @@ const live = vi.hoisted(() => ({ db: undefined as unknown }));
 vi.mock("../../src/core/database/index.js", async () => {
   const base = await import("../../src/core/database/schema.js");
   const extensions = await import("../../src/core/database/schema-extensions.js");
-  return { schema: { ...base, ...extensions }, getDb: () => live.db };
+  const intelligence = await import("../../src/core/database/schema-intelligence.js");
+  return { schema: { ...base, ...extensions, ...intelligence }, getDb: () => live.db };
 });
 
 import { actionOutcomes, jobExecutions } from "../../src/core/database/schema.js";

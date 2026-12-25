@@ -227,7 +227,6 @@ const FIXTURES: Record<string, Fixture> = {
     rows: [{ id: "g1", keyword: "k", gaps: [] }],
   },
   "serp:discoverability-rank-monitor": { hosts: [DATAFORSEO] },
-  "reports:weekly-summary": { hosts: [DEEPSEEK], reply: "<p>r</p>" },
   // Its questions are read from configuration or the content plan, never generated.
   "aeo:check-citations": { hosts: [PERPLEXITY] },
   "aeo:optimize-faqs": {
@@ -287,6 +286,8 @@ const UNPAID_JOBS = [
   "intel:lifecycle-sweep",
   "intel:weekly-portfolio",
   "reporting:refresh-materialized",
+  // Written from the outcome report: no model is asked.
+  "reports:weekly-summary",
   "reports:outcome-weekly",
 ];
 
