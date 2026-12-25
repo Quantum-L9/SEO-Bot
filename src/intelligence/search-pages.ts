@@ -30,8 +30,11 @@ const BARE_DOMAIN = sql`lower(regexp_replace(
 /**
  * CTEs `site` (property, host, last stored day), `days` (every stored day with the
  * site's totals) and `page_days` (path, day, clicks, impressions, position weight).
+ *
+ * `since` is the first day to read, and may name `site.last_day`. It bounds the reading
+ * itself: a site has thousands of page rows a day, kept for good.
  */
-export const searchPagesCtes = (clientId: string): SQL => sql`
+export const searchPagesCtes = (clientId: string, since: SQL): SQL => sql`
   site AS (
     SELECT s.property, s.date AS last_day, ${BARE_DOMAIN} AS host
     FROM search_console_daily s JOIN clients c ON c.id = s.client_id
@@ -42,7 +45,7 @@ export const searchPagesCtes = (clientId: string): SQL => sql`
   days AS (
     SELECT s.date, s.clicks, s.impressions
     FROM search_console_daily s JOIN site USING (property)
-    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'total'
+    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'total' AND s.date >= ${since}
   ),
   page_days AS (
     SELECT regexp_replace(reporting.path_from_url(s.key), '^(.+)/$', '\\1') AS path,
@@ -51,7 +54,7 @@ export const searchPagesCtes = (clientId: string): SQL => sql`
            sum(s.impressions) AS impressions,
            sum(s.position * s.impressions) AS position_weight
     FROM search_console_daily s JOIN site USING (property)
-    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'page'
+    WHERE s.client_id = ${clientId}::uuid AND s.dimension = 'page' AND s.date >= ${since}
       AND lower(regexp_replace(s.key, '^https?://([^/:?#]+).*$', '\\1', 'i'))
           IN (site.host, 'www.' || site.host)
     GROUP BY 1, 2

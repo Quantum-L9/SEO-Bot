@@ -26,7 +26,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
@@ -195,6 +195,20 @@ export function summarizeExperiment(input: {
     baseline !== null && measured !== null
       ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})${describeBasis(input.comparison)}`
       : "insufficient data";
+
+  // What people do in Google and on a page has many causes, and a release is one of them.
+  // These say what followed it and never that it was the reason (ADR-0028, decision 6).
+  if (isGrowthTarget(input.targetMetric) && input.verdict !== "inconclusive") {
+    const moved = {
+      improved: "improved",
+      declined: "got worse",
+      unchanged: "did not change noticeably",
+    }[input.verdict];
+    return (
+      `AFTER THE RELEASE: ${input.targetMetric} on ${input.entityId} ${moved}: ${numbers}. ` +
+      `What was expected: ${input.hypothesis} This followed the change; it does not prove the change caused it.`
+    );
+  }
 
   switch (input.verdict) {
     case "improved":
@@ -588,6 +602,8 @@ async function reopenUnreleasedActions(now: Date): Promise<void> {
   }
 }
 
+const MAX_JUDGED_PER_PASS = 100;
+
 /**
  * Measure every experiment whose window has closed.
  *
@@ -607,11 +623,16 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         lte(schema.intelligenceExperiments.measurementEnd, now),
       ),
     )
-    .limit(100);
+    // Oldest first, and more than one pass judges: some of these wait for their last days
+    // to arrive, and must not keep the ones behind them from being judged.
+    .orderBy(asc(schema.intelligenceExperiments.measurementEnd))
+    .limit(10 * MAX_JUDGED_PER_PASS);
 
   const measured: MeasuredExperiment[] = [];
 
+  let judged = 0;
   for (const experiment of due) {
+    if (judged >= MAX_JUDGED_PER_PASS) break;
     try {
       const metric = experiment.targetMetric as TargetMetric;
       const rules = METRIC_RULES[metric];
@@ -629,6 +650,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         !(await growthDataSettled(metric, experiment.clientId, windows, now))
       )
         continue;
+      judged++;
       const marketKey =
         metric === "serp_position" ? await marketOfDecision(experiment.decisionId) : null;
       const { clientId, entityId } = experiment;

@@ -268,6 +268,14 @@ describe.skipIf(skip)("growth findings from stored days", () => {
       expect(learnings).toContain("the rest of the site moved the same way");
     });
 
+    it("gives none for a difference that chance would make", async () => {
+      await open("page_search_clicks");
+      await history([url("/a"), 5, 200, 4], [url("/a"), 4, 200, 4]);
+      const { verdict, learnings } = await judge();
+      expect(verdict).toBe("inconclusive");
+      expect(learnings).toContain("within what chance alone would give");
+    });
+
     it("credits clicks the rest of the site did not gain, a day without the page as 0", async () => {
       await open("page_search_clicks");
       await history([url("/a"), 5, 200, 4], [url("/a"), 12, 200, 4]);
