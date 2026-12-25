@@ -228,9 +228,10 @@ with the whole pack after every migration.
 
 ## 3. Search measurement jobs
 
-`src/modules/search-measurement/`. Both ship `enabled: false` in `src/core/scheduler.ts`, use no
-tokens, are not on the on-demand trigger list, and do nothing for a client whose switch in
-`clients.config.discoverability.capabilities` is not exactly `true`.
+`src/modules/search-measurement/`. Both use no tokens, are not on the on-demand trigger list, and do
+nothing for a client whose switch in `clients.config.discoverability.capabilities` is not exactly
+`true`. The free Search Console job is scheduled. The paid snapshot ships `enabled: false` in
+`src/core/scheduler.ts`.
 
 | Job | Cron (UTC) | Capability | Cost | Stores |
 |---|---|---|---|---|
@@ -262,5 +263,9 @@ Referring domains:
   otherwise it may be a reply without data. A failed task stores nothing. A missing backlink
   count is stored as null.
 
-To activate: apply migration 0007, set the capability on the client, then set `enabled: true` on
-the job in `src/core/scheduler.ts` and deploy.
+To activate Search Console for a client: set `search_performance` to `true` on the client, with
+`GOOGLE_SERVICE_ACCOUNT_JSON` set and the account a user of the property. To activate the paid
+snapshot: set `referring_domains` on the client, then set `enabled: true` on the job and deploy.
+
+The stored days also feed three findings of the intelligence plane and the measurement of their
+fixes ([ADR-0028](../../adr/ADR-0028-growth-findings-and-their-limits.md)).

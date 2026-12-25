@@ -64,6 +64,7 @@ const ABANDONED_RUN_HOURS = 6;
  */
 const PLANE_ACTIONS = [
   "content_rewrite",
+  "cta_copy_rewrite",
   "faq_content_add",
   "schema_markup_injection",
   "meta_title_update",

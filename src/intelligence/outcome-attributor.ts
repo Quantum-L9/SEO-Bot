@@ -26,11 +26,17 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
 import { currentPrimaryMarketSql, rankingMarketKeySql } from "../services/search-markets.js";
+import {
+  compareGrowth,
+  type GrowthTargetMetric,
+  growthDataSettled,
+  isGrowthTarget,
+} from "./growth-comparison.js";
 import { applyVerdictToOpportunity, type OpportunityStatus } from "./lifecycle.js";
 import { releaseConfirmedSql, requiresSiteReleaseSql } from "./release-stamp.js";
 import { asNumber } from "./signal-extractor.js";
@@ -48,6 +54,7 @@ export type TargetMetric =
   | "serp_position"
   | "page_exit_rate"
   | "aeo_citation_rate"
+  | GrowthTargetMetric
   | VitalTargetMetric;
 
 export interface WindowSpec {
@@ -89,6 +96,8 @@ export interface MetricComparison {
   readonly unrankedMeasured?: number;
   /** Vitals only: the one source, device and pair of releases the numbers are of. */
   readonly basis?: VitalsBasis;
+  /** Another explanation the numbers do not rule out. It allows no verdict. */
+  readonly confounder?: string;
 }
 
 export type ExperimentVerdict = "improved" | "declined" | "unchanged" | "inconclusive";
@@ -128,6 +137,7 @@ export function judgeComparison(
   ) {
     return "inconclusive";
   }
+  if (comparison.confounder) return "inconclusive";
   if ((comparison.unrankedMeasured ?? 0) > 0) return "inconclusive";
   if (baseline === 0) {
     if (measured === 0) return "unchanged";
@@ -155,6 +165,17 @@ const METRIC_RULES: Readonly<Record<TargetMetric, MetricRules>> = {
     minRelativeChange: 0.1,
     minRiseFromZero: 10,
   },
+  // Samples are stored days, and `compareGrowth` has floors of its own in clicks and
+  // impressions. A release's first two weeks are too few days for either.
+  page_search_ctr: { lowerIsBetter: false, minSamples: 10, minRelativeChange: 0.1 },
+  page_search_clicks: { lowerIsBetter: false, minSamples: 10, minRelativeChange: 0.2 },
+  // Samples are visits that landed on the page. No action before is a real 0.
+  landing_action_rate: {
+    lowerIsBetter: false,
+    minSamples: 50,
+    minRelativeChange: 0.1,
+    minRiseFromZero: 0.01,
+  },
   page_lcp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
   page_inp: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
   page_cls: { lowerIsBetter: true, minSamples: VITALS_MIN_READINGS, minRelativeChange: 0.1 },
@@ -175,6 +196,20 @@ export function summarizeExperiment(input: {
       ? `${round(baseline)} → ${round(measured)} (Δ ${deltaText})${describeBasis(input.comparison)}`
       : "insufficient data";
 
+  // What people do in Google and on a page has many causes, and a release is one of them.
+  // These say what followed it and never that it was the reason (ADR-0028, decision 6).
+  if (isGrowthTarget(input.targetMetric) && input.verdict !== "inconclusive") {
+    const moved = {
+      improved: "improved",
+      declined: "got worse",
+      unchanged: "did not change noticeably",
+    }[input.verdict];
+    return (
+      `AFTER THE RELEASE: ${input.targetMetric} on ${input.entityId} ${moved}: ${numbers}. ` +
+      `What was expected: ${input.hypothesis} This followed the change; it does not prove the change caused it.`
+    );
+  }
+
   switch (input.verdict) {
     case "improved":
       return `CONFIRMED: ${input.hypothesis} ${input.targetMetric} on ${input.entityId} improved: ${numbers}.`;
@@ -192,6 +227,7 @@ function describeBasis({ basis }: MetricComparison): string {
 }
 
 function whyInconclusive(comparison: MetricComparison): string {
+  if (comparison.confounder) return `cannot be credited to the change: ${comparison.confounder}`;
   const before = comparison.unrankedBaseline ?? 0;
   const after = comparison.unrankedMeasured ?? 0;
   return before + after > 0
@@ -216,7 +252,7 @@ export function utcWindows(windows: WindowSpec): Record<keyof WindowSpec, string
 // ─── Measurement queries ─────────────────────────────────────────────────────
 
 async function compareMetric(
-  metric: Exclude<TargetMetric, VitalTargetMetric>,
+  metric: Exclude<TargetMetric, VitalTargetMetric | GrowthTargetMetric>,
   clientId: string,
   entityId: string,
   windows: WindowSpec,
@@ -566,6 +602,8 @@ async function reopenUnreleasedActions(now: Date): Promise<void> {
   }
 }
 
+const MAX_JUDGED_PER_PASS = 100;
+
 /**
  * Measure every experiment whose window has closed.
  *
@@ -585,11 +623,16 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         lte(schema.intelligenceExperiments.measurementEnd, now),
       ),
     )
-    .limit(100);
+    // Oldest first, and more than one pass judges: some of these wait for their last days
+    // to arrive, and must not keep the ones behind them from being judged.
+    .orderBy(asc(schema.intelligenceExperiments.measurementEnd))
+    .limit(10 * MAX_JUDGED_PER_PASS);
 
   const measured: MeasuredExperiment[] = [];
 
+  let judged = 0;
   for (const experiment of due) {
+    if (judged >= MAX_JUDGED_PER_PASS) break;
     try {
       const metric = experiment.targetMetric as TargetMetric;
       const rules = METRIC_RULES[metric];
@@ -601,6 +644,13 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         measurementStart: experiment.measurementStart,
         measurementEnd: experiment.measurementEnd,
       };
+      // Left open: a later pass judges it once the days it is about are in.
+      if (
+        isGrowthTarget(metric) &&
+        !(await growthDataSettled(metric, experiment.clientId, windows, now))
+      )
+        continue;
+      judged++;
       const marketKey =
         metric === "serp_position" ? await marketOfDecision(experiment.decisionId) : null;
       const { clientId, entityId } = experiment;
@@ -612,7 +662,9 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
             windows,
             releaseOf(experiment.result).release_contract_id ?? null,
           )
-        : await compareMetric(metric, clientId, entityId, windows, marketKey);
+        : isGrowthTarget(metric)
+          ? await compareGrowth(metric, clientId, entityId, windows)
+          : await compareMetric(metric, clientId, entityId, windows, marketKey);
 
       const verdict = judgeComparison(comparison, rules);
       const learnings = summarizeExperiment({

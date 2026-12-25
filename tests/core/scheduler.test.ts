@@ -372,16 +372,19 @@ describe("Scheduler.addJob — deduplication key", () => {
 });
 
 // ── Search measurement ───────────────────────────────────────────────────────
-describe("search measurement jobs ship disabled", () => {
-  const JOBS = ["serp:pull-search-console", "links:snapshot-referring-domains"];
+describe("search measurement jobs", () => {
+  const FREE = "serp:pull-search-console";
+  const PAID = "links:snapshot-referring-domains";
 
-  it("registers both client-scoped, zero-token, disabled and off the trigger allow-list", () => {
-    for (const name of JOBS) {
+  it("registers both client-scoped, zero-token and off the trigger allow-list", () => {
+    for (const name of [FREE, PAID]) {
       expect(
         jobDefinitions.find((j) => j.name === name),
         name,
       ).toMatchObject({
-        enabled: false,
+        // The free one runs, and does nothing for a client whose own switch is off
+        // (tests/modules/search-measurement). The paid one waits for an operator.
+        enabled: name === FREE,
         clientScoped: true,
         tokenBudget: { maxFastTokensPerRun: 0, maxStrategicTokensPerRun: 0 },
       });
@@ -389,10 +392,12 @@ describe("search measurement jobs ship disabled", () => {
     }
   });
 
-  it("schedules neither at boot", async () => {
+  it("schedules the free one at boot and never the paid one", async () => {
     bull.schedulers.length = 0;
     await new Scheduler().start();
-    expect(bull.schedulers.filter((s) => JOBS.includes(s.id))).toEqual([]);
+    const scheduled = bull.schedulers.map((s) => s.id);
+    expect(scheduled).toContain(FREE);
+    expect(scheduled).not.toContain(PAID);
   });
 });
 

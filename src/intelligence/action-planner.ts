@@ -162,6 +162,36 @@ export const PLAN_TEMPLATES: Readonly<Partial<Record<OpportunityType, PlanTempla
     hypothesis: "A declared page that answers the query better replaces the page that ranks now.",
     targetMetric: "serp_position",
   },
+  // Judged where they were found: in Google's own numbers for the page, or in what the
+  // people it sent did next. No rank stands in for either (ADR-0028).
+  search_snippet_improvement: {
+    action: "meta_title_update",
+    module: "serp-intelligence",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis: "A title that says what the page answers raises its click rate in Google.",
+    targetMetric: "page_search_ctr",
+  },
+  search_page_improvement: {
+    action: "content_rewrite",
+    module: "serp-intelligence",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis: "Answering what people search for more fully raises the page's clicks from Google.",
+    targetMetric: "page_search_clicks",
+  },
+  landing_action_improvement: {
+    action: "cta_copy_rewrite",
+    module: "behavior-intelligence",
+    followUpJob: null,
+    requiresLlm: false,
+    isOutreach: false,
+    hypothesis:
+      "A clear next step raises the share of visits from Google that click a CTA or try a form.",
+    targetMetric: "landing_action_rate",
+  },
 };
 
 export function planTemplateFor(opportunityType: OpportunityType): PlanTemplate | null {

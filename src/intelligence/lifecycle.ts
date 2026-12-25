@@ -66,6 +66,7 @@ import type { Scheduler } from "../core/scheduler.js";
 import { isProposalOnly, requiresSiteRelease } from "./action-effects.js";
 import { PLAN_TEMPLATES, planTemplateFor } from "./action-planner.js";
 import { requestFollowUp } from "./follow-up.js";
+import { isGrowthTarget } from "./growth-comparison.js";
 import { followUpJobBlockedReason, resolveCapabilities } from "./mode.js";
 import { type ExperimentVerdict, openExperiment, type TargetMetric } from "./outcome-attributor.js";
 import { releaseCandidateSql } from "./release-candidates.js";
@@ -475,6 +476,11 @@ async function claimApprovedAction(
   return claimed.length > 0;
 }
 
+/** Whether a metric is of one page, and its entity a path. */
+function isPageMetric(metric: TargetMetric): boolean {
+  return metric === "page_exit_rate" || isVitalTarget(metric) || isGrowthTarget(metric);
+}
+
 /**
  * Which entity a metric is measured against, reconstructed from the STORED
  * opportunity row rather than an in-memory `ScoredOpportunity`.
@@ -490,7 +496,7 @@ export function attributionEntityFromStored(
 ): string | null {
   if (metric === "serp_position") return row.targetKeyword;
   // Page rates are stored by path; an opportunity may have recorded a full URL.
-  if (metric === "page_exit_rate" || isVitalTarget(metric)) return normalizePageKey(row.targetUrl);
+  if (isPageMetric(metric)) return normalizePageKey(row.targetUrl);
 
   const signals = (row.evidence as { signals?: unknown })?.signals;
   if (!Array.isArray(signals)) return null;
@@ -564,8 +570,7 @@ export function measurementFromProposal(action: string, metadata: unknown): Meas
 function measurementFor(row: ApprovedRow): MeasurementPlan | null {
   const plan = declaredMeasurement(row);
   if (!plan) return null;
-  const ofPage = plan.targetMetric === "page_exit_rate" || isVitalTarget(plan.targetMetric);
-  return ofPage && pageAbsentFromRelease(row.metadata) ? null : plan;
+  return isPageMetric(plan.targetMetric) && pageAbsentFromRelease(row.metadata) ? null : plan;
 }
 
 function declaredMeasurement(row: ApprovedRow): MeasurementPlan | null {

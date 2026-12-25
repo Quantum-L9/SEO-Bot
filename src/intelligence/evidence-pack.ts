@@ -106,6 +106,9 @@ export const ALLOWED_ACTIONS_BY_OPPORTUNITY: Readonly<Record<string, readonly st
   service_area_visibility: ["content_rewrite", "heading_optimization", "meta_title_update"],
   keyword_page_mismatch: ["content_rewrite", "heading_optimization", "meta_title_update"],
   geographic_claim_review: [],
+  search_snippet_improvement: ["meta_title_update", "meta_description_update"],
+  search_page_improvement: ["content_rewrite", "heading_optimization", "internal_link_add"],
+  landing_action_improvement: ["cta_copy_rewrite", "content_rewrite"],
 };
 
 /**

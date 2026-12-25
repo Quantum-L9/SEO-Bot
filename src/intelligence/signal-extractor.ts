@@ -45,7 +45,13 @@ import {
 
 // ─── Extractors kept in files of their own ───────────────────────────────────
 
+import { landingWithoutActionExtractor } from "./behavior-signal.js";
 import { internalLinkExtractor } from "./internal-link-signal.js";
+import {
+  searchClickDeclineExtractor,
+  searchCtrGapExtractor,
+  searchNearPageOneExtractor,
+} from "./search-signal.js";
 
 const logger = createModuleLogger("intelligence:signals");
 
@@ -1170,6 +1176,10 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   localCompetitorExtractor,
   rankingPageExtractor,
   undeclaredPlaceExtractor,
+  searchCtrGapExtractor,
+  searchNearPageOneExtractor,
+  searchClickDeclineExtractor,
+  landingWithoutActionExtractor,
 ];
 
 export function allExtractors(monthlyBudgetUsd: number): SignalExtractor[] {
