@@ -223,6 +223,12 @@ async function compareMetric(
   // must not be anyone's baseline. That reader could never store more than 0, and
   // every day with traffic has a page people leave from, so a client's first rate
   // above 0 marks where its real readings begin; a 0 after it is a real 0.
+  //
+  // A sample is a day, and it counts by the day it is OF, not by when it was read: the
+  // reading taken the morning after a release is of the day before it. The day of the
+  // release is half of each and belongs to neither window. A row from before
+  // `measured_on` covered the 24 hours before it was read and is one sample per day
+  // too, however often the job ran.
   const expression = {
     serp_position: sql`
       SELECT
@@ -237,17 +243,25 @@ async function compareMetric(
         AND ${rankingMarketKeySql()} = ${marketKey ?? currentPrimaryMarketSql(clientId)}
     `,
     page_exit_rate: sql`
+      WITH days AS (
+        SELECT DISTINCT ON (coalesce(measured_on, computed_at::date))
+               exit_rate,
+               coalesce(measured_on::timestamp, computed_at) AS starts,
+               coalesce(measured_on::timestamp + interval '1 day', computed_at) AS ends
+        FROM page_engagement
+        WHERE client_id = ${clientId}::uuid AND page_path = ${entityId} AND exit_rate IS NOT NULL
+          AND computed_at >= (
+            SELECT min(computed_at) FROM page_engagement
+            WHERE client_id = ${clientId}::uuid AND exit_rate > 0
+          )
+        ORDER BY coalesce(measured_on, computed_at::date), measured_on NULLS LAST, computed_at DESC
+      )
       SELECT
-        avg(exit_rate) FILTER (WHERE computed_at >= ${windows.baselineStart} AND computed_at < ${windows.baselineEnd}) AS baseline,
-        count(*)       FILTER (WHERE computed_at >= ${windows.baselineStart} AND computed_at < ${windows.baselineEnd}) AS baseline_samples,
-        avg(exit_rate) FILTER (WHERE computed_at >= ${windows.measurementStart} AND computed_at <= ${windows.measurementEnd}) AS measured,
-        count(*)       FILTER (WHERE computed_at >= ${windows.measurementStart} AND computed_at <= ${windows.measurementEnd}) AS measured_samples
-      FROM page_engagement
-      WHERE client_id = ${clientId}::uuid AND page_path = ${entityId} AND exit_rate IS NOT NULL
-        AND computed_at >= (
-          SELECT min(computed_at) FROM page_engagement
-          WHERE client_id = ${clientId}::uuid AND exit_rate > 0
-        )
+        avg(exit_rate) FILTER (WHERE starts >= ${windows.baselineStart} AND starts < ${windows.baselineEnd} AND ends <= ${windows.baselineEnd}) AS baseline,
+        count(*)       FILTER (WHERE starts >= ${windows.baselineStart} AND starts < ${windows.baselineEnd} AND ends <= ${windows.baselineEnd}) AS baseline_samples,
+        avg(exit_rate) FILTER (WHERE starts >= ${windows.measurementStart} AND ends <= ${windows.measurementEnd}) AS measured,
+        count(*)       FILTER (WHERE starts >= ${windows.measurementStart} AND ends <= ${windows.measurementEnd}) AS measured_samples
+      FROM days
     `,
     // Only questions asked in both windows are compared: a rate over other questions
     // is another measurement. Rows older than the client's first recorded run were

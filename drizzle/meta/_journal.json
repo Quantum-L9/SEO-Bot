@@ -85,6 +85,13 @@
       "when": 1798131120000,
       "tag": "0011_web_vitals_readings",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798174800000,
+      "tag": "0012_engagement_days",
+      "breakpoints": true
     }
   ]
 }
