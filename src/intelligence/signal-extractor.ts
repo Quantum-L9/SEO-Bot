@@ -47,6 +47,7 @@ import {
 
 import { landingWithoutActionExtractor } from "./behavior-signal.js";
 import { internalLinkExtractor } from "./internal-link-signal.js";
+import { linkResourceExtractor } from "./link-signal.js";
 import {
   searchClickDeclineExtractor,
   searchCtrGapExtractor,
@@ -713,6 +714,9 @@ export const prospectReadyExtractor: SignalExtractor = {
     FROM link_prospects
     WHERE client_id = ${clientId}::uuid
       AND status IN ('ready', 'needs_email')
+      -- Older rows were never compared with the client's own links.
+      AND referring_domain IS NOT NULL
+      AND link_state IS DISTINCT FROM 'live'
       AND domain_rating >= 40
   `,
   mapRow: (row, clientId) => {
@@ -1180,6 +1184,7 @@ export const STATIC_EXTRACTORS: readonly SignalExtractor[] = [
   searchNearPageOneExtractor,
   searchClickDeclineExtractor,
   landingWithoutActionExtractor,
+  linkResourceExtractor,
 ];
 
 export function allExtractors(monthlyBudgetUsd: number): SignalExtractor[] {

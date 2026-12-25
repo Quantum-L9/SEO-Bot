@@ -101,6 +101,8 @@ Exit rate, bounce rate and time on page are read from PostHog's session data sin
 
 Since migration `0012_engagement_days`, a row is one page on one complete UTC day (`measured_on`), and reading a day again corrects it. The job reads yesterday, plus any of the six days before it that no run has read. A PostHog query that fails now fails the job and stores nothing of that day, so repeated failures show up as a `job_failure_cluster` finding. Each day read leaves a `job_executions` row named `behavior:pull-engagement:coverage` with the number of pages and whether the day was cut at 1,000 rows; a day without one was not read, which is not the same as a day without visitors. `avg_time_on_page` is the mean length of the whole visits that included the page. PostHog has no time spent on one page.
 
+**Link prospects.** `links:discover-prospects` (weekly) reads prospects' pages for links to the client, then looks for new sites. Per client and run it makes at most three competitor lookups and one lookup of the client's own links on the spend ledger, at most 20 fast model calls, and Hunter lookups under a cap of 25 a day for all clients together. `links:process-outreach` prepares at most five drafts a week per client and sends none. To keep a site or an address from ever being drafted for, add it to `clients.config.outreach.suppressed`, for example `["no-thanks.example", "editor@mag.example"]`. A re-registration keeps that key.
+
 ## Reporting SQL Plane
 
 Cross-client and cross-module questions go through the named-query gateway, not a database connection.

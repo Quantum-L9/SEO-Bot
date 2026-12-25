@@ -20,6 +20,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const routerImported = vi.hoisted(() => ({ count: 0 }));
 vi.mock("@quantum-l9/llm-router", () => {
@@ -81,7 +82,12 @@ vi.mock("../../src/core/database/index.js", () => {
   };
   const table = new Proxy({}, { get: (_t, column) => ({ name: String(column) }) });
   const schema = new Proxy({}, { get: () => table });
-  return { getDb: () => db, schema };
+  // Drafts are taken in a transaction, under a lock.
+  const inTransaction = withProps(db, {
+    execute: async () => ({ rows: [] }),
+    transaction: async (work: (tx: unknown) => unknown) => work(inTransaction),
+  });
+  return { getDb: () => inTransaction, schema };
 });
 
 import { createDeepSeekChat } from "../../src/build-intelligence/deepseek-llm.js";
@@ -202,7 +208,8 @@ describe("migrated modules run on DeepSeek with no router keys", () => {
       {
         id: "p1",
         targetUrl: "https://prospect.example/post",
-        targetDomain: "prospect.example",
+        referringDomain: "prospect.example",
+        targetPage: "/metal-roofing",
         contactEmail: "editor@prospect.example",
         contactName: "Editor",
         tactic: "resource",

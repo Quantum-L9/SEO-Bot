@@ -21,7 +21,8 @@
  *   - getRankings(...)        client-vs-competitor view used by scheduled jobs.
  *   - getPageContent(...)     deterministic on-page content metrics.
  *   - getBacklinkProfile(...) backlink summary metrics.
- *   - getDofollowBacklinks(...) a domain's highest-ranked dofollow backlinks.
+ *   - getDofollowBacklinks(...) a domain's highest-ranked dofollow backlinks, one per site.
+ *   - getBacklinksFrom(...)   the links a domain has from named sites.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -946,24 +947,51 @@ export class DataForSeoClient {
   }
 
   /**
-   * A domain's dofollow backlinks at or above `minRank`, highest rank first, as
-   * the provider returned them. A failed task throws; it is never "no backlinks".
-   * One paid attempt, never retried.
+   * A domain's dofollow backlinks, highest rank first and one per referring site, as the
+   * provider returned them. A failed task throws; it is never "no backlinks". One paid
+   * attempt, never retried.
+   *
+   * Ranks are asked for on the 0-100 scale: the provider's default is 0-1000
+   * (docs.dataforseo.com/v3/backlinks/backlinks/live, `rank_scale`, read 2026-12-25).
+   * Whether a filter reads the chosen scale is not stated there, so the caller applies
+   * its floor to the rows instead.
    */
-  async getDofollowBacklinks(params: {
+  getDofollowBacklinks(params: {
     domain: string;
-    minRank: number;
     limit: number;
   }): Promise<Array<Record<string, unknown>>> {
+    return this.backlinks(params.domain, params.limit, ["dofollow", "=", true]);
+  }
+
+  /**
+   * The links a domain has from the named sites, one per site, nofollow ones included:
+   * a site that already links is no prospect, whatever attribute its link carries.
+   */
+  async getBacklinksFrom(params: {
+    domain: string;
+    fromDomains: readonly string[];
+  }): Promise<Array<Record<string, unknown>>> {
+    if (params.fromDomains.length === 0) return [];
+    // The provider names a site as its page does, with or without `www.`.
+    const names = params.fromDomains.flatMap((domain) => [domain, `www.${domain}`]);
+    return this.backlinks(params.domain, names.length, ["domain_from", "in", names]);
+  }
+
+  private async backlinks(
+    domain: string,
+    limit: number,
+    filter: unknown[],
+  ): Promise<Array<Record<string, unknown>>> {
     const result = await this.request(
       "/backlinks/backlinks/live",
       [
         {
-          target: params.domain,
-          mode: "as_is",
-          limit: params.limit,
+          target: domain,
+          mode: "one_per_domain",
+          rank_scale: "one_hundred",
+          limit,
           order_by: ["rank,desc"],
-          filters: [["dofollow", "=", true], "and", ["rank", ">=", params.minRank]],
+          filters: filter,
         },
       ],
       { remaining: 1 },
@@ -971,7 +999,7 @@ export class DataForSeoClient {
     const task = result.tasks?.[0];
     if (task?.status_code !== undefined && task.status_code !== 20000) {
       throw new DataForSeoTaskError(
-        `DataForSEO task error for backlinks of "${params.domain}": ${task.status_message ?? "unknown"} (status ${task.status_code})`,
+        `DataForSEO task error for backlinks of "${domain}": ${task.status_message ?? "unknown"} (status ${task.status_code})`,
         task.status_code,
       );
     }

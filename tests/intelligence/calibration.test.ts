@@ -40,6 +40,7 @@ vi.mock("../../src/core/database/index.js", () => ({ getDb: () => ({}), schema: 
 import { PLAN_TEMPLATES } from "../../src/intelligence/action-planner.js";
 import { landingWithoutActionExtractor } from "../../src/intelligence/behavior-signal.js";
 import { internalLinkExtractor } from "../../src/intelligence/internal-link-signal.js";
+import { linkResourceExtractor } from "../../src/intelligence/link-signal.js";
 import { buildOpportunities } from "../../src/intelligence/opportunity-scorer.js";
 import {
   searchCtrGapExtractor,
@@ -227,6 +228,18 @@ WORST_CASE.search_snippet_improvement = () => [
 WORST_CASE.search_page_improvement = () => [
   searchNearPageOneExtractor.mapRow(
     { ...WINDOW, path: "/roofing", clicks: "9", impressions: "40000", position: "11.2" },
+    CLIENT,
+  ),
+];
+WORST_CASE.linkable_resource = () => [
+  linkResourceExtractor.mapRow(
+    {
+      sites: "40",
+      examples: ["a", "b", "c"].map((name) => ({
+        domain: `${name}.example`,
+        title: "Resin codes",
+      })),
+    },
     CLIENT,
   ),
 ];

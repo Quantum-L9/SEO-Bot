@@ -79,12 +79,16 @@ vi.mock("../../src/modules/web-vitals/discoverability-job.js", () => ({
   runDiscoverabilityVerification: vi.fn(),
 }));
 vi.mock("../../src/modules/web-vitals/discoverability-site-spec.js", () => ({
-  monitoringTargetFromClient: () => ({ productionOrigin: "https://client.example" }),
+  monitoringTargetFromClient: () => ({
+    productionOrigin: "https://client.example",
+    hostAliases: [],
+  }),
+  siteSpecFromClient: () => ({ pages: [{ path: "/metal-roofing", indexable: true }] }),
 }));
 vi.mock("../../src/core/database/index.js", () => {
   const rows = (result: unknown[]) => {
     const p = Promise.resolve(result) as Promise<unknown> & Record<string, () => unknown>;
-    for (const m of ["from", "where", "orderBy", "limit"]) p[m] = () => p;
+    for (const m of ["from", "where", "orderBy", "limit", "groupBy"]) p[m] = () => p;
     return p;
   };
   const table = (name: string) =>
@@ -92,8 +96,15 @@ vi.mock("../../src/core/database/index.js", () => {
   return {
     getDb: () => ({
       // Only the attempts query names its columns.
-      select: (columns?: unknown) =>
-        rows(columns ? state.attempts.slice(-1) : state.previousRanking),
+      select: (columns?: object) =>
+        rows(
+          columns && "domain" in columns
+            ? state.competitors
+            : columns
+              ? state.attempts.slice(-1)
+              : // Discovery's own reads: no prospect is stored yet.
+                state.previousRanking,
+        ),
       update: () => ({
         set: (values: Record<string, unknown>) => ({
           where: async () => {
@@ -238,7 +249,7 @@ describe("the ledger records scheduled spend", () => {
     expect(spend("serp:competitor-analysis").actual_usd).toBeGreaterThan(0);
   });
 
-  it("links:discover-prospects: priced at its row limit, request shape unchanged", async () => {
+  it("links:discover-prospects: priced at its row limit, on the 0-100 scale, one row per site", async () => {
     state.competitors = [{ domain: "rival.example" }];
     state.extractJson.mockResolvedValue({ score: 0 });
     await run("links:discover-prospects");
@@ -249,10 +260,11 @@ describe("the ledger records scheduled spend", () => {
     expect(state.post.mock.calls[0]?.[1]).toEqual([
       {
         target: "rival.example",
-        mode: "as_is",
+        mode: "one_per_domain",
+        rank_scale: "one_hundred",
         limit: 50,
         order_by: ["rank,desc"],
-        filters: [["dofollow", "=", true], "and", ["rank", ">=", 20]],
+        filters: ["dofollow", "=", true],
       },
     ]);
     expect(spend("links:discover-prospects")).toMatchObject({
