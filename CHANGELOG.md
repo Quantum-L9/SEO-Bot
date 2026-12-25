@@ -2,9 +2,18 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## 2.1.2 - 2026-12-25
+
+The first release prepared to run on C2. The deploy of 2.1.1 stopped before its container started.
+
+### Fixed
+
+- The image names its user by number, `1000`. The deploy refuses a name, because it cannot prove that a name is not root.
+- A migration needs `DATABASE_URL` and no other setting. The deploy starts it with the vault's values only, so it would have refused to run.
+
 ## 2.1.1 - 2026-12-25
 
-The first release that is deployed. The release scan refused 2.1.0, so 2.1.0 never ran on C2.
+The release scan refused 2.1.0. This release passed it.
 
 ### Fixed
 
