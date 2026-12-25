@@ -13,6 +13,7 @@
 
 import type { Server } from "node:tls";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { withProps } from "../../support/with-props.js";
 
 vi.mock("../../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -73,7 +74,7 @@ describe("AUDIT-213-1: the apex/www redirect check applies only where an apex/ww
         }),
         lookup: async (hostname) => {
           if (hostname === host) return [{ address: "127.0.0.1" }];
-          throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), {
+          throw withProps(new Error(`getaddrinfo ENOTFOUND ${hostname}`), {
             code: "ENOTFOUND",
           });
         },

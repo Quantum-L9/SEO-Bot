@@ -127,13 +127,13 @@ describe("deploy.sh — the update path migrates", () => {
   );
 
   it("runs migrations during update, not only during setup", () => {
-    expect(update).toMatch(/npm run migrate/);
+    expect(update).toMatch(/node scripts\/migrate\.mjs/);
   });
 
   it("migrates BEFORE starting the new bot container", () => {
     // Order is the whole point: starting first would boot new code against an
     // unmigrated schema, which is the defect this guards.
-    const migrateAt = update.indexOf("npm run migrate");
+    const migrateAt = update.indexOf("node scripts/migrate.mjs");
     const startAt = update.indexOf('up -d "$BOT_SERVICE"');
     expect(migrateAt).toBeGreaterThan(-1);
     expect(startAt).toBeGreaterThan(-1);
@@ -143,7 +143,7 @@ describe("deploy.sh — the update path migrates", () => {
   it("brings up the database before migrating against it", () => {
     const dbUpAt = update.indexOf("up -d postgres redis");
     expect(dbUpAt).toBeGreaterThan(-1);
-    expect(dbUpAt).toBeLessThan(update.indexOf("npm run migrate"));
+    expect(dbUpAt).toBeLessThan(update.indexOf("node scripts/migrate.mjs"));
   });
 
   it("backs up before it changes anything", () => {

@@ -5,6 +5,7 @@
  */
 
 import type { IntelligenceProducer } from "@quantum-l9/bot-interop";
+import { PACKAGE_VERSION } from "../core/version.js";
 
 /**
  * Producer identity stamped onto every sealed build-intelligence artifact.
@@ -15,5 +16,5 @@ import type { IntelligenceProducer } from "@quantum-l9/bot-interop";
  */
 export const PRODUCER: { repo: IntelligenceProducer; version: string } = {
   repo: "SEO-Bot",
-  version: "2.1.0",
+  version: PACKAGE_VERSION,
 };

@@ -6,6 +6,7 @@
 
 import axios from "axios";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 vi.mock("axios", () => ({
   default: {
@@ -17,7 +18,7 @@ vi.mock("axios", () => ({
   },
 }));
 const axiosError = (message: string, extras: Record<string, unknown> = {}) =>
-  Object.assign(new Error(message), { isAxiosError: true, ...extras });
+  withProps(new Error(message), { isAxiosError: true, ...extras });
 vi.mock("../../src/core/config.js", () => ({
   getConfig: () => ({
     DATAFORSEO_LOGIN: "login",

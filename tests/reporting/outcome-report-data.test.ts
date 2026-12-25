@@ -12,6 +12,7 @@
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withProps } from "../support/with-props.js";
 
 const CLIENT = "33333333-3333-3333-3333-333333333333";
 const KEY = "phx_fixture client key";
@@ -43,7 +44,7 @@ vi.mock("../../src/core/database/index.js", async () => {
       statements.push({ text, values });
       const { failure, snapshot } = database;
       if (failure && text.includes(`from "${failure.table}"`)) {
-        throw Object.assign(new Error(failure.message), { code: failure.code });
+        throw withProps(new Error(failure.message), { code: failure.code });
       }
       let rows: unknown[][] = [];
       if (text.includes('from "clients"')) {
