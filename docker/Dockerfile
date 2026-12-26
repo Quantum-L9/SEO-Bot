@@ -60,7 +60,8 @@ RUN test -f dist/index.js \
 RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
   /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 
-USER node
+# The user node, by number: the deploy refuses a name, because it cannot prove that a name is not root.
+USER 1000:1000
 
 EXPOSE 3100
 

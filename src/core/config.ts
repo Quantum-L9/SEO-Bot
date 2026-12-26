@@ -399,6 +399,23 @@ export function loadConfig(): EnvConfig {
   return _config;
 }
 
+/**
+ * DATABASE_URL alone, held to the same rule as the whole configuration. A migration needs nothing
+ * else, and the deploy starts it with the vault's values only (.l9/deployment.yaml, `migrations`).
+ */
+export function loadDatabaseUrl(): string {
+  if (infisicalBootstrapConfigured() && !isSecretsPlaneReady()) {
+    throw new ConfigBeforeHydrationError();
+  }
+  const result = envSchema.shape.DATABASE_URL.safeParse(process.env.DATABASE_URL);
+  if (!result.success) {
+    throw new Error(
+      `DATABASE_URL: ${result.error.issues.map((issue) => issue.message).join("; ")}`,
+    );
+  }
+  return result.data;
+}
+
 export function getConfig(): EnvConfig {
   if (!_config) return loadConfig();
   return _config;
