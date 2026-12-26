@@ -2,6 +2,14 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## 2.1.3 - 2026-12-26
+
+The release scan refused 2.1.2, so it was published and never deployed. This release carries everything 2.1.2 names below.
+
+### Fixed
+
+- The two findings of the release scan. Both were one test that put a database name into its SQL text; the name is now fixed and the statements are constants.
+
 ## 2.1.2 - 2026-12-25
 
 The first release prepared to run on C2. The deploy of 2.1.1 stopped before its container started.

@@ -159,10 +159,11 @@ describe.skipIf(skip)("engagement days", () => {
   });
 
   it("migrates a database that already holds several rows per page and period", async () => {
-    const name = `upgrade_${Date.now()}`;
-    await ctx.pool.query(`CREATE DATABASE ${name}`);
+    // CREATE DATABASE takes no parameters, so the name is fixed and the statements are constants.
+    await ctx.pool.query("DROP DATABASE IF EXISTS engagement_upgrade_test");
+    await ctx.pool.query("CREATE DATABASE engagement_upgrade_test");
     const url = new URL(DATABASE_URL);
-    url.pathname = `/${name}`;
+    url.pathname = "/engagement_upgrade_test";
     const old = new pg.Client({ connectionString: url.toString() });
     await old.connect();
     try {
@@ -190,7 +191,7 @@ describe.skipIf(skip)("engagement days", () => {
       expect(kept).toEqual([{ n: 3, dated: 0 }]);
     } finally {
       await old.end();
-      await ctx.pool.query(`DROP DATABASE ${name}`);
+      await ctx.pool.query("DROP DATABASE engagement_upgrade_test");
     }
   });
 
