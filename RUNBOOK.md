@@ -24,6 +24,19 @@ docker compose exec l9-seo-bot pnpm add-client
 
 You will be prompted for the domain, PostHog project ID, target keywords, and industry. The Bot will automatically begin monitoring the site on its next scheduled cron cycle.
 
+#### On C2: add a client, or turn on its Search Console job
+
+The script above is not in the released image. On C2, dispatch [Release Operation](https://github.com/Quantum-L9/l9-deploy/actions/workflows/release-operation.yml) in l9-deploy with environment `production`, the Deploy Dispatch run that deployed the running release, and the plan digest from that run's summary.
+
+| `operation` | `parameters` |
+| --- | --- |
+| `client-add` | `{"domain": "example.com", "name": "Example", "industry": "consulting"}` |
+| `search-performance` | `{"domain": "example.com", "state": "on", "property": "sc-domain:example.com"}` |
+
+- `client-add` is for a site that Website-Bot has not released. A handoff adds its own client. An added client is monitored from the next scheduled run, with paid jobs inside the spend limits.
+- `property` is the name Search Console shows: `sc-domain:example.com` for a domain property, `https://www.example.com/` for a URL prefix. `current` keeps the stored one.
+- The daily job runs at 11:00 New York time. It needs `GOOGLE_SERVICE_ACCOUNT_JSON`, and that account must be a user of the property.
+
 #### When a site gets its real domain
 
 A site released by Website-Bot on a `*.vercel.app` address has one client row under that address. The first **production** release that names the real domain moves that row to it. Id, history, proposals, PostHog mapping and your own settings stay, and no paid first check is bought again. The log line is `Site moved from its provisional address to its real one`; `former_addresses` in the client's config records the old address and the time.

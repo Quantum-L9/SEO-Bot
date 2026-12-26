@@ -2,9 +2,31 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## 2.1.2 - 2026-12-25
+
+The first release prepared to run on C2. The deploy of 2.1.1 stopped before its container started.
+
+### Added
+
+- Engagement is stored by complete day, and a day that could not be read says so.
+- Four findings from Google Search and visitor behaviour, each with its own verdict (ADR-0028). They compare a site with itself, and a verdict that chance could explain is withheld.
+- The free Search Console job is scheduled. It is off for each client until an operator turns it on.
+- Backlink prospects are qualified on real data, and a link counts only when the page that carries it was read. Drafts are never sent.
+- The outcome report, the dashboard and a weekly e-mail show visits, links and whether changes worked. Leads and revenue are named as not connected.
+- Two operations for l9-deploy's Release Operation: `client-add` and `search-performance`.
+
+### Fixed
+
+- The image names its user by number, `1000`. The deploy refuses a name, because it cannot prove that a name is not root.
+- A migration needs `DATABASE_URL` and no other setting. The deploy starts it with the vault's values only, so it would have refused to run.
+
+### Database
+
+- Migrations `0012` and `0013` add columns, two indexes and a view. They change no stored row.
+
 ## 2.1.1 - 2026-12-25
 
-The first release that is deployed. The release scan refused 2.1.0, so 2.1.0 never ran on C2.
+The release scan refused 2.1.0. This release passed it.
 
 ### Fixed
 

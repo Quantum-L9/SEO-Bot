@@ -186,14 +186,20 @@ describe.skipIf(skip)("client registration writes on real Postgres", () => {
   });
 
   it("registers over a row an operator added, keeping its keys", async () => {
+    // What `search-performance ... on` stores (src/operations/client.ts).
+    const discoverability = {
+      search_console_property: `sc-domain:${DOMAIN}`,
+      capabilities: { search_performance: true },
+    };
     await ctx.db.execute(sql`
       INSERT INTO clients (name, domain, industry, active, config)
-      VALUES ('Live', ${DOMAIN}, 'services', true, '{"ownerEmail": "owner@live.example"}'::jsonb)
+      VALUES ('Live', ${DOMAIN}, 'services', true, ${JSON.stringify({ ownerEmail: "owner@live.example", discoverability })}::jsonb)
     `);
     expect((await post(handoff())).statusCode).toBe(201);
     expect((await row()).config).toMatchObject({
       ownerEmail: "owner@live.example",
       canonicalClientId: "live-client",
+      discoverability,
     });
   });
 

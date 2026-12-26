@@ -21,6 +21,7 @@ import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { bootstrapEnvironment } from "../boot.js";
+import { loadDatabaseUrl } from "../config.js";
 import { createModuleLogger } from "../logger.js";
 import { closeDb, getDb } from "./index.js";
 
@@ -37,7 +38,7 @@ interface MigrationHistoryRow {
 }
 
 async function checkMigrations(): Promise<void> {
-  const db = getDb();
+  const db = getDb(loadDatabaseUrl());
   const fileMigrations = readMigrationFiles({ migrationsFolder: MIGRATIONS_FOLDER });
 
   let lastAppliedMillis = -1;
@@ -76,13 +77,13 @@ async function checkMigrations(): Promise<void> {
 }
 
 async function runMigrations(): Promise<void> {
-  const db = getDb();
+  const db = getDb(loadDatabaseUrl());
   await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
   logger.info("Migrations completed successfully");
 }
 
 async function main(): Promise<void> {
-  // Infisical hydration before getDb() validates configuration.
+  // Infisical hydration before DATABASE_URL is read.
   await bootstrapEnvironment();
 
   const checkOnly = process.argv.includes("--check");

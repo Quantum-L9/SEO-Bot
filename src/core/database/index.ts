@@ -59,13 +59,12 @@ export const schema = {
 let _db: ReturnType<typeof drizzle> | null = null;
 let _pool: pg.Pool | null = null;
 
-export function getDb() {
+/** The shared connection. Only a migration passes its own address; every other caller uses the config. */
+export function getDb(databaseUrl?: string) {
   if (_db) return _db;
 
-  const config = getConfig();
-
   _pool = new pg.Pool({
-    connectionString: config.DATABASE_URL,
+    connectionString: databaseUrl ?? getConfig().DATABASE_URL,
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,

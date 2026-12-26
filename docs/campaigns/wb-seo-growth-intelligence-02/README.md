@@ -1,0 +1,93 @@
+<!-- L9_META: layer=documentation, role=campaign_receipt, status=active, version=1.0.0 -->
+# WB-SEO-GROWTH-INTELLIGENCE-02: production activation
+
+Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-25, 8:10 PM New York time.
+
+**Grade: SEO-Bot 2.1.2 is qualified for release. Nothing of the growth loop is deployed, configured or
+operational, and no outcome is proven.** No production setting was read or changed. No paid call, outreach
+or publication was made.
+
+## What runs today
+| What | State | Evidence |
+|---|---|---|
+| SEO-Bot | Not running. Its PostgreSQL and Redis run on C2 | l9-deploy run 51856658662 lists both and no `seo-bot-app`; `https://seo-bot.quantumaipartners.com/health` answers 502 |
+| Last deployment | 2.1.1 refused before its container started | l9-deploy run 51731254162, issue l9-deploy #230: the image names its user `node` |
+| Website-Bot | A compiler run on demand, not a service. Released as 3.1.0 | `.l9/release.json`; sites are published on Vercel |
+| `www.quantumaipartners.com` | Live, but not a build of the current pipeline | Its home page and three scripts have the digests of campaign 10's Concept D, published 2026-12-04 |
+| bot-interop | 1.12.0 in both repositories | Website-Bot #555 (1.13.0) is open |
+
+The live site has no analytics script and no form. Its content policy is `connect-src 'none'`, and its only
+contact is an e-mail link. **PostHog can therefore receive nothing from it.** Google Search Console,
+rankings and page speed do not depend on the build and can start first.
+
+## Qualification of 2.1.2
+Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
+release skill's container trial, which could not run because the image has no npm.
+
+| Check | Result |
+|---|---|
+| Types, lint, unit tests | Pass; 3,375 tests |
+| Live suite on PostgreSQL 16 and Redis 7 | 202 of 202 |
+| Migrations with only `DATABASE_URL` | 14 on an empty database; a second run changes nothing |
+| 2.1.1 schema with rows, then 0012 and 0013 | Same rows, same content digest. Both migrations only add |
+| Contract's backup and restore | Dump complete; restored into a container without network |
+| Start with the contract's settings | Healthy as 2.1.2, both service probes pass, schedule registered, clean stop |
+| l9-deploy's own code (`5b8f8f0`) | Contract valid; user `1000:1000` accepted, `node` refused |
+| 2.1.1 on the new schema | Healthy, so the schema does not block going back |
+
+Not run: GitHub CI on the combined tree, the image vulnerability scan (the release workflow runs it), and
+a real deployment. The trial image differs from the product's by the sandbox's proxy certificate only.
+There is no earlier release on C2, so a failed first deployment follows l9-deploy's
+`docs/runbooks/first-deploy-recovery.md`, not a rollback.
+
+## Decisions
+| Subject | Decision | Why |
+|---|---|---|
+| Order of the interop change | SEO-Bot 2.1.2 first, on 1.12.0. Then Website-Bot #555, Core's binding pull request here, parity, and both releases together | Website-Bot 3.1.0 is on 1.12.0, and no published site sends the new properties. Waiting would only delay the first deployment |
+| Sites to rebuild | One: `www.quantumaipartners.com` | It is the only site the operator approved for SEO-Bot. It must be built by the current pipeline anyway to be measured |
+| Reading `destination` and `region` | Not now | No site sends a CTA event yet. `landing_without_action` is the finding that could use them, once there is data |
+| Client switch | Two operations in `.l9/deployment.yaml` | Nothing in production could add a client or set `search_performance`: the API has no route, the handoff excludes it and `add-client` is not in the image. They reuse l9-deploy's Release Operation |
+| `INTELLIGENCE_MODE` | Stays `observe` in this change | It is a line of `.l9/deployment.yaml`, so `recommend` takes a release. It fits the interop release |
+
+## Capabilities
+| Capability | Implemented | Merged | Released | Deployed | Configured | Operational | Outcome proven |
+|---|---|---|---|---|---|---|---|
+| Service, schedule, dashboard | yes | yes | 2.1.1 | no | no | no | no |
+| Numeric user, migration by database only | yes | no, #264 | no | no | not needed | no | no |
+| Search Console ingestion | yes | yes | no | no | no | no | no |
+| Client operations | yes | no, this change | no | no | not needed | no | no |
+| Engagement from PostHog | yes | yes | no | no | no | no: the live site sends nothing | no |
+| Four growth findings, `recommend` | yes | yes | no | no | no | no | no |
+| Backlink prospects and live-page proof | yes | yes | no | no | no | no | no |
+| Approval, import, release, verdict | yes | yes | in part | no | no | no | no |
+| Outcome report and weekly e-mail | yes | yes | in part | no | no | no | no |
+| CTA destination and position | yes | no, Website-Bot #555 | no | no | not needed | no | no |
+| Confirmed leads and revenue | no | no | no | no | no | no | no |
+
+## Confirmed leads and revenue
+Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
+
+- `plasticos_web_leads` takes in Cognito form entries and grades them HOT, REVIEW or COLD. A HOT lead becomes
+  a `crm.lead`; acceptance of an offer moves it to Won. That is a sound source of confirmed, qualified and won.
+- It belongs to the plastics business. **It holds no leads of Quantum AI Partners**, the first client, whose
+  only contact is an e-mail address. No system records that client's leads, so none can be reported.
+- It stores the form's id in the raw entry, but no landing page, site or campaign. It has no route to read leads.
+- Smallest path for a plastics site: a read-only Odoo user and a daily count by form, day and status, without
+  personal data, joined on the form's id. It needs the Odoo owner's approval of scope.
+- Until then the report keeps "Not connected". A click or a form attempt is never a lead.
+
+## Open obligations
+| # | Owner | Exact action |
+|---|---|---|
+| 1 | Operator | Approve merging #264 and this change, releasing SEO-Bot 2.1.2 and deploying it to C2 |
+| 2 | Deployment owner | Tag `v2.1.2`, run `l9-release.yml` on the tag, follow Deploy Dispatch to its receipt. Check `/health` and that l9-deploy #230 closes |
+| 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
+| 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. Do it before 2, or deploy again: the vault is read at deployment |
+| 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property of `quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. Note the property's exact name |
+| 6 | Deployment owner, after 2 | Run `client-add`, then `search-performance`, as [RUNBOOK.md](../../../RUNBOOK.md) shows |
+| 7 | Agent, after 6 | Check the first Search Console rows, their days and lag, and the next scheduled run |
+| 8 | Operator | Choose the design that replaces Concept D, and approve building and publishing it with Website-Bot, with `PUBLIC_POSTHOG_PROJECT_ID`, the PostHog key, `SEO_BOT_URL` and `SEO_BOT_API_KEY` set in its vault |
+| 9 | Operator | Approve Website-Bot #555 and the 1.13.0 releases, with `INTELLIGENCE_MODE: recommend` in SEO-Bot's |
+| 10 | Operator | Confirm or drop `SERP_MAPS_KEYWORDS_PER_RUN=5`. The approval was relayed, so the contract keeps `0` |
+| 11 | Operator | Name where the leads of Quantum AI Partners should be recorded |
