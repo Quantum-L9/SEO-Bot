@@ -2,9 +2,10 @@
 # WB-SEO-GROWTH-INTELLIGENCE-02: production activation
 
 Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
-loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-25, 8:10 PM New York time.
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-25, 9:40 PM New York time.
 
-**Grade: SEO-Bot 2.1.2 is qualified for release. Nothing of the growth loop is deployed, configured or
+**Grade: SEO-Bot 2.1.2 is merged and published, but not deployed: its release scan refused it before an image
+was built. 2.1.3 repairs that and waits for approval. Nothing of the growth loop is deployed, configured or
 operational, and no outcome is proven.** No production setting was read or changed. No paid call, outreach
 or publication was made.
 
@@ -21,6 +22,26 @@ The live site has no analytics script and no form. Its content policy is `connec
 contact is an e-mail link. **PostHog can therefore receive nothing from it.** Google Search Console,
 rankings and page speed do not depend on the build and can start first.
 
+## Release of 2.1.2, and what 2.1.3 repairs
+The operator approved merging #264 and #276, releasing 2.1.2 and deploying it to C2.
+
+| Step | Result |
+|---|---|
+| Release trial in the Python 3.12 container | Pass: setup, validate, check, test and two identical builds. Its Node was 20, so Node 22 was mounted in |
+| Merge of #276, which contained #264 | `23519b46` |
+| Tag and GitHub Release `v2.1.2` | Published and verified; l9-repo-template run 51883077307 |
+| Release scan on the tag | **Refused**: SEO-Bot run 51883557913. Two findings, both in `tests/live/engagement.live.test.ts`, which built `CREATE DATABASE` and `DROP DATABASE` from a template |
+| Image, deployment | Not reached. C2 is unchanged |
+
+The scan runs only on a tag, so pull request checks did not show this. The qualification below listed the image
+scan as not run and did not name this scan. For 2.1.3 both ran first, with the release's own tools:
+
+| Check of 2.1.3 | Result |
+|---|---|
+| Release scan: l9-ci-sdk `8d866bc0`, Semgrep 1.188.0, 479 files | No finding. The same scan of 2.1.2 gives the same two findings as the release did |
+| Image scan: Grype 0.122.1, on the local image of 2.1.2, whose dependencies are the same | No critical or high finding; two medium |
+| Live suite and invariants | 208 of 208; all hold |
+
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
 release skill's container trial, which could not run because the image has no npm.
@@ -36,15 +57,14 @@ release skill's container trial, which could not run because the image has no np
 | l9-deploy's own code (`5b8f8f0`) | Contract valid; user `1000:1000` accepted, `node` refused |
 | 2.1.1 on the new schema | Healthy, so the schema does not block going back |
 
-Not run: GitHub CI on the combined tree, the image vulnerability scan (the release workflow runs it), and
-a real deployment. The trial image differs from the product's by the sandbox's proxy certificate only.
+Not run at that time: GitHub CI on the combined tree, the image vulnerability scan and a real deployment. The trial image differs from the product's by the sandbox's proxy certificate only.
 There is no earlier release on C2, so a failed first deployment follows l9-deploy's
 `docs/runbooks/first-deploy-recovery.md`, not a rollback.
 
 ## Decisions
 | Subject | Decision | Why |
 |---|---|---|
-| Order of the interop change | SEO-Bot 2.1.2 first, on 1.12.0. Then Website-Bot #555, Core's binding pull request here, parity, and both releases together | Website-Bot 3.1.0 is on 1.12.0, and no published site sends the new properties. Waiting would only delay the first deployment |
+| Order of the interop change | SEO-Bot 2.1.x first, on 1.12.0. Then Website-Bot #555, Core's binding pull request here, parity, and both releases together | Website-Bot 3.1.0 is on 1.12.0, and no published site sends the new properties. Waiting would only delay the first deployment |
 | Sites to rebuild | One: `www.quantumaipartners.com` | It is the only site the operator approved for SEO-Bot. It must be built by the current pipeline anyway to be measured |
 | Reading `destination` and `region` | Not now | No site sends a CTA event yet. `landing_without_action` is the finding that could use them, once there is data |
 | Client switch | Two operations in `.l9/deployment.yaml` | Nothing in production could add a client or set `search_performance`: the API has no route, the handoff excludes it and `add-client` is not in the image. They reuse l9-deploy's Release Operation |
@@ -53,15 +73,15 @@ There is no earlier release on C2, so a failed first deployment follows l9-deplo
 ## Capabilities
 | Capability | Implemented | Merged | Released | Deployed | Configured | Operational | Outcome proven |
 |---|---|---|---|---|---|---|---|
-| Service, schedule, dashboard | yes | yes | 2.1.1 | no | no | no | no |
-| Numeric user, migration by database only | yes | no, #264 | no | no | not needed | no | no |
-| Search Console ingestion | yes | yes | no | no | no | no | no |
-| Client operations | yes | no, this change | no | no | not needed | no | no |
-| Engagement from PostHog | yes | yes | no | no | no | no: the live site sends nothing | no |
-| Four growth findings, `recommend` | yes | yes | no | no | no | no | no |
-| Backlink prospects and live-page proof | yes | yes | no | no | no | no | no |
-| Approval, import, release, verdict | yes | yes | in part | no | no | no | no |
-| Outcome report and weekly e-mail | yes | yes | in part | no | no | no | no |
+| Service, schedule, dashboard | yes | yes | 2.1.2 | no | no | no | no |
+| Numeric user, migration by database only | yes | yes | 2.1.2 | no | not needed | no | no |
+| Search Console ingestion | yes | yes | 2.1.2 | no | no | no | no |
+| Client operations | yes | yes | 2.1.2 | no | not needed | no | no |
+| Engagement from PostHog | yes | yes | 2.1.2 | no | no | no: the live site sends nothing | no |
+| Four growth findings, `recommend` | yes | yes | 2.1.2 | no | no | no | no |
+| Backlink prospects and live-page proof | yes | yes | 2.1.2 | no | no | no | no |
+| Approval, import, release, verdict | yes | yes | 2.1.2 | no | no | no | no |
+| Outcome report and weekly e-mail | yes | yes | 2.1.2 | no | no | no | no |
 | CTA destination and position | yes | no, Website-Bot #555 | no | no | not needed | no | no |
 | Confirmed leads and revenue | no | no | no | no | no | no | no |
 
@@ -80,8 +100,8 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 ## Open obligations
 | # | Owner | Exact action |
 |---|---|---|
-| 1 | Operator | Approve merging #264 and this change, releasing SEO-Bot 2.1.2 and deploying it to C2 |
-| 2 | Deployment owner | Tag `v2.1.2`, run `l9-release.yml` on the tag, follow Deploy Dispatch to its receipt. Check `/health` and that l9-deploy #230 closes |
+| 1 | Operator | Approve merging the 2.1.3 pull request, releasing SEO-Bot 2.1.3 and deploying it to C2 |
+| 2 | Agent, after 1 | The merge starts the release. Then run `l9-release.yml` on `v2.1.3`, follow Deploy Dispatch to its receipt, and check `/health` |
 | 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
 | 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. Do it before 2, or deploy again: the vault is read at deployment |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property of `quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. Note the property's exact name |
@@ -91,3 +111,4 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 | 9 | Operator | Approve Website-Bot #555 and the 1.13.0 releases, with `INTELLIGENCE_MODE: recommend` in SEO-Bot's |
 | 10 | Operator | Confirm or drop `SERP_MAPS_KEYWORDS_PER_RUN=5`. The approval was relayed, so the contract keeps `0` |
 | 11 | Operator | Name where the leads of Quantum AI Partners should be recorded |
+| 12 | Cursor-Governance | The release trial's image has Node 20 and no npm (`SYSTEM_PACKAGES` in `ops/scripts/docker_sandbox.py`). Give it Node 22 with npm, so a Node product can be tried without a mount |
