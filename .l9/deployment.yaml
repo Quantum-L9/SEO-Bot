@@ -164,6 +164,27 @@ backup:
       docker exec "$c" psql -U postgres -d postgres -tAc
       "select count(*) from information_schema.tables where table_schema = 'public' and table_name = 'clients'" | grep -qx 1
   timeout_seconds: 1800
+# Run inside the running release by l9-deploy's Release Operation workflow, by name, with a receipt.
+operations:
+  client-add:
+    description: Add a client whose site Website-Bot has not released. An existing client is left as it is.
+    changes_data: true
+    command: [node, dist/operations/client.js, add, {parameter: domain}, {parameter: name}, {parameter: industry}]
+    parameters:
+      domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
+      name: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 &'.,-]*$"}
+      industry: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 &/-]*$", max_length: 100}
+    timeout_seconds: 60
+  # The daily Search Console job (free, read-only). `current` keeps the property the client has.
+  search-performance:
+    description: Turn one client's Search Console job on or off.
+    changes_data: true
+    command: [node, dist/operations/client.js, search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]
+    parameters:
+      domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
+      state: {type: string, pattern: "^(on|off)$"}
+      property: {type: string, pattern: "^(current|sc-domain:[a-z0-9.-]+|https://[a-z0-9.-]+/)$", default: current}
+    timeout_seconds: 60
 secrets:
   authority: infisical
   runtime_mode: deploy_render

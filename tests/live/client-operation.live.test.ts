@@ -1,0 +1,124 @@
+/* L9_META
+ * layer: test
+ * role: live_integration_test
+ * status: active
+ */
+
+/** The operator's client commands against real Postgres: what they write, and what they leave alone. */
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { eq, like } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const live = vi.hoisted(() => ({ db: undefined as unknown }));
+vi.mock("../../src/core/database/index.js", async () => {
+  const base = await import("../../src/core/database/schema.js");
+  return { schema: base, getDb: () => live.db, closeDb: async () => {} };
+});
+
+import { clients } from "../../src/core/database/schema.js";
+import {
+  measurementEnabled,
+  SEARCH_PERFORMANCE_CAPABILITY,
+  searchConsoleProperty,
+} from "../../src/modules/search-measurement/client-config.js";
+import { run } from "../../src/operations/client.js";
+import { connect, liveServicesUnavailable } from "./services.js";
+
+const skip = await liveServicesUnavailable();
+const SUFFIX = `op-${Date.now()}.example`;
+const DOMAIN = `site.${SUFFIX}`;
+
+describe.skipIf(skip)("client operations on real Postgres", () => {
+  let ctx: ReturnType<typeof connect>;
+  const row = async (domain = DOMAIN) =>
+    (await ctx.db.select().from(clients).where(eq(clients.domain, domain)))[0];
+  const clear = () => ctx.db.delete(clients).where(like(clients.domain, `%${SUFFIX}`));
+
+  beforeAll(() => {
+    ctx = connect();
+    live.db = ctx.db;
+  });
+  beforeEach(async () => {
+    await clear();
+    await run(["add", `https://www.${DOMAIN}/`, "Site & Co", "consulting"]);
+  });
+  afterAll(async () => {
+    await clear();
+    await ctx.pool.end();
+  });
+
+  it("adds an active client with the job off, and changes nothing the second time", async () => {
+    const added = await row();
+    expect(added).toMatchObject({ name: "Site & Co", active: true });
+    expect(measurementEnabled(added.config, SEARCH_PERFORMANCE_CAPABILITY)).toBe(false);
+
+    expect(await run(["add", DOMAIN, "Other", "roofing"])).toContain("already a client");
+    expect(await row()).toEqual(added);
+  });
+
+  it("turns the job on for the named property and keeps every other setting", async () => {
+    const discoverability = { mode: "x", capabilities: { verify: true } };
+    await ctx.db
+      .update(clients)
+      .set({ config: { targetKeywords: ["a"], discoverability } })
+      .where(eq(clients.domain, DOMAIN));
+
+    await run(["search-performance", DOMAIN, "on", `sc-domain:${DOMAIN}`]);
+    const { config } = await row();
+    expect(config).toEqual({
+      targetKeywords: ["a"],
+      discoverability: {
+        mode: "x",
+        search_console_property: `sc-domain:${DOMAIN}`,
+        capabilities: { verify: true, search_performance: true },
+      },
+    });
+    expect(measurementEnabled(config, SEARCH_PERFORMANCE_CAPABILITY)).toBe(true);
+
+    await run(["search-performance", DOMAIN, "off", "current"]);
+    const off = (await row()).config;
+    expect(measurementEnabled(off, SEARCH_PERFORMANCE_CAPABILITY)).toBe(false);
+    expect(searchConsoleProperty(DOMAIN, off)).toBe(`sc-domain:${DOMAIN}`);
+  });
+
+  it("refuses another host's property, an unknown client and an inactive one, and writes nothing", async () => {
+    const before = await row();
+    const on = (domain: string, property: string) =>
+      run(["search-performance", domain, "on", property]);
+    await expect(on(DOMAIN, "https://someone-else.example/")).rejects.toThrow("property refused");
+    await expect(on(`none.${SUFFIX}`, "current")).rejects.toThrow("is not a client");
+    expect(await row()).toEqual(before);
+
+    await ctx.db.update(clients).set({ active: false }).where(eq(clients.domain, DOMAIN));
+    await expect(on(DOMAIN, "current")).rejects.toThrow("not an active client");
+    await expect(run(["search-performance", DOMAIN, "off", "current"])).resolves.toContain("off");
+  });
+
+  it("refuses a property that belongs to another client", async () => {
+    await run(["add", `a.${DOMAIN}`, "Below", "consulting"]);
+    await expect(run(["search-performance", DOMAIN, "on", `sc-domain:${DOMAIN}`])).rejects.toThrow(
+      "belongs to another registered client",
+    );
+  });
+});
+
+describe("the deployment contract's operations", () => {
+  it("pass their arguments in the order the program reads them", () => {
+    const contract = readFileSync(join(__dirname, "../../.l9/deployment.yaml"), "utf8");
+    const program = "[node, dist/operations/client.js,";
+    expect(contract).toContain(
+      `${program} add, {parameter: domain}, {parameter: name}, {parameter: industry}]`,
+    );
+    expect(contract).toContain(
+      `${program} search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]`,
+    );
+  });
+
+  it("are refused with a wrong command or a wrong number of arguments", async () => {
+    for (const args of [[], ["add", "a.example"], ["remove", "a.example", "b", "c"]]) {
+      await expect(run(args)).rejects.toThrow("usage:");
+    }
+  });
+});
