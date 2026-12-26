@@ -2,10 +2,10 @@
 # WB-SEO-GROWTH-INTELLIGENCE-02: production activation
 
 Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
-loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-25, 9:40 PM New York time.
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-26, 5:50 PM New York time.
 
-**Grade: SEO-Bot 2.1.2 is merged and published, but not deployed: its release scan refused it before an image
-was built. 2.1.3 repairs that and waits for approval. Nothing of the growth loop is deployed, configured or
+**Grade: SEO-Bot 2.1.3 is merged and published, but not deployed: the operator approved the release and
+stopped there. Nothing of the growth loop is deployed, configured or
 operational, and no outcome is proven.** No production setting was read or changed. No paid call, outreach
 or publication was made.
 
@@ -42,6 +42,10 @@ scan as not run and did not name this scan. For 2.1.3 both ran first, with the r
 | Image scan: Grype 0.122.1, on the local image of 2.1.2, whose dependencies are the same | No critical or high finding; two medium |
 | Live suite and invariants | 208 of 208; all hold |
 
+The operator approved merging #277 and publishing 2.1.3, "then halt". It is merged as `9b2bd1a3`, and
+`v2.1.3` is published and verified (l9-repo-template run 51885490217). `l9-release.yml` was not run on it, so
+the release scan on the tag, the image and the deployment are still to come.
+
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
 release skill's container trial, which could not run because the image has no npm.
@@ -73,15 +77,15 @@ There is no earlier release on C2, so a failed first deployment follows l9-deplo
 ## Capabilities
 | Capability | Implemented | Merged | Released | Deployed | Configured | Operational | Outcome proven |
 |---|---|---|---|---|---|---|---|
-| Service, schedule, dashboard | yes | yes | 2.1.2 | no | no | no | no |
-| Numeric user, migration by database only | yes | yes | 2.1.2 | no | not needed | no | no |
-| Search Console ingestion | yes | yes | 2.1.2 | no | no | no | no |
-| Client operations | yes | yes | 2.1.2 | no | not needed | no | no |
-| Engagement from PostHog | yes | yes | 2.1.2 | no | no | no: the live site sends nothing | no |
-| Four growth findings, `recommend` | yes | yes | 2.1.2 | no | no | no | no |
-| Backlink prospects and live-page proof | yes | yes | 2.1.2 | no | no | no | no |
-| Approval, import, release, verdict | yes | yes | 2.1.2 | no | no | no | no |
-| Outcome report and weekly e-mail | yes | yes | 2.1.2 | no | no | no | no |
+| Service, schedule, dashboard | yes | yes | 2.1.3 | no | no | no | no |
+| Numeric user, migration by database only | yes | yes | 2.1.3 | no | not needed | no | no |
+| Search Console ingestion | yes | yes | 2.1.3 | no | no | no | no |
+| Client operations | yes | yes | 2.1.3 | no | not needed | no | no |
+| Engagement from PostHog | yes | yes | 2.1.3 | no | no | no: the live site sends nothing | no |
+| Four growth findings, `recommend` | yes | yes | 2.1.3 | no | no | no | no |
+| Backlink prospects and live-page proof | yes | yes | 2.1.3 | no | no | no | no |
+| Approval, import, release, verdict | yes | yes | SEO-Bot 2.1.3; Website-Bot's import is newer than its release 3.1.0 | no | no | no | no |
+| Outcome report and weekly e-mail | yes | yes | 2.1.3 | no | no | no | no |
 | CTA destination and position | yes | no, Website-Bot #555 | no | no | not needed | no | no |
 | Confirmed leads and revenue | no | no | no | no | no | no | no |
 
@@ -100,15 +104,15 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 ## Open obligations
 | # | Owner | Exact action |
 |---|---|---|
-| 1 | Operator | Approve merging the 2.1.3 pull request, releasing SEO-Bot 2.1.3 and deploying it to C2 |
-| 2 | Agent, after 1 | The merge starts the release. Then run `l9-release.yml` on `v2.1.3`, follow Deploy Dispatch to its receipt, and check `/health` |
+| 1 | Operator | Approve deploying SEO-Bot 2.1.3 to C2 |
+| 2 | Agent, after 1 | Run `l9-release.yml` on `v2.1.3`, follow Deploy Dispatch to its receipt, and check `/health` |
 | 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
 | 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. Do it before 2, or deploy again: the vault is read at deployment |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property of `quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. Note the property's exact name |
 | 6 | Deployment owner, after 2 | Run `client-add`, then `search-performance`, as [RUNBOOK.md](../../../RUNBOOK.md) shows |
 | 7 | Agent, after 6 | Check the first Search Console rows, their days and lag, and the next scheduled run |
 | 8 | Operator | Choose the design that replaces Concept D, and approve building and publishing it with Website-Bot, with `PUBLIC_POSTHOG_PROJECT_ID`, the PostHog key, `SEO_BOT_URL` and `SEO_BOT_API_KEY` set in its vault |
-| 9 | Operator | Approve Website-Bot #555 and the 1.13.0 releases, with `INTELLIGENCE_MODE: recommend` in SEO-Bot's |
+| 9 | Operator | Approve Website-Bot #555 and a release of both bots with bot-interop 1.13.0. Website-Bot's also ships its part of the growth loop (#554); SEO-Bot's sets `INTELLIGENCE_MODE: recommend` |
 | 10 | Operator | Confirm or drop `SERP_MAPS_KEYWORDS_PER_RUN=5`. The approval was relayed, so the contract keeps `0` |
 | 11 | Operator | Name where the leads of Quantum AI Partners should be recorded |
-| 12 | Cursor-Governance | The release trial's image has Node 20 and no npm (`SYSTEM_PACKAGES` in `ops/scripts/docker_sandbox.py`). Give it Node 22 with npm, so a Node product can be tried without a mount |
+| 12 | Operator | Merge the Cursor-Governance pull request that gives the release trial's image Node 22.23.5 and npm, so a Node product can be tried without a mount |
