@@ -483,7 +483,7 @@ describe("unknown prices fail closed under a ceiling", () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it("admits it without a ceiling, and counts it as unpriced", () => {
+  it("admits it without a ceiling, and counts it as unpriced", async () => {
     const gate = dataForSeoSpendGate({
       clientId: "client-1",
       buildId: "build-unceiled",
@@ -491,7 +491,7 @@ describe("unknown prices fail closed under a ceiling", () => {
       dir,
       now: () => NOW,
     });
-    gate.reserve("/backlinks/summary/live", null);
+    await gate.reserve("/backlinks/summary/live", null);
     expect(
       buildSpendSummary({ dir, clientId: "client-1", buildId: "build-unceiled" }).unpriced_calls,
     ).toBe(1);
@@ -550,7 +550,7 @@ describe("admission and the per-build summary returned to Website-Bot", () => {
         dir,
         now: () => NOW,
       });
-      gate.settle(gate.reserve(ORGANIC, 0.004), 0.002);
+      gate.settle(await gate.reserve(ORGANIC, 0.004), 0.002);
       return reply.status(201).send({ ok: true });
     });
     await server.ready();

@@ -64,6 +64,12 @@ the version that `/health` answers with the released one.
 | Start with every setting of the contract | Healthy, both service probes pass, user `1000:1000` |
 | Spending limits, asked of the running image | 1 USD a day, 20 USD a month. After 0.60 USD a call of 0.50 USD is refused until the next day; at 0.90 USD a day the month ends at 19.80 USD |
 
+Two gaps in the limits were found after that and closed for 2.2.0. A site that Website-Bot had registered was
+counted under two ids and could use each limit twice; every call now counts both, spend already recorded
+included. In production the bot now does not start when the daily or the monthly limit is missing or invalid;
+before, it ran without a daily limit and with 200 USD a month. Live suite after it: 220 of 220. The 14 new tests
+that name these gaps fail on `669d45ca`.
+
 Not run: the scan and image build on the tag, and a real deployment. Perplexity and Hunter calls are not
 counted by these limits; neither has a key in the vault, so neither can be called.
 

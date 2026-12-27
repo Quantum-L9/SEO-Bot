@@ -30,6 +30,7 @@ import {
   pricingFor,
   validateDeepSeekProviderConfig,
 } from "./deepseek-provider-config.js";
+import { siteSpendIds } from "./site-spend-ids.js";
 import {
   clearSpendLedger,
   type DirectSpendCeilings,
@@ -471,18 +472,20 @@ function settingsFromParts(
  */
 const CHAT_TEMPLATE_TOKENS = 64;
 
-function reserveSpend(
+async function reserveSpend(
   dir: string,
+  siteIds: (clientId: string) => Promise<readonly string[]>,
   args: BuildIntelligenceLlmArgs<unknown>,
   ceilings: DirectSpendCeilings,
   reservation: number,
   now: Date,
   operation: string,
-): string {
+): Promise<string> {
   const client = args.clientId;
   const result = reserveDirectSpendEntry({
     dir,
     clientId: client,
+    siteIds: await siteIds(client),
     buildId: args.buildId ?? "",
     usd: reservation,
     ceilings,
@@ -584,6 +587,8 @@ interface DeepSeekClientOptions {
   transport?: Transport;
   ceilings?: DirectSpendCeilings;
   ledgerDir?: string;
+  /** Every id a site's spend is recorded under; defaults to `siteSpendIds` (the database). */
+  siteIds?: (clientId: string) => Promise<readonly string[]>;
   now?: () => Date;
   /** Provider configuration; defaults to `validateDeepSeekProviderConfig(env)` (lazy, without the model check). */
   providerConfig?: DeepSeekProviderConfig;
@@ -596,6 +601,7 @@ interface DeepSeekClientOptions {
 function createDeepSeekCore(options?: DeepSeekClientOptions) {
   const transport = options?.transport ?? ((url, init) => fetch(url, init));
   const ledgerDir = options?.ledgerDir ?? defaultSpendLedgerDir();
+  const siteIds = options?.siteIds ?? siteSpendIds;
   const now = options?.now ?? (() => new Date());
   const sleep = options?.sleep ?? defaultSleep;
   const clock = options?.clock ?? (() => performance.now());
@@ -739,8 +745,9 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
       // Every dispatch, retries included, is reserved before it is sent: a
       // retry is a real request that the provider may charge.
       try {
-        spendEntryId = reserveSpend(
+        spendEntryId = await reserveSpend(
           ledgerDir,
+          siteIds,
           args,
           settings.ceilings,
           reservation,

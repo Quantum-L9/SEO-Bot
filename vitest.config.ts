@@ -9,7 +9,8 @@ export default defineConfig({
     exclude: ["**/node_modules/**", "**/dist/**", "tests/live/**"],
     // Each test file gets a private on-disk root for the run-evidence store,
     // so parallel files cannot delete each other's persisted state (seo-s9).
-    setupFiles: ["tests/setup/isolated-run-evidence-dir.ts"],
+    // A paid call looks up the site in the database; the unit suite has none.
+    setupFiles: ["tests/setup/isolated-run-evidence-dir.ts", "tests/setup/no-site-rows.ts"],
     // Core's verification sets L9_ANALYZE_VITEST_REPORTER to its own reporter,
     // which records what this run collected for the Analyze receipt
     // (Quantum-L9/l9-ci-core docs/analyze-receipt.md). Unset, as on a

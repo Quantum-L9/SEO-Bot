@@ -277,14 +277,15 @@ const envSchema = z.object({
   TELEGRAM_CHAT_ID: z.string().optional(),
 
   // Budget — @quantum-l9/llm-router surge-aware model
-  DEFAULT_CLIENT_MONTHLY_BUDGET: z.coerce.number().default(200.0),
+  DEFAULT_CLIENT_MONTHLY_BUDGET: z.coerce.number().min(0).default(200.0),
   DEFAULT_CLIENT_WEEKLY_TARGET: z.coerce.number().default(50.0),
   DEFAULT_CLIENT_WEEKLY_CEILING: z.coerce.number().default(100.0),
   GLOBAL_MONTHLY_HARD_CEILING: z.coerce.number().default(2000.0),
   SURGE_THRESHOLD: z.coerce.number().default(0.6),
   // The client and global ceilings and the daily cap also bound DataForSEO calls,
   // in builds and in scheduled jobs (src/build-intelligence/spend-ledger.ts).
-  // Optional hard daily spend cap (USD). Blank or unset = no daily cap; the
+  // Hard daily spend cap (USD), required in production like the monthly budget
+  // (see configSchema). Elsewhere blank or unset = no daily cap; the
   // weekly, monthly and global ceilings still apply. 0 = paid provider calls are
   // off (src/core/paid-calls.ts). Before 2026-12-23 a 0 meant no cap.
   DAILY_SPEND_CAP: z.preprocess(blankToUndefined, z.coerce.number().min(0).optional()),
@@ -346,6 +347,17 @@ const envSchema = z.object({
  * startup rather than leaking on the first request.
  */
 const configSchema = envSchema.superRefine((value, ctx) => {
+  // The per-site limits have a default (200 USD a month) or none (the day). In production both
+  // must be stated: the environment is read here because `value` already holds the defaults.
+  for (const limit of ["DAILY_SPEND_CAP", "DEFAULT_CLIENT_MONTHLY_BUDGET"] as const) {
+    if (process.env.NODE_ENV === "production" && !process.env[limit]?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [limit],
+        message: "is required when NODE_ENV=production: state the site's spending limit in USD",
+      });
+    }
+  }
   if (
     value.OPERATOR_API_KEY &&
     value.REPORTING_AGENT_API_KEY &&
