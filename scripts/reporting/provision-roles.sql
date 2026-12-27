@@ -128,12 +128,15 @@ GRANT SELECT ON
   reporting.job_failures_recent,
   reporting.pending_approvals,
   reporting.link_prospects_uncontacted,
+  reporting.paid_performance_signals,
   reporting.refresh_log
 TO seo_human_reporting;
 
 -- Agent surface: masked client dimension, no name/domain/contact anywhere.
 -- link_prospects_uncontacted and pending_approvals are absent on purpose:
 -- the first carries contact PII, the second carries client identity.
+-- paid_performance_signals is absent for the second reason; agents read its masked
+-- projection through the gateway.
 GRANT SELECT ON
   reporting.clients_agent,
   reporting.mv_weekly_keyword_movements,

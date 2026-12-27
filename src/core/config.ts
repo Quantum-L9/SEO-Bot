@@ -156,6 +156,12 @@ const envSchema = z.object({
   // is locked (401) — fail closed. Set this to enable dashboard access.
   OPERATOR_API_KEY: z.string().optional(),
 
+  // Advertising-Bot's own machine credential (ADR-0029). It opens /api/advertising/*
+  // and nothing else, and no other key opens that surface. When unset, the surface is
+  // locked (401). It names the caller only: which clients it may ask about is set per
+  // client by the operator.
+  ADVERTISING_BOT_API_KEY: z.preprocess(blankToUndefined, z.string().min(32).optional()),
+
   // Comma-separated CORS allow-list for the operator API. When unset, CORS is
   // disabled (same-origin only) — the safe default for an operator-only surface.
   DASHBOARD_ALLOWED_ORIGINS: z.string().optional(),
@@ -351,6 +357,15 @@ const configSchema = envSchema.superRefine((value, ctx) => {
       message:
         "must not equal OPERATOR_API_KEY — the reporting agent surface requires its own secret",
     });
+  }
+  for (const other of ["SEO_BOT_API_KEY", "OPERATOR_API_KEY", "REPORTING_AGENT_API_KEY"] as const) {
+    if (value.ADVERTISING_BOT_API_KEY && value.ADVERTISING_BOT_API_KEY === value[other]) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["ADVERTISING_BOT_API_KEY"],
+        message: `must not equal ${other}: Advertising-Bot requires its own secret`,
+      });
+    }
   }
   if (value.L9_MEMORY_MODE === "required" && !value.L9_MEMORY_TOKEN) {
     ctx.addIssue({

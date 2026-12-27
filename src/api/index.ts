@@ -26,6 +26,7 @@ import { PACKAGE_VERSION } from "../core/version.js";
 import { getDailyLlmSpend } from "../llm/index.js";
 import { headlineVitals } from "../modules/web-vitals/headline.js";
 import { primaryMarketRows, storedLocationName } from "../services/search-markets.js";
+import { registerAdvertisingRoutes } from "./advertising/index.js";
 import { registerBuildIntelligenceRoutes } from "./build-intelligence.js";
 import { projectClientForApi } from "./client-projection.js";
 import { registerClientRoutes } from "./clients/register.js";
@@ -128,6 +129,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
   await registerReportingRoutes(app);
   await registerOutcomeReportRoutes(app);
   await registerSearchReadinessRoute(app);
+  await registerAdvertisingRoutes(app);
 
   app.get("/health", async () => {
     const db = getDb();

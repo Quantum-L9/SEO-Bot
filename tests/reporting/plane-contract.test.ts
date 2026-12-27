@@ -48,7 +48,8 @@ const INTELLIGENCE_VIEWS = migration("0005_intelligence_reporting_views.sql");
  * them all — pinning them to 0002 alone would have made every later reporting
  * migration invisible to the very test that exists to catch drift.
  */
-const REPORTING_MIGRATIONS = [MIGRATION, BENCHMARKS, INTELLIGENCE_VIEWS].join("\n");
+const PAID_SIGNALS = migration("0014_paid_performance_signals.sql");
+const REPORTING_MIGRATIONS = [MIGRATION, BENCHMARKS, INTELLIGENCE_VIEWS, PAID_SIGNALS].join("\n");
 
 /**
  * The migration with `--` line comments stripped. Assertions about what the

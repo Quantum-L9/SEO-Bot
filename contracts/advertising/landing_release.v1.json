@@ -1,0 +1,193 @@
+{
+  "contract": "urn:l9:seo-bot:landing_release:1.0",
+  "provider": "Quantum-L9/SEO-Bot",
+  "purpose": "What SEO-Bot verified about one page of a client's current production release. A read: it changes nothing.",
+  "http": {
+    "method": "GET",
+    "path": "/api/advertising/v1/landing-release",
+    "parameters_in": "query"
+  },
+  "security": {
+    "scheme": "bearer",
+    "credential": "ADVERTISING_BOT_API_KEY",
+    "rules": [
+      "The credential opens the two advertising routes and no other. No other SEO-Bot credential opens them.",
+      "It names the caller, not the tenant. A tenant_ref counts only when a SEO-Bot operator bound it to exactly one active client.",
+      "An unknown, unbound or ambiguous tenant_ref is answered 403 in one form, which says nothing about the client.",
+      "HTTPS only."
+    ]
+  },
+  "request": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "tenant_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "pattern": "^[^\\p{Cc}\\p{Cs}]+$"
+      },
+      "url": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048
+      }
+    },
+    "required": ["tenant_ref", "url"],
+    "additionalProperties": false
+  },
+  "answer": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "string",
+            "const": "urn:l9:seo-bot:landing_release:1.0"
+          },
+          "outcome": {
+            "type": "string",
+            "const": "found"
+          },
+          "release": {
+            "type": "object",
+            "properties": {
+              "tenant_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[^\\p{Cc}\\p{Cs}]+$"
+              },
+              "url": {
+                "type": "string"
+              },
+              "release_ref": {
+                "type": "string"
+              },
+              "verification": {
+                "type": "string",
+                "enum": ["pass", "fail", "not_run"]
+              },
+              "verified_at": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 253402300799
+              },
+              "valid_until": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 253402300799
+              }
+            },
+            "required": [
+              "tenant_ref",
+              "url",
+              "release_ref",
+              "verification",
+              "verified_at",
+              "valid_until"
+            ],
+            "additionalProperties": false
+          },
+          "provenance": {
+            "type": "object",
+            "properties": {
+              "released_at": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 253402300799
+              },
+              "content_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "check_contract_version": {
+                "type": "string"
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["released_at", "content_digest", "check_contract_version", "checks"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["contract", "outcome", "release", "provenance"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "string",
+            "const": "urn:l9:seo-bot:landing_release:1.0"
+          },
+          "outcome": {
+            "type": "string",
+            "const": "missing"
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["no_release", "release_withdrawn", "page_not_in_release", "not_verified"]
+          }
+        },
+        "required": ["contract", "outcome", "reason"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "string",
+            "const": "urn:l9:seo-bot:landing_release:1.0"
+          },
+          "outcome": {
+            "type": "string",
+            "const": "unavailable"
+          },
+          "reason": {
+            "type": "string",
+            "const": "verification_pending"
+          }
+        },
+        "required": ["contract", "outcome", "reason"],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "status": {
+    "found": 200,
+    "missing": 200,
+    "unavailable": 503
+  },
+  "rules": [
+    "A response is evidence only when its body has this contract and outcome found. The HTTP status alone never is.",
+    "The page is verified when verification is pass and verified_at <= now < valid_until. SEO-Bot returns an expired verdict with its own dates and does not renew it.",
+    "url is https, without login, query or fragment, and names one page of the release on the client's production origin. Anything else is missing with page_not_in_release. It is returned as asked.",
+    "The address is the one the site's own sitemap names, closing slash included. Another spelling of a released page is missing with not_verified.",
+    "release_ref names the production release SEO-Bot has on record as current. A verdict of an earlier or withdrawn release is never returned.",
+    "verified_at is the start of the check. A check runs after each production release and every 12 hours; a verdict is valid for 26 hours.",
+    "fail and not_run name their checks in provenance.checks. The verdict covers every check of Website-Bot's discoverability contract that names the page, and the transport checks of its origin. robots.txt and sitemap files as such are not in it.",
+    "unavailable with verification_pending: the release was recorded less than two hours ago and no check has decided the page. After that the answer is found with not_run, or missing with not_verified.",
+    "Not covered: that the live page is byte for byte the released one. The check reads the live page while release_ref is on record as current; content_digest is Website-Bot's own and is passed on, not recomputed."
+  ],
+  "consumer_mapping": {
+    "port": "urn:l9:advertising-bot-service:port:evidence:1.0",
+    "landing_release": {
+      "found": "found{release}",
+      "missing": "missing",
+      "unavailable": "unavailable",
+      "Every other response, a response without this contract's body, a timeout and a broken connection": "unavailable"
+    },
+    "landing_now": {
+      "found": "known{release}",
+      "missing": "known{}",
+      "unavailable": "unavailable",
+      "Every other response, a response without this contract's body, a timeout and a broken connection": "unavailable"
+    }
+  }
+}

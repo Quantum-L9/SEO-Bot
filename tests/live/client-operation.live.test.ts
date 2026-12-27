@@ -114,6 +114,9 @@ describe("the deployment contract's operations", () => {
     expect(contract).toContain(
       `${program} search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]`,
     );
+    expect(contract).toContain(
+      `${program} advertising, {parameter: domain}, {parameter: state}, {parameter: tenant_ref}]`,
+    );
   });
 
   it("are refused with a wrong command or a wrong number of arguments", async () => {

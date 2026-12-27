@@ -1,0 +1,195 @@
+{
+  "contract": "urn:l9:seo-bot:paid_signal:1.0",
+  "provider": "Quantum-L9/SEO-Bot",
+  "purpose": "Keep one paid-advertising result as evidence. Keeping it authorizes nothing: no website change, no spending, no message.",
+  "http": {
+    "method": "POST",
+    "path": "/api/advertising/v1/paid-signals",
+    "parameters_in": "json body",
+    "headers": {
+      "Idempotency-Key": "signal.signal_id"
+    }
+  },
+  "security": {
+    "scheme": "bearer",
+    "credential": "ADVERTISING_BOT_API_KEY",
+    "rules": [
+      "The credential opens the two advertising routes and no other. No other SEO-Bot credential opens them.",
+      "It names the caller, not the tenant. A tenant_ref counts only when a SEO-Bot operator bound it to exactly one active client.",
+      "An unknown, unbound or ambiguous tenant_ref is answered 403 in one form, which says nothing about the client.",
+      "HTTPS only."
+    ]
+  },
+  "request": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "contract": {
+        "type": "string",
+        "const": "urn:l9:seo-bot:paid_signal:1.0"
+      },
+      "signal": {
+        "type": "object",
+        "properties": {
+          "signal_id": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "tenant_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^[^\\p{Cc}\\p{Cs}]+$"
+          },
+          "destination": {
+            "type": "string",
+            "const": "seo_bot"
+          },
+          "observation_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^[^\\p{Cc}\\p{Cs}]+$"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^[^\\p{Cc}\\p{Cs}]+$"
+          },
+          "topic_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "pattern": "^[^\\p{Cc}\\p{Cs}]+$"
+          },
+          "clicks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "conversions": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "conversion_evidence": {
+            "type": "string",
+            "enum": ["site_event", "business_verified"]
+          },
+          "window_start": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 253402300799
+          },
+          "window_end": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 253402300799
+          },
+          "emitted_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 253402300799
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 253402300799
+          }
+        },
+        "required": [
+          "signal_id",
+          "tenant_ref",
+          "destination",
+          "observation_ref",
+          "operation_id",
+          "topic_ref",
+          "clicks",
+          "conversions",
+          "conversion_evidence",
+          "window_start",
+          "window_end",
+          "emitted_at",
+          "expires_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": ["contract", "signal"],
+    "additionalProperties": false
+  },
+  "answer": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "string",
+            "const": "urn:l9:seo-bot:paid_signal:1.0"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["accepted", "known"]
+          },
+          "signal_id": {
+            "type": "string"
+          }
+        },
+        "required": ["contract", "outcome", "signal_id"],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "string",
+            "const": "urn:l9:seo-bot:paid_signal:1.0"
+          },
+          "outcome": {
+            "type": "string",
+            "const": "rejected"
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["malformed", "identity_mismatch", "conflicting_payload", "expired"]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": ["contract", "outcome", "reason"],
+        "additionalProperties": false
+      }
+    ]
+  },
+  "status": {
+    "accepted": 201,
+    "known": 200,
+    "rejected": [409, 422]
+  },
+  "identity": {
+    "field": "signal.signal_id",
+    "derivation": "'sha256:' + hex(SHA-256(RFC 8785 JSON of {destination, observation_ref, tenant_ref}))"
+  },
+  "rules": [
+    "accepted is answered only after the signal is committed.",
+    "The same signal again is known and changes nothing, also after it expired and also when two arrive at once.",
+    "Different content under a signal_id already kept is rejected with conflicting_payload (409). What was kept stays.",
+    "window_start < window_end <= emitted_at < expires_at.",
+    "A signal dated more than five minutes ahead of SEO-Bot's clock gets 425 without an outcome: nothing is kept, and the same signal is accepted once its time has come.",
+    "rejected is final: the same signal will be rejected again. Nothing was kept.",
+    "Every other response leaves it open whether the signal was kept. Send the same signal again; its id makes that safe.",
+    "topic_ref is kept as given. The sender guarantees that it is never text a visitor typed."
+  ],
+  "consumer_mapping": {
+    "port": "urn:l9:advertising-bot-service:port:seo_bot:1.0",
+    "deliver_signal": {
+      "accepted": "accepted",
+      "known": "known",
+      "rejected": "rejected_for_good",
+      "Every other response, a response without this contract's body, a timeout and a broken connection": "unanswered"
+    }
+  }
+}
