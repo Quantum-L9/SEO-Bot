@@ -66,6 +66,8 @@ REPO_TEST_FAST += \
 	tests/modules/discoverability \
 	tests/services/search-submission \
 	tests/core/config-discoverability
+# Advertising-Bot's two contracts (ADR-0029); the evidence behind them is under discoverability.
+REPO_TEST_FAST += tests/api/advertising
 # The locked spending limits and the persistent spend ledger (ADR-0027).
 REPO_TEST_FAST += tests/deployment
 

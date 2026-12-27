@@ -970,6 +970,62 @@ export const REPORTING_VIEWS: readonly ReportingViewDefinition[] = [
     defaultLimit: 50,
     maxLimit: 250,
   },
+  {
+    name: "paid_performance_signals",
+    relation: '"reporting"."paid_performance_signals"',
+    description:
+      "Paid clicks and conversions per advertising topic, as Advertising-Bot reported them. " +
+      "Each row says which evidence its conversions have.",
+    projections: {
+      operator: [
+        "client_id",
+        "client_name",
+        "domain",
+        "operation_id",
+        "topic_ref",
+        "clicks",
+        "conversions",
+        "conversion_evidence",
+        "window_start",
+        "window_end",
+        "expires_at",
+        "received_at",
+      ],
+      agent: [
+        "clicks",
+        "conversions",
+        "conversion_evidence",
+        "window_start",
+        "window_end",
+        "expires_at",
+        "received_at",
+      ],
+    },
+    filters: {
+      client_id: CLIENT_FILTER,
+      evidence: {
+        kind: "enum",
+        column: "conversion_evidence",
+        operator: "=",
+        values: ["site_event", "business_verified"],
+        description: "What the conversions were counted from.",
+      },
+      days: {
+        kind: "recentDays",
+        column: "window_end",
+        min: 1,
+        max: 400,
+        description: "Measured until at most this many days ago.",
+      },
+    },
+    orderBy: {
+      window_end_desc: "window_end DESC, received_at DESC",
+      clicks_desc: "clicks DESC, window_end DESC",
+    },
+    defaultOrderBy: "window_end_desc",
+    defaultLimit: 50,
+    maxLimit: 250,
+  },
 ] as const;
 
 const VIEW_INDEX: ReadonlyMap<string, ReportingViewDefinition> = new Map(

@@ -21,6 +21,7 @@ runtime:
   # is a reviewed change to this file. Secrets come from the Infisical project seo-bot:
   # DATABASE_URL, POSTHOG_PERSONAL_API_KEY, DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD,
   # PAGESPEED_API_KEY, DEEPSEEK_API_KEY, SEO_BOT_API_KEY, OPERATOR_API_KEY.
+  # Optional: ADVERTISING_BOT_API_KEY opens /api/advertising/* (ADR-0029).
   environment:
     NODE_ENV: production
     BOT_PORT: "3100"
@@ -184,6 +185,16 @@ operations:
       domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
       state: {type: string, pattern: "^(on|off)$"}
       property: {type: string, pattern: "^(current|sc-domain:[a-z0-9.-]+|https://[a-z0-9.-]+/)$", default: current}
+    timeout_seconds: 60
+  # Lets Advertising-Bot ask about this client, under the name it uses for it (ADR-0029).
+  advertising:
+    description: Open one client to Advertising-Bot under a tenant name, or close it.
+    changes_data: true
+    command: [node, dist/operations/client.js, advertising, {parameter: domain}, {parameter: state}, {parameter: tenant_ref}]
+    parameters:
+      domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
+      state: {type: string, pattern: "^(on|off)$"}
+      tenant_ref: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$", max_length: 255}
     timeout_seconds: 60
 secrets:
   authority: infisical

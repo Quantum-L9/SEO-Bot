@@ -2,6 +2,23 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## Unreleased
+
+### Added
+
+- Two contracts for Advertising-Bot (ADR-0029), in `contracts/advertising/`: whether a landing page is a verified release, and delivering a paid result once. Both are closed until `ADVERTISING_BOT_API_KEY` is set and an operator binds the client.
+- Each live check keeps its verdict per page, under the production release it checked.
+- An operation for l9-deploy's Release Operation: `advertising`.
+- The reporting view `paid_performance_signals`.
+
+### Changed
+
+- A new production release queues a live check at once, also when its site spec did not change. The check is free.
+
+### Database
+
+- Migration `0014` adds one table, one index and one view. It changes no stored row.
+
 ## 2.1.3 - 2026-12-26
 
 The release scan refused 2.1.2, so it was published and never deployed. This release carries everything 2.1.2 names below.

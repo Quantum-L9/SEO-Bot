@@ -32,10 +32,12 @@ The script above is not in the released image. On C2, dispatch [Release Operatio
 | --- | --- |
 | `client-add` | `{"domain": "example.com", "name": "Example", "industry": "consulting"}` |
 | `search-performance` | `{"domain": "example.com", "state": "on", "property": "sc-domain:example.com"}` |
+| `advertising` | `{"domain": "example.com", "state": "on", "tenant_ref": "example"}` |
 
 - `client-add` is for a site that Website-Bot has not released. A handoff adds its own client. An added client is monitored from the next scheduled run, with paid jobs inside the spend limits.
 - `property` is the name Search Console shows: `sc-domain:example.com` for a domain property, `https://www.example.com/` for a URL prefix. `current` keeps the stored one.
 - The daily job runs at 11:00 New York time. It needs `GOOGLE_SERVICE_ACCOUNT_JSON`, and that account must be a user of the property.
+- `advertising` lets Advertising-Bot ask about this client under the name `tenant_ref`, and deliver paid results for it. One name is one client. See [docs/api/advertising.md](docs/api/advertising.md).
 
 #### When a site gets its real domain
 
@@ -675,6 +677,7 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `TELEGRAM_CHAT_ID` | No | Emergency alerts |
 | `OPERATOR_API_KEY` | Yes | Operator API/dashboard auth; also the operator audience on `/api/reporting/*` |
 | `REPORTING_AGENT_API_KEY` | No | Opt-in agent audience for `/api/reporting/*` (masked projections only). Must differ from `OPERATOR_API_KEY` — startup fails if they match |
+| `ADVERTISING_BOT_API_KEY` | No | Advertising-Bot's own key for `/api/advertising/*` and nothing else (ADR-0029). At least 32 characters and different from every other key, or startup fails. Unset, those routes answer 401 |
 | `INTELLIGENCE_MODE` | No | Default `off`. Rollout ladder: `off` / `observe` / `recommend` / `route_safe` / `route_llm` / `full`. See **Intelligence Plane — Staged Cutover** |
 | `INTELLIGENCE_ALLOW_OUTREACH_ROUTING` | No | Default off. Permits queueing `links:process-outreach`. Needs `route_safe`+ as well; no mode grants it alone. Only `true`/`1` enable |
 | `INTELLIGENCE_ALLOW_SITE_MUTATION` | No | Default off. Permits queueing jobs classed as site-mutating; none exists today, because SEO-Bot writes to no site. Needs `route_safe`+ as well; `serp:execute-surpass-plans` is separately excluded from `TRIGGERABLE_JOBS`. Only `true`/`1` enable |

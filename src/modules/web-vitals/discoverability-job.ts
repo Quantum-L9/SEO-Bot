@@ -36,6 +36,11 @@ import {
   verifyDiscoverability,
 } from "./discoverability-verifier.js";
 import {
+  JobExecutionLandingEvidenceStore,
+  type LandingEvidenceStore,
+  recordLandingEvidence,
+} from "./landing-evidence.js";
+import {
   JobExecutionLinkGraphStore,
   type LinkGraphStore,
   recordLinkGraph,
@@ -251,11 +256,30 @@ export async function keepLinkGraph(
   }
 }
 
+/**
+ * Keeps what the run found on each page. As with the link graph, a verdict that cannot
+ * be stored costs one observation: the page stays unverified until the next run.
+ */
+export async function keepLandingEvidence(
+  check: Parameters<typeof recordLandingEvidence>[1],
+  store: LandingEvidenceStore = new JobExecutionLandingEvidenceStore(),
+): Promise<void> {
+  const { clientId } = check;
+  try {
+    const outcome = await recordLandingEvidence(store, check);
+    logger.info({ clientId, outcome }, "Landing page evidence");
+  } catch (error) {
+    const err = error instanceof Error ? error.message : String(error);
+    logger.error({ clientId, err }, "Landing page evidence could not be stored");
+  }
+}
+
 async function verifyClientDiscoverability(job: Job): Promise<void> {
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId || !capabilityGate(job.data, "verify")) return;
   const config = getConfig();
   const stateStore = new JobExecutionTransportStateStore();
+  const startedAt = new Date();
   const outcome = await runDiscoverabilityVerification(
     clientConfig,
     config.DISCOVERABILITY_CONTRACT_SOURCE,
@@ -264,7 +288,10 @@ async function verifyClientDiscoverability(job: Job): Promise<void> {
   const findings = outcome.status === "verified" ? outcome.report.findings.length : 1;
   logger.info({ clientId, status: outcome.status, findings }, "Discoverability verified");
   await notifyVerificationOutcome(clientDomain, outcome);
-  if (outcome.status === "verified") await keepLinkGraph(clientId, outcome.report);
+  if (outcome.status === "verified") {
+    await keepLinkGraph(clientId, outcome.report);
+    await keepLandingEvidence({ clientId, clientConfig, startedAt, ...outcome });
+  }
 
   // Contract 1.2.0 and later: the transport checks ran inside the verifier, under their
   // contract ids and the contract's thresholds; they are not run twice.

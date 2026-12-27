@@ -16,6 +16,8 @@
  *      - /api/reporting/*          → OPERATOR_API_KEY (operator audience) or
  *        REPORTING_AGENT_API_KEY (masked agent audience). The credential — not
  *        the request — decides which column projections are reachable;
+ *      - /api/advertising/*        → ADVERTISING_BOT_API_KEY machine credential only
+ *        (ADR-0029), which opens nothing else;
  *      - other protected routes    → OPERATOR_API_KEY only (dashboard/operator).
  *
  * Fail-closed: if the surface's own key is unset, its protected routes return
@@ -40,6 +42,11 @@ declare module "fastify" {
      * from the credential presented, and never from anything in the request body.
      */
     reportingActor?: ReportingActor;
+    /**
+     * True once ADVERTISING_BOT_API_KEY was presented. The advertising routes refuse a
+     * request without it, so a path this hook read as another surface reaches nothing.
+     */
+    advertisingBot?: boolean;
   }
 }
 
@@ -92,6 +99,11 @@ export function parseAuthSecret(header: string | undefined): string | null {
 /** True when the path belongs to the reporting SQL plane (ADR-0015). */
 export function isReportingSurface(pathname: string): boolean {
   return pathname === "/api/reporting" || pathname.startsWith("/api/reporting/");
+}
+
+/** True when the path belongs to Advertising-Bot's machine surface (ADR-0029). */
+export function isAdvertisingSurface(pathname: string): boolean {
+  return pathname === "/api/advertising" || pathname.startsWith("/api/advertising/");
 }
 
 /**
@@ -213,6 +225,21 @@ export function registerApiSecurity(app: FastifyInstance): void {
       logger.warn({ ip: request.ip, path }, "Rejected unauthenticated reporting request");
       reply.header("WWW-Authenticate", 'Basic realm="L9 SEO Bot"');
       return reply.status(401).send({ error: "unauthorized" });
+    }
+
+    // ── Advertising-Bot: its own key, on its own routes, as a Bearer token ───
+    if (isAdvertisingSurface(path)) {
+      const { ADVERTISING_BOT_API_KEY: advertisingKey } = getConfig();
+      const bearer = request.headers.authorization?.startsWith("Bearer ") ? presented : null;
+      if (advertisingKey && bearer !== null && constantTimeEqual(bearer, advertisingKey)) {
+        request.advertisingBot = true;
+        return;
+      }
+      logger.warn({ ip: request.ip, path }, "Rejected unauthenticated advertising request");
+      reply.header("WWW-Authenticate", 'Bearer realm="L9 SEO Bot"');
+      return reply
+        .status(401)
+        .send({ error: advertisingKey ? "unauthorized" : "authentication not configured" });
     }
 
     const machine = path.startsWith("/api/build-intelligence/");

@@ -11,13 +11,16 @@
  *
  *   node dist/operations/client.js add <domain> <name> <industry>
  *   node dist/operations/client.js search-performance <domain> <on|off> <property|current>
+ *   node dist/operations/client.js advertising <domain> <on|off> <tenant_ref>
  *
  * `add` is for a site that Website-Bot has not released; a later handoff for the
  * same domain finds the row and keeps the switch set here.
  */
 
 import { pathToFileURL } from "node:url";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
+import { tenantRefSchema } from "../api/advertising/contracts.js";
+import { ADVERTISING_CONFIG_KEY, boundToTenant } from "../api/advertising/tenant.js";
 import { bootstrapEnvironment } from "../core/boot.js";
 import { loadConfig } from "../core/config.js";
 import { closeDb, getDb, schema } from "../core/database/index.js";
@@ -29,7 +32,7 @@ import { verifyPropertyOwnership } from "../modules/search-measurement/property-
 import { bareHost } from "../services/client-host.js";
 
 const USAGE =
-  "usage: client.js add <domain> <name> <industry> | search-performance <domain> <on|off> <property|current>";
+  "usage: client.js add <domain> <name> <industry> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -107,12 +110,57 @@ export async function setSearchPerformance(
   });
 }
 
+/**
+ * Open one client to Advertising-Bot under the tenant name that service uses, or close it.
+ * `off` names the tenant too, so that a mistyped domain closes nothing.
+ */
+export async function setAdvertisingTenant(
+  domain: string,
+  state: string,
+  tenantRef: string,
+): Promise<string> {
+  const host = hostOf(domain);
+  if ((state !== "on" && state !== "off") || !tenantRefSchema.safeParse(tenantRef).success)
+    throw new Error(USAGE);
+  return getDb().transaction(async (tx) => {
+    const { clients } = schema;
+    const [client] = await tx
+      .select()
+      .from(clients)
+      .where(eq(clients.domain, host))
+      .limit(1)
+      .for("update");
+    if (!client) throw new Error(`${host} is not a client`);
+    const { [ADVERTISING_CONFIG_KEY]: stored, ...config } = asRecord(client.config);
+    const bound = asRecord(stored).tenant_ref;
+    if (bound !== undefined && bound !== tenantRef)
+      throw new Error(`${host} is bound to another tenant; turn that one off first`);
+
+    if (state === "on") {
+      if (client.active !== true) throw new Error(`${host} is not an active client`);
+      const [other] = await tx
+        .select({ domain: clients.domain })
+        .from(clients)
+        .where(and(ne(clients.id, client.id), boundToTenant(tenantRef)))
+        .limit(1);
+      if (other) throw new Error(`the tenant is already bound to ${other.domain}`);
+      config[ADVERTISING_CONFIG_KEY] = { tenant_ref: tenantRef };
+    }
+    await tx
+      .update(clients)
+      .set({ config, updatedAt: new Date() })
+      .where(eq(clients.id, client.id));
+    return `advertising is ${state} for ${host}, tenant ${tenantRef}`;
+  });
+}
+
 export async function run(args: readonly string[]): Promise<string> {
   const [command, ...rest] = args;
   if (rest.length !== 3) throw new Error(USAGE);
   const [domain, second, third] = rest;
   if (command === "add") return addClient(domain, second, third);
   if (command === "search-performance") return setSearchPerformance(domain, second, third);
+  if (command === "advertising") return setAdvertisingTenant(domain, second, third);
   throw new Error(USAGE);
 }
 

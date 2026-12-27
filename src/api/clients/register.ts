@@ -167,11 +167,13 @@ type DiscoverabilityConfig =
       discoverability?: Record<string, unknown>;
     };
 
-/** What a handoff resolves to: the config part, and the spec digest to verify now, if any. */
+/** What a handoff resolves to: the config part, and what to verify now, if anything. */
 interface HandoffDiscoverability {
   config: DiscoverabilityConfig;
-  /** Set when the spec is new, changed, or was never queued for verification. */
-  verifySiteSpecDigest?: string;
+  /** `EnrollmentPlanInput.verifyKey`; also set for a check that was planned and never queued. */
+  verifyKey?: string;
+  /** The spec this handoff carried, if any. */
+  siteSpec?: { origin: string; digest: string };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -534,6 +536,7 @@ function discoverabilityForHandoff(
   contract: WebsiteFactoryHandoffV3,
   domain: string,
   existingConfig: Record<string, unknown> | undefined,
+  newProductionRelease: boolean,
 ): HandoffDiscoverability {
   const existingBlock = existingConfig?.discoverability;
   const stored = asRecord(existingBlock);
@@ -563,14 +566,20 @@ function discoverabilityForHandoff(
       "Discoverability site spec changed by re-handoff",
     );
   }
-  const verifyDue =
-    stored?.site_spec_digest !== merged.digest ||
-    pendingEnrollment(existingConfig).some(
-      ({ job, key }) => job === VERIFY_DISCOVERABILITY_ENROLLMENT_JOB && key === merged.digest,
-    );
+  // A production release is checked once it is recorded: what was verified before
+  // it says nothing about its pages (ADR-0029).
+  const release = contract.integrity.payload_digest;
+  // One that was planned and never queued stays due, whichever handoff planned it.
+  const owed = pendingEnrollment(existingConfig).find(
+    ({ job }) => job === VERIFY_DISCOVERABILITY_ENROLLMENT_JOB,
+  );
+  let verifyKey = owed?.key;
+  if (newProductionRelease) verifyKey = release;
+  else if (stored?.site_spec_digest !== merged.digest) verifyKey = merged.digest;
   return {
     config: { discoverability_site_spec_status: "provided", discoverability: merged.block },
-    ...(verifyDue ? { verifySiteSpecDigest: merged.digest } : {}),
+    siteSpec: { origin: merged.origin, digest: merged.digest },
+    ...(verifyKey ? { verifyKey } : {}),
   };
 }
 
@@ -716,7 +725,18 @@ async function storeRegistration(
   now: Date,
 ): Promise<StoredRegistration | undefined> {
   const { readiness } = outcome;
-  const discoverability = discoverabilityForHandoff(contract, domain, existing?.config);
+  const release = productionRelease(contract, existing?.config);
+  const discoverability = discoverabilityForHandoff(
+    contract,
+    domain,
+    existing?.config,
+    release.record !== undefined,
+  );
+  const record = release.record && {
+    ...release.record,
+    recordedAt: now.toISOString(),
+    ...(discoverability.siteSpec ? { siteSpec: discoverability.siteSpec } : {}),
+  };
   const recency = handoffRecency(contract, existing?.config);
 
   // What a failed probe may replace is decided by recency, not by the probe:
@@ -740,7 +760,7 @@ async function storeRegistration(
   const plan = enrollmentPlan({
     contractDigest: contract.integrity.payload_digest,
     firstActivation: !existing?.active,
-    verifySiteSpecDigest: keepVerified ? undefined : discoverability.verifySiteSpecDigest,
+    verifyKey: keepVerified ? undefined : discoverability.verifyKey,
     carriedOver: pendingEnrollment(existing?.config).filter(
       ({ job }) =>
         keepVerified || (PAID_BASELINE_MONITORING_JOBS as readonly string[]).includes(job),
@@ -762,12 +782,11 @@ async function storeRegistration(
         }
       : {}),
   };
-  const release = productionRelease(contract, existing?.config);
   const analytics = analyticsMapping(contract, existing?.posthogProjectId);
   // `config` is what a first insert stores. On conflict with a kept row
   // only the attempt record is merged in; otherwise the handoff's keys are.
   const config: Record<string, unknown> = {
-    ...buildClientConfig(contract, discoverability.config, release.record, analytics, readiness),
+    ...buildClientConfig(contract, discoverability.config, record, analytics, readiness),
     ...attempt,
   };
   const identity = {

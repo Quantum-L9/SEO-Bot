@@ -16,6 +16,7 @@
  */
 
 import {
+  bigint,
   bigserial,
   boolean,
   date,
@@ -275,6 +276,41 @@ export const referringDomainSnapshots = pgTable(
       table.clientId,
       table.target,
       table.snapshotDate,
+    ),
+  }),
+);
+
+/**
+ * Paid-advertising results that Advertising-Bot passed on (ADR-0029). The key is the
+ * signal's own id, which its tenant, destination and observation decide, so the same
+ * signal can be stored once only, whichever client its tenant is bound to later.
+ */
+export const paidPerformanceSignals = pgTable(
+  "paid_performance_signals",
+  {
+    signalId: varchar("signal_id", { length: 71 }).primaryKey(), // sha256:<hex>
+    clientId: uuid("client_id")
+      .notNull()
+      .references(() => clients.id),
+    tenantRef: varchar("tenant_ref", { length: 255 }).notNull(),
+    observationRef: varchar("observation_ref", { length: 255 }).notNull(),
+    operationId: varchar("operation_id", { length: 255 }).notNull(),
+    topicRef: varchar("topic_ref", { length: 255 }).notNull(),
+    clicks: bigint("clicks", { mode: "number" }).notNull(),
+    conversions: bigint("conversions", { mode: "number" }).notNull(),
+    conversionEvidence: varchar("conversion_evidence", { length: 20 }).notNull(),
+    windowStart: timestamp("window_start").notNull(),
+    windowEnd: timestamp("window_end").notNull(),
+    emittedAt: timestamp("emitted_at").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    /** sha256 of the whole signal: tells a repeat from another signal under its id. */
+    payloadDigest: varchar("payload_digest", { length: 64 }).notNull(),
+    receivedAt: timestamp("received_at").notNull(),
+  },
+  (table) => ({
+    clientWindowIdx: index("idx_paid_performance_signals_client_window").on(
+      table.clientId,
+      table.windowEnd,
     ),
   }),
 );
