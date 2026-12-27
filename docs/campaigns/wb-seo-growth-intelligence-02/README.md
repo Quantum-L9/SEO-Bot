@@ -52,6 +52,24 @@ after its migrations had already changed the database. l9-deploy does not compar
 only its onboarding guide asks for a free one. The next release declares 18110 and makes l9-deploy compare
 the version that `/health` answers with the released one.
 
+## The release after 2.1.3
+2.2.0, because #283 adds features. Checked on `303cc73d`, before its version was set:
+
+| Check | Result |
+|---|---|
+| Release scan as the release runs it (l9-ci-sdk `8d866bc0`, Semgrep 1.188.0, strict and required) | It refused one test double from #283. Repaired: no finding in 489 files. The control, 2.1.2, shows its two |
+| Image scan: Grype on the image | No critical or high finding; two medium |
+| Live suite and invariants | 217 of 217; all hold |
+| 2.1.2 schema with a row, then migration 0014 | The row stays, one table is added, a second run changes nothing |
+| Start with every setting of the contract | Healthy, both service probes pass, user `1000:1000` |
+| Spending limits, asked of the running image | 1 USD a day, 20 USD a month. After 0.60 USD a call of 0.50 USD is refused until the next day; at 0.90 USD a day the month ends at 19.80 USD |
+
+Not run: the scan and image build on the tag, and a real deployment. Perplexity and Hunter calls are not
+counted by these limits; neither has a key in the vault, so neither can be called.
+
+C2 has no earlier release of SEO-Bot, so a failed first deployment follows l9-deploy's
+`docs/runbooks/first-deploy-recovery.md`. From the second release on, a failed one returns to the one before by itself.
+
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
 release skill's container trial, which could not run because the image has no npm.
