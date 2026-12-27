@@ -19,8 +19,8 @@
  * scheduled job uses `clientConfig.canonicalClientId` and shares the client's
  * ceilings with its builds. A client registered without one, or a job queued
  * without its client config, falls back to the database id. LLM calls made by
- * the SEO modules are recorded under the database id, so for a client that has
- * a canonical id they count toward the global ceiling but not toward this total.
+ * the SEO modules are recorded under the database id. Every reservation counts
+ * all of a site's ids (site-spend-ids.ts), so the ceilings hold for their sum.
  *
  * No per-run ceiling is recorded. The client ceilings already bound a repeated
  * run, and a second figure would need a setting of its own: set too low, it

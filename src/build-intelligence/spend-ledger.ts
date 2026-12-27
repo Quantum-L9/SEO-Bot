@@ -251,15 +251,15 @@ function addToPeriod(
   totals: PeriodTotals,
   entry: SpendEntry,
   usd: number,
-  clientId: string,
+  siteIds: ReadonlySet<string>,
   period: { month: string; week: string; day: string },
 ): void {
   const at = new Date(entry.at);
   if (monthKey(at) === period.month) {
     totals.global += usd;
-    if (entry.clientId === clientId) totals.monthly += usd;
+    if (siteIds.has(entry.clientId)) totals.monthly += usd;
   }
-  if (entry.clientId !== clientId) return;
+  if (!siteIds.has(entry.clientId)) return;
   if (isoWeekKey(at) === period.week) totals.weekly += usd;
   if (dayKey(at) === period.day) totals.daily += usd;
 }
@@ -286,6 +286,8 @@ function refusedScope(
 export interface ReservationInput {
   dir: string;
   clientId: string;
+  /** Every id this site's spend is recorded under (site-spend-ids.ts); `clientId` always counts. */
+  siteIds?: readonly string[];
   buildId: string;
   /** Upper-bound price of this one dispatch; null when the price is unknown. */
   usd: number | null;
@@ -315,9 +317,10 @@ export function reserveDirectSpendEntry(
     day: dayKey(input.now),
   };
   const reported = settlementsById(ledger);
+  const siteIds = new Set([input.clientId, ...(input.siteIds ?? [])]);
   const totals: PeriodTotals = { monthly: 0, weekly: 0, global: 0, daily: 0 };
   for (const entry of ledger.entries) {
-    addToPeriod(totals, entry, countedUsd(entry, reported), input.clientId, period);
+    addToPeriod(totals, entry, countedUsd(entry, reported), siteIds, period);
   }
   const spent = input.buildId
     ? ledger.entries

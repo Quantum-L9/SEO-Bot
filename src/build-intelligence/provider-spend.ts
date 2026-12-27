@@ -15,6 +15,7 @@
 import { getConfig } from "../core/config.js";
 import type { DataForSeoSpendGate } from "../services/dataforseo.js";
 import { BudgetExhaustedError, SpendLedgerIoError } from "./deepseek-llm.js";
+import { siteSpendIds } from "./site-spend-ids.js";
 import {
   type DirectSpendCeilings,
   defaultSpendLedgerDir,
@@ -40,16 +41,18 @@ export function dataForSeoSpendGate(input: {
   ceilings?: DirectSpendCeilings;
   dir?: string;
   now?: () => Date;
+  siteIds?: (clientId: string) => Promise<readonly string[]>;
 }): DataForSeoSpendGate {
   const dir = input.dir ?? defaultSpendLedgerDir();
   const now = input.now ?? (() => new Date());
   return {
-    reserve(endpoint, estimatedUsd) {
+    async reserve(endpoint, estimatedUsd) {
       let result: ReturnType<typeof reserveDirectSpendEntry>;
       try {
         result = reserveDirectSpendEntry({
           dir,
           clientId: input.clientId,
+          siteIds: await (input.siteIds ?? siteSpendIds)(input.clientId),
           buildId: input.buildId,
           usd: estimatedUsd,
           ceilings: input.ceilings ?? configuredSpendCeilings(),

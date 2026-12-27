@@ -425,7 +425,7 @@ export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): n
  * provider-reported cost of a call that returned one.
  */
 export interface DataForSeoSpendGate {
-  reserve(endpoint: string, estimatedUsd: number | null): string;
+  reserve(endpoint: string, estimatedUsd: number | null): Promise<string>;
   settle(reservationId: string, reportedUsd: number): void;
 }
 
@@ -571,7 +571,7 @@ export class DataForSeoClient {
    * before it is sent; a refusal propagates as is and nothing is dispatched. A
    * client built without a ledger (a manual script) still obeys the off switch.
    */
-  private reserveCall(endpoint: string, data: unknown[]): string | undefined {
+  private async reserveCall(endpoint: string, data: unknown[]): Promise<string | undefined> {
     if (paidCallsOff()) {
       throw new BudgetExhaustedError(
         "Paid provider calls are off (DAILY_SPEND_CAP=0): builds and paid jobs are refused until it is changed; not dispatched",
@@ -599,7 +599,7 @@ export class DataForSeoClient {
   ): Promise<DataForSeoResponse> {
     for (let attempt = 1; attempt <= MAX_DATAFORSEO_ATTEMPTS && budget.remaining > 0; attempt++) {
       budget.remaining--;
-      const reservation = this.reserveCall(endpoint, data);
+      const reservation = await this.reserveCall(endpoint, data);
       try {
         const result = await this.requestOnce(endpoint, data);
         this.attemptLog.push({ endpoint, attempt, status: "ok", retry: false });
