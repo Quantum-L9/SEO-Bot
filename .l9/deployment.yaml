@@ -64,6 +64,9 @@ health:
     timeout_seconds: 10
     interval_seconds: 5
     attempts: 12
+    # /health answers package.json's version. l9-deploy requires it to equal the release tag, so
+    # another service answering on this port or host name is not taken for this release.
+    version_field: version
 release:
   strategy: replace
   automatic_rollback: true
@@ -267,7 +270,9 @@ targets:
       mode: caddy
       hostnames:
         - seo-bot.quantumaipartners.com
-      host_port: 18100
+      # Every product on C2 needs its own: L9-Ops-MCP has 18100. In use on 2026-12-27: 8210 and
+      # 8211 (Gate), 8787 (Cursor-Governance), 18080 (feedback gateway), 18090 (command center).
+      host_port: 18110
     allowed_source_refs:
       - refs/tags/v*
     secrets_environment: prod

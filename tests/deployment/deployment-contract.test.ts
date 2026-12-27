@@ -34,6 +34,13 @@ describe("production deployment contract", () => {
     expect(setting("SERP_MAPS_KEYWORDS_PER_RUN")).toBe("0");
   });
 
+  it("has a port of its own on C2, and is recognised by the version it answers", () => {
+    const port = Number(contract.match(/^ {6}host_port: (\d+)$/m)?.[1]);
+    expect(port).toBeGreaterThan(1023);
+    expect([8210, 8211, 8787, 18080, 18090, 18100]).not.toContain(port);
+    expect(contract).toMatch(/^ {2}post_deploy:\n(?: {4}.*\n)* {4}version_field: version$/m);
+  });
+
   it("keeps the spend ledger across releases, on the path the code writes to", () => {
     const inImage = defaultSpendLedgerDir().replace(process.cwd(), "/app");
     expect(contract).toContain(`mount_path: ${inImage}\n`);

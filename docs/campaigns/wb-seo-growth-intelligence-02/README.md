@@ -2,17 +2,18 @@
 # WB-SEO-GROWTH-INTELLIGENCE-02: production activation
 
 Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
-loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-26, 5:50 PM New York time.
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-27, 2:45 PM New York time.
 
-**Grade: SEO-Bot 2.1.3 is merged and published, but not deployed: the operator approved the release and
-stopped there. Nothing of the growth loop is deployed, configured or
+**Grade: SEO-Bot 2.1.3 is merged and published, but not deployed, and must not be: another product now has
+its port on C2. The release after it repairs that. Nothing of the growth loop is deployed, configured or
 operational, and no outcome is proven.** No production setting was read or changed. No paid call, outreach
 or publication was made.
 
 ## What runs today
 | What | State | Evidence |
 |---|---|---|
-| SEO-Bot | Not running. Its PostgreSQL and Redis run on C2 | l9-deploy run 51856658662 lists both and no `seo-bot-app`; `https://seo-bot.quantumaipartners.com/health` answers 502 |
+| SEO-Bot | Not running. Its PostgreSQL and Redis run on C2 | l9-deploy runs 51856658662 and 52040356090 list both and no `seo-bot-app` |
+| `https://seo-bot.quantumaipartners.com` | Answers as **L9-Ops-MCP 0.7.1**, not as SEO-Bot | `/health` names its service. The 2.1.1 deploy pointed the address at port 18100 and then stopped; L9-Ops-MCP was deployed on 18100 on 2026-12-26 (l9-deploy run 52070806548 for 0.7.1) |
 | Last deployment | 2.1.1 refused before its container started | l9-deploy run 51731254162, issue l9-deploy #230: the image names its user `node` |
 | Website-Bot | A compiler run on demand, not a service. Released as 3.1.0 | `.l9/release.json`; sites are published on Vercel |
 | `www.quantumaipartners.com` | Live, but not a build of the current pipeline | Its home page and three scripts have the digests of campaign 10's Concept D, published 2026-12-04 |
@@ -44,7 +45,30 @@ scan as not run and did not name this scan. For 2.1.3 both ran first, with the r
 
 The operator approved merging #277 and publishing 2.1.3, "then halt". It is merged as `9b2bd1a3`, and
 `v2.1.3` is published and verified (l9-repo-template run 51885490217). `l9-release.yml` was not run on it, so
-the release scan on the tag, the image and the deployment are still to come.
+the release scan on the tag, the image and the deployment were not done.
+
+**2.1.3 cannot be deployed.** It declares port 18100, which L9-Ops-MCP has. Its container would not start,
+after its migrations had already changed the database. l9-deploy does not compare the ports of two products:
+only its onboarding guide asks for a free one. The next release declares 18110 and makes l9-deploy compare
+the version that `/health` answers with the released one.
+
+## The release after 2.1.3
+2.2.0, because #283 adds features. Checked on `303cc73d`, before its version was set:
+
+| Check | Result |
+|---|---|
+| Release scan as the release runs it (l9-ci-sdk `8d866bc0`, Semgrep 1.188.0, strict and required) | It refused one test double from #283. Repaired: no finding in 489 files. The control, 2.1.2, shows its two |
+| Image scan: Grype on the image | No critical or high finding; two medium |
+| Live suite and invariants | 217 of 217; all hold |
+| 2.1.2 schema with a row, then migration 0014 | The row stays, one table is added, a second run changes nothing |
+| Start with every setting of the contract | Healthy, both service probes pass, user `1000:1000` |
+| Spending limits, asked of the running image | 1 USD a day, 20 USD a month. After 0.60 USD a call of 0.50 USD is refused until the next day; at 0.90 USD a day the month ends at 19.80 USD |
+
+Not run: the scan and image build on the tag, and a real deployment. Perplexity and Hunter calls are not
+counted by these limits; neither has a key in the vault, so neither can be called.
+
+C2 has no earlier release of SEO-Bot, so a failed first deployment follows l9-deploy's
+`docs/runbooks/first-deploy-recovery.md`. From the second release on, a failed one returns to the one before by itself.
 
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
@@ -104,8 +128,8 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 ## Open obligations
 | # | Owner | Exact action |
 |---|---|---|
-| 1 | Operator | Approve deploying SEO-Bot 2.1.3 to C2 |
-| 2 | Agent, after 1 | Run `l9-release.yml` on `v2.1.3`, follow Deploy Dispatch to its receipt, and check `/health` |
+| 1 | Operator | Approve releasing the version after 2.1.3 and deploying it to C2. Not 2.1.3 |
+| 2 | Agent, after 1 | Merge the version's pull request, run `l9-release.yml` on its tag, follow Deploy Dispatch to its receipt, and check that `/health` answers that version and `components` |
 | 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
 | 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. Do it before 2, or deploy again: the vault is read at deployment |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property of `quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. Note the property's exact name |
@@ -115,4 +139,4 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 | 9 | Operator | Approve Website-Bot #555 and a release of both bots with bot-interop 1.13.0. Website-Bot's also ships its part of the growth loop (#554); SEO-Bot's sets `INTELLIGENCE_MODE: recommend` |
 | 10 | Operator | Confirm or drop `SERP_MAPS_KEYWORDS_PER_RUN=5`. The approval was relayed, so the contract keeps `0` |
 | 11 | Operator | Name where the leads of Quantum AI Partners should be recorded |
-| 12 | Operator | Merge the Cursor-Governance pull request that gives the release trial's image Node 22.23.5 and npm, so a Node product can be tried without a mount |
+| 12 | Owner of l9-deploy | Refuse a contract whose `host_port` another product on the same server has. `l9-cognitive-runtime` and `l9-feedback-gateway` both declare 18080 |
