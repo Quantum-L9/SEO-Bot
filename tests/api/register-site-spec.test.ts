@@ -21,7 +21,8 @@ const db = vi.hoisted(() => {
   const values = vi.fn((..._args: unknown[]) => ({ onConflictDoUpdate }));
   const insert = vi.fn(() => ({ values }));
   const limit = vi.fn(async () => state.existing);
-  const where = vi.fn(() => ({ limit }));
+  // Awaited without a limit, it is the search for this site's other rows: there are none.
+  const where = vi.fn(() => Object.assign(Promise.resolve([]), { limit }));
   const from = vi.fn(() => ({ where }));
   const select = vi.fn(() => ({ from }));
   const updateSet = vi.fn((_set: { config: unknown }) => ({ where: async () => {} }));
@@ -63,6 +64,7 @@ import { settled } from "./fixtures/clients-table.js";
 import {
   HANDOFF_COMMIT as commit,
   githubFetch,
+  type HandoffOptions,
   sealedHandoff,
 } from "./fixtures/website-handoff.js";
 
@@ -88,7 +90,12 @@ function handoffSpec(overrides: Record<string, unknown> = {}) {
 
 const REPO = "Quantum-L9/site-example";
 
-function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z", unvalidated = false) {
+function handoff(
+  spec?: unknown,
+  emittedAt = "2026-12-05T12:00:00.000Z",
+  unvalidated = false,
+  more: Partial<HandoffOptions> = {},
+) {
   return sealedHandoff({
     clientId: "site-example",
     domain: "https://www.site.example/",
@@ -100,7 +107,8 @@ function handoff(spec?: unknown, emittedAt = "2026-12-05T12:00:00.000Z", unvalid
     deploymentUrl: "https://www.site.example",
     emittedAt,
     unvalidated,
-    extra: spec !== undefined ? { discoverability_site_spec: spec } : {},
+    ...more,
+    extra: { ...(spec !== undefined ? { discoverability_site_spec: spec } : {}), ...more.extra },
   });
 }
 
@@ -367,6 +375,74 @@ describe("re-registration", () => {
     expect(queuedJobs()).not.toContain(VERIFY_JOB);
     expect(queuedJobs()).not.toContain("serp:check-rankings");
     expect(queuedJobs()).not.toContain("aeo:check-citations");
+  });
+
+  it("checks every new production release once, with the site spec unchanged (ADR-0029)", async () => {
+    const release = (commitSha: string, emittedAt: string, target = "production") =>
+      handoff(handoffSpec(), emittedAt, false, {
+        commit: commitSha,
+        extra: {
+          release: {
+            target,
+            ready_at: emittedAt,
+            content_digest_schema: "l9.route-content-digest/v1",
+            routes: ["/", "/about"].map((path) => ({ path, content_digest: "d".repeat(64) })),
+          },
+        },
+      });
+    /** Registers it and returns the key of each check it queued. */
+    async function checksOf(payload: ReturnType<typeof release>) {
+      vi.clearAllMocks();
+      await mount(contractPath, githubFetch(REPO, { head: payload.site.repository.commit_sha }));
+      const res = await register(payload);
+      expect(res.statusCode).toBe(201);
+      return enqueue.mock.calls.filter(([name]) => name === VERIFY_JOB).map(([, , o]) => o.jobId);
+    }
+
+    const first = release(commit, "2026-12-05T12:00:00.000Z");
+    const [firstCheck, ...none] = await checksOf(first);
+    expect(none).toEqual([]);
+    expect(firstCheck).toContain(first.integrity.payload_digest.slice(0, 32));
+    // When it was recorded is this server's time, and not the release's own.
+    expect(storedConfig().last_production_release).toMatchObject({
+      contractId: first.contract_id,
+      readyAt: "2026-12-05T12:00:00.000Z",
+      recordedAt: "2026-12-08T00:00:00.000Z",
+      siteSpec: {
+        origin: ORIGIN,
+        digest: asRecord(storedConfig().discoverability).site_spec_digest,
+      },
+    });
+
+    storeAsExisting();
+    const second = release("9".repeat(40), "2026-12-06T12:00:00.000Z");
+    expect(await checksOf(second)).toEqual([
+      expect.stringContaining(second.integrity.payload_digest.slice(0, 32)),
+    ]);
+    storeAsExisting();
+    expect(await checksOf(second)).toEqual([]);
+    const preview = release("8".repeat(40), "2026-12-07T12:00:00.000Z", "preview");
+    expect(await checksOf(preview)).toEqual([]);
+    // Its spec is stored for the client; what the release came with is left alone.
+    expect(storedConfig()).not.toHaveProperty("last_production_release");
+  });
+
+  it("still queues a release's check that the queue was down for, on a preview that follows", async () => {
+    const digest = "e".repeat(64);
+    const { site_spec_digest } = await registeredBlock(handoffSpec());
+    db.state.existing = [
+      {
+        id: "client-uuid-1",
+        active: true,
+        config: {
+          discoverability: { ...asRecord(storedConfig().discoverability), site_spec_digest },
+          monitoring_enrollment: { pending: [{ job: VERIFY_JOB, key: digest }] },
+        },
+      },
+    ];
+    await registeredBlock(handoffSpec(), "2026-12-06T09:00:00.000Z");
+    const [check] = enqueue.mock.calls.filter(([name]) => name === VERIFY_JOB);
+    expect(check[2].jobId).toContain(digest.slice(0, 32));
   });
 
   it("keeps a legacy hand-written spec readable until a handoff spec replaces it", () => {

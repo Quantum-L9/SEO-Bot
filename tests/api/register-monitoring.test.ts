@@ -357,7 +357,7 @@ describe("Website-Bot handoff → SEO-Bot monitoring enrollment", () => {
       enrollmentPlan({
         contractDigest: "a".repeat(64),
         firstActivation: false,
-        verifySiteSpecDigest: "c".repeat(64),
+        verifyKey: "c".repeat(64),
       }).at(-1),
     ).toEqual({ job: "vitals:verify-discoverability", key: "c".repeat(64) });
   });

@@ -88,6 +88,10 @@ export interface LastProductionRelease {
   readonly comparison: PageComparison;
   /** Set when the operator reports that the release was withdrawn. */
   readonly withdrawn?: boolean;
+  /** When this server stored the release. Absent on one stored before ADR-0029. */
+  readonly recordedAt?: string;
+  /** The site spec it came with. A later preview replaces the client's stored spec, not this. */
+  readonly siteSpec?: { readonly origin: string; readonly digest: string };
 }
 
 const NO_BASELINE: PageComparison = { comparedWith: null, unchanged: [], known: [] };
@@ -102,7 +106,7 @@ const isTextList = (value: unknown): value is string[] =>
 export function readLastProductionRelease(config: unknown): LastProductionRelease | null {
   const stored = isRecord(config) ? config.last_production_release : undefined;
   if (!isRecord(stored)) return null;
-  const { contractId, readyAt, routes, comparison, withdrawn } = stored;
+  const { contractId, readyAt, routes, comparison, withdrawn, recordedAt, siteSpec } = stored;
   if (typeof contractId !== "string" || typeof readyAt !== "string") return null;
   if (Number.isNaN(Date.parse(readyAt)) || !Array.isArray(routes)) return null;
   const pages = routes.filter(
@@ -126,11 +130,20 @@ export function readLastProductionRelease(config: unknown): LastProductionReleas
     routes: pages,
     comparison: compared,
     ...(withdrawn === true ? { withdrawn } : {}),
+    ...(typeof recordedAt === "string" && !Number.isNaN(Date.parse(recordedAt))
+      ? { recordedAt }
+      : {}),
+    ...(isRecord(siteSpec) &&
+    typeof siteSpec.digest === "string" &&
+    typeof siteSpec.origin === "string" &&
+    URL.canParse(siteSpec.origin)
+      ? { siteSpec: { origin: siteSpec.origin, digest: siteSpec.digest } }
+      : {}),
   };
 }
 
 /** One page, whether its path was written encoded or not. */
-function samePage(path: string): string {
+export function samePage(path: string): string {
   try {
     return decodeURI(path);
   } catch {

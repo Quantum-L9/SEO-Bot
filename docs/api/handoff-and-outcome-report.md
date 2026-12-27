@@ -80,8 +80,9 @@ Idempotency:
   - free per-release jobs (`vitals:check-all-sources`, `behavior:pull-engagement`) are
     queued once per handoff, keyed on the contract digest; a retry of the same handoff
     queues nothing;
-  - `vitals:verify-discoverability` is queued when the handoff carries a new or changed site spec,
-    keyed on the site spec digest.
+  - `vitals:verify-discoverability` is queued for each new production release, keyed on the contract
+    digest, and when the handoff carries a new or changed site spec, keyed on the site spec digest.
+    It is free. Its verdicts are what Advertising-Bot reads ([advertising.md](advertising.md)).
 
   The planned jobs are stored in `clients.config.monitoring_enrollment.pending` by the same
   upsert that activates the client, and each is removed once queued. Enqueue failure is logged

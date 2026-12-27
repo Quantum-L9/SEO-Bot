@@ -227,7 +227,12 @@ export function discoverabilityFromHandoff(
   raw: unknown,
   existingBlock: unknown,
   contract: { contractId: string; emittedAt: string },
-): { block: Record<string, unknown>; digest: string; change: HandoffSiteSpecChange | null } {
+): {
+  block: Record<string, unknown>;
+  origin: string;
+  digest: string;
+  change: HandoffSiteSpecChange | null;
+} {
   const spec = validateHandoffSiteSpec(raw);
   const digest = createHash("sha256").update(canonicalJson(spec)).digest("hex");
   const existing =
@@ -257,6 +262,7 @@ export function discoverabilityFromHandoff(
       capabilities: { ...capabilities, verify: true },
       ...(change ? { site_spec_change: change } : {}),
     },
+    origin: spec.origin,
     digest,
     change,
   };

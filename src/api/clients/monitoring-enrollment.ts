@@ -22,9 +22,10 @@
  *  - Free baselines (`vitals:check-all-sources`, `behavior:pull-engagement`)
  *    are queued per release; the job id is (job, client, contract digest), so
  *    a retry of the same handoff re-queues nothing.
- *  - `vitals:verify-discoverability` is queued when the handoff provided a new
- *    or changed site spec, keyed on the site-spec digest, so the verifier does
- *    not wait for its 12-hour cron.
+ *  - `vitals:verify-discoverability` is queued when the handoff records a new
+ *    production release, keyed on the contract digest, or provided a new or
+ *    changed site spec, keyed on the site-spec digest, so the verifier does not
+ *    wait for its 12-hour cron. It has no provider cost.
  *
  * Enqueue is fail-open per job: the client is already active, so the cron
  * schedule still covers it. What a registration still owes is not lost, though:
@@ -83,8 +84,11 @@ export interface EnrollmentPlanInput {
   contractDigest: string;
   /** True when this registration is what made the client active. */
   firstActivation: boolean;
-  /** Digest of the site spec to verify now: new, changed, or not queued yet; absent otherwise. */
-  verifySiteSpecDigest?: string;
+  /**
+   * What to verify now, as the job-id key: the handoff digest of a new production
+   * release, or the digest of a new or changed site spec; absent when neither.
+   */
+  verifyKey?: string;
   /** Jobs an earlier registration planned and never queued, still worth running. */
   carriedOver?: readonly PlannedJob[];
 }
@@ -117,8 +121,8 @@ export function enrollmentPlan(input: EnrollmentPlanInput): PlannedJob[] {
       plan.push({ job, key: input.contractDigest });
     }
   }
-  if (input.verifySiteSpecDigest) {
-    plan.push({ job: VERIFY_DISCOVERABILITY_ENROLLMENT_JOB, key: input.verifySiteSpecDigest });
+  if (input.verifyKey) {
+    plan.push({ job: VERIFY_DISCOVERABILITY_ENROLLMENT_JOB, key: input.verifyKey });
   }
   for (const item of input.carriedOver ?? []) {
     if (!plan.some(({ job, key }) => job === item.job && key === item.key)) plan.push(item);
