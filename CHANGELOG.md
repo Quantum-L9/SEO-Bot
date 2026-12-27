@@ -15,6 +15,11 @@ Every release has a section headed with its version and date. The release runner
 
 - A new production release queues a live check at once, also when its site spec did not change. The check is free.
 
+### Fixed
+
+- The port on C2 is 18110. L9-Ops-MCP was deployed on 18100, the port this product declared, so a deploy could not have started the container.
+- A deploy is accepted only when `/health` answers the released version. Until now any answer with status 200 was enough.
+
 ### Database
 
 - Migration `0014` adds one table, one index and one view. It changes no stored row.
