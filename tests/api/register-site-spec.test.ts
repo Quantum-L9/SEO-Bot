@@ -22,7 +22,11 @@ const db = vi.hoisted(() => {
   const insert = vi.fn(() => ({ values }));
   const limit = vi.fn(async () => state.existing);
   // Awaited without a limit, it is the search for this site's other rows: there are none.
-  const where = vi.fn(() => Object.assign(Promise.resolve([]), { limit }));
+  const where = vi.fn(() => {
+    const rows: Promise<never[]> & { limit?: typeof limit } = Promise.resolve([]);
+    rows.limit = limit;
+    return rows;
+  });
   const from = vi.fn(() => ({ where }));
   const select = vi.fn(() => ({ from }));
   const updateSet = vi.fn((_set: { config: unknown }) => ({ where: async () => {} }));

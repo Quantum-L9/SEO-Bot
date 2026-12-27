@@ -19,6 +19,7 @@ Every release has a section headed with its version and date. The release runner
 
 - The port on C2 is 18110. L9-Ops-MCP was deployed on 18100, the port this product declared, so a deploy could not have started the container.
 - A deploy is accepted only when `/health` answers the released version. Until now any answer with status 200 was enough.
+- A test double that the release scan would have refused, as it refused 2.1.2.
 
 ### Database
 
