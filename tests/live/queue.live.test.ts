@@ -23,7 +23,12 @@ import { createHash } from "node:crypto";
 import { Queue } from "bullmq";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deterministicJobId, isBullMqSafeJobId } from "../../src/core/job-id.js";
-import { fanoutChildJobId, removeStaleJobSchedulers } from "../../src/core/scheduler.js";
+import {
+  fanoutChildJobId,
+  jobDefinitions,
+  removeStaleJobSchedulers,
+  scheduleJob,
+} from "../../src/core/scheduler.js";
 import { opportunityFingerprint } from "../../src/intelligence/types.js";
 import { liveServicesUnavailable, REDIS_URL, redisClient } from "./services.js";
 
@@ -143,6 +148,21 @@ describe.skipIf(skip)("BullMQ dedup on real Redis", () => {
     expect(await keys()).toEqual([name]);
     // Every later boot finds nothing to do.
     expect(await removeStaleJobSchedulers(queue, new Set([name]))).toBe(0);
+  });
+
+  it("moves a job stored without a zone to New York time, and leaves one next run", async () => {
+    const job = jobDefinitions.find(({ name }) => name === "serp:pull-search-console");
+    if (!job) throw new Error("the Search Console job is gone");
+    const hour = (at: number | undefined, timeZone: string) =>
+      new Intl.DateTimeFormat("en-GB", { timeZone, timeStyle: "short" }).format(at);
+    // What every release up to 2.2.0 stored: no zone, so the server's own.
+    await queue.upsertJobScheduler(job.name, { pattern: job.cron }, { name: job.name, data: {} });
+    await scheduleJob(queue, job, "America/New_York");
+
+    const next = (await queue.getJobScheduler(job.name))?.next;
+    expect(hour(next, "America/New_York")).toBe("11:00");
+    const waiting = (await queue.getDelayed()).filter(({ name }) => name === job.name);
+    expect(waiting.map(({ timestamp, delay }) => timestamp + delay)).toEqual([next]);
   });
 
   it("talks to a Redis that is actually there", async () => {
