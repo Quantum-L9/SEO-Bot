@@ -210,6 +210,15 @@
       "source_of_generation": null
     },
     {
+      "path": ".github/workflows/l9-release.yml",
+      "owner": "continuous-assurance",
+      "purpose": "GitHub workflow and repository automation",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": ".github/workflows/memory-stack-dependency-gate.yml",
       "owner": "continuous-assurance",
       "purpose": "GitHub workflow and repository automation",
@@ -240,6 +249,24 @@
       "path": ".l9/ci.json",
       "owner": "continuous-assurance",
       "purpose": "Consumer CI class declaration read by the org CI workflow (schema l9.ci-consumer/v1)",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": ".l9/deployment.yaml",
+      "owner": "continuous-assurance",
+      "purpose": "Declarations read by the organization's CI, release and deployment",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": ".l9/release.json",
+      "owner": "continuous-assurance",
+      "purpose": "Declarations read by the organization's CI, release and deployment",
       "classification": "configuration",
       "status": "active",
       "generated": false,
@@ -480,7 +507,61 @@
       "source_of_generation": null
     },
     {
+      "path": "adr/ADR-0023-ranking-observations-name-their-market.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "adr/ADR-0024-site-wide-internal-link-plan.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "adr/ADR-0025-geographic-findings-improve-existing-pages.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "adr/ADR-0026-local-results-are-their-own-surface.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "adr/ADR-0027-production-runs-on-c2.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "adr/ADR-0028-growth-findings-and-their-limits.md",
+      "owner": "architecture",
+      "purpose": "Architecture decision records",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "adr/ADR-0029-advertising-bot-asks-and-reports-through-two-contracts.md",
       "owner": "architecture",
       "purpose": "Architecture decision records",
       "classification": "documentation",
@@ -516,6 +597,15 @@
       "source_of_generation": null
     },
     {
+      "path": "CHANGELOG.md",
+      "owner": "repository-governance",
+      "purpose": "Root repository policy, entrypoint, or configuration",
+      "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "client-snippets/posthog-tracking.html",
       "owner": "client-integration",
       "purpose": "Client-side integration snippets",
@@ -529,6 +619,24 @@
       "owner": "repository-governance",
       "purpose": "Root repository policy, entrypoint, or configuration",
       "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "contracts/advertising/landing_release.v1.json",
+      "owner": "integration-contracts",
+      "purpose": "Cross-repository and external integration contracts",
+      "classification": "schema",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "contracts/advertising/paid_signal.v1.json",
+      "owner": "integration-contracts",
+      "purpose": "Cross-repository and external integration contracts",
+      "classification": "schema",
       "status": "active",
       "generated": false,
       "source_of_generation": null
@@ -669,6 +777,15 @@
       "source_of_generation": null
     },
     {
+      "path": "docs/api/advertising.md",
+      "owner": "repository-governance",
+      "purpose": "Repository technical and operating documentation",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "docs/api/handoff-and-outcome-report.md",
       "owner": "repository-governance",
       "purpose": "Repository technical and operating documentation",
@@ -787,6 +904,33 @@
     },
     {
       "path": "docs/campaigns/wb-sb-convergence-01/README.md",
+      "owner": "repository-governance",
+      "purpose": "Repository technical and operating documentation",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "docs/campaigns/wb-seo-growth-intelligence-01/HANDOFF.md",
+      "owner": "repository-governance",
+      "purpose": "Repository technical and operating documentation",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "docs/campaigns/wb-seo-growth-intelligence-01/README.md",
+      "owner": "repository-governance",
+      "purpose": "Repository technical and operating documentation",
+      "classification": "documentation",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "docs/campaigns/wb-seo-growth-intelligence-02/README.md",
       "owner": "repository-governance",
       "purpose": "Repository technical and operating documentation",
       "classification": "documentation",
@@ -1003,6 +1147,60 @@
     },
     {
       "path": "drizzle/0008_action_outcome_memory_columns.sql",
+      "owner": "database",
+      "purpose": "Generated and immutable database migrations",
+      "classification": "generated",
+      "status": "active",
+      "generated": true,
+      "source_of_generation": "npx drizzle-kit generate"
+    },
+    {
+      "path": "drizzle/0009_ranking_markets.sql",
+      "owner": "database",
+      "purpose": "Generated and immutable database migrations",
+      "classification": "generated",
+      "status": "active",
+      "generated": true,
+      "source_of_generation": "npx drizzle-kit generate"
+    },
+    {
+      "path": "drizzle/0010_local_visibility.sql",
+      "owner": "database",
+      "purpose": "Generated and immutable database migrations",
+      "classification": "generated",
+      "status": "active",
+      "generated": true,
+      "source_of_generation": "npx drizzle-kit generate"
+    },
+    {
+      "path": "drizzle/0011_web_vitals_readings.sql",
+      "owner": "database",
+      "purpose": "Generated and immutable database migrations",
+      "classification": "generated",
+      "status": "active",
+      "generated": true,
+      "source_of_generation": "npx drizzle-kit generate"
+    },
+    {
+      "path": "drizzle/0012_engagement_days.sql",
+      "owner": "database",
+      "purpose": "Generated and immutable database migrations",
+      "classification": "generated",
+      "status": "active",
+      "generated": true,
+      "source_of_generation": "npx drizzle-kit generate"
+    },
+    {
+      "path": "drizzle/0013_link_evidence.sql",
+      "owner": "database",
+      "purpose": "Generated and immutable database migrations",
+      "classification": "generated",
+      "status": "active",
+      "generated": true,
+      "source_of_generation": "npx drizzle-kit generate"
+    },
+    {
+      "path": "drizzle/0014_paid_performance_signals.sql",
       "owner": "database",
       "purpose": "Generated and immutable database migrations",
       "classification": "generated",
@@ -2694,15 +2892,6 @@
       "source_of_generation": null
     },
     {
-      "path": "reports/sonarcloud/sonarcloud-issues-before.json",
-      "owner": "continuous-assurance",
-      "purpose": "Assurance evidence, integrity receipts, and remediation reports",
-      "classification": "documentation",
-      "status": "active",
-      "generated": false,
-      "source_of_generation": null
-    },
-    {
       "path": "RUNBOOK.md",
       "owner": "operations",
       "purpose": "Operator procedures, validation, deployment, backup, and rollback",
@@ -2722,6 +2911,15 @@
     },
     {
       "path": "scripts/build-intelligence/producer-seam-proof.ts",
+      "owner": "developer-tooling",
+      "purpose": "Operator, deployment, manifest, and validation tooling",
+      "classification": "tooling",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "scripts/contracts/advertising.ts",
       "owner": "developer-tooling",
       "purpose": "Operator, deployment, manifest, and validation tooling",
       "classification": "tooling",
@@ -2820,6 +3018,15 @@
       "source_of_generation": null
     },
     {
+      "path": "scripts/validate-shared-packages.mjs",
+      "owner": "developer-tooling",
+      "purpose": "Operator, deployment, manifest, and validation tooling",
+      "classification": "tooling",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "scripts/validation/cli.ts",
       "owner": "developer-tooling",
       "purpose": "Operator, deployment, manifest, and validation tooling",
@@ -2905,6 +3112,42 @@
       "owner": "repository-governance",
       "purpose": "Root repository policy, entrypoint, or configuration",
       "classification": "configuration",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/api/advertising/contracts.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/api/advertising/index.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/api/advertising/paid-signals.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/api/advertising/tenant.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
       "status": "active",
       "generated": false,
       "source_of_generation": null
@@ -3306,6 +3549,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/build-intelligence/site-spend-ids.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/build-intelligence/spend-ledger.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3468,6 +3720,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/core/html.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/core/job-id.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3558,6 +3819,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/core/version.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/index.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3585,6 +3855,24 @@
       "source_of_generation": null
     },
     {
+      "path": "src/intelligence/behavior-signal.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/intelligence/earlier-failures.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/intelligence/evidence-pack.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3595,6 +3883,15 @@
     },
     {
       "path": "src/intelligence/follow-up.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/intelligence/growth-comparison.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3622,6 +3919,15 @@
     },
     {
       "path": "src/intelligence/lifecycle.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/intelligence/link-signal.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3729,6 +4035,24 @@
       "source_of_generation": null
     },
     {
+      "path": "src/intelligence/search-pages.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/intelligence/search-signal.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/intelligence/signal-extractor.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3739,6 +4063,15 @@
     },
     {
       "path": "src/intelligence/types.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/intelligence/vitals-comparison.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3837,6 +4170,33 @@
       "source_of_generation": null
     },
     {
+      "path": "src/modules/aeo-geo/citation-attribution.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/aeo-geo/citation-queries.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/aeo-geo/citation-run-store.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/modules/aeo-geo/discoverability-citations.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -3847,6 +4207,15 @@
     },
     {
       "path": "src/modules/aeo-geo/faq-ownership.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/aeo-geo/faq-proposal.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3874,6 +4243,24 @@
     },
     {
       "path": "src/modules/behavior-intelligence/engagement-queries.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/behavior-intelligence/engagement-store.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/behavior-intelligence/engagement-summary.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -3918,7 +4305,34 @@
       "source_of_generation": null
     },
     {
+      "path": "src/modules/link-building/draft-claims.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/modules/link-building/index.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/link-building/link-verification.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/link-building/prospect-qualification.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -4017,6 +4431,33 @@
       "source_of_generation": null
     },
     {
+      "path": "src/modules/serp-intelligence/local-visibility.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/serp-intelligence/ranking-checks.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/web-vitals/assessment.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/modules/web-vitals/discoverability-contract.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -4062,6 +4503,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/modules/web-vitals/headline.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/modules/web-vitals/index.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -4072,6 +4522,15 @@
     },
     {
       "path": "src/modules/web-vitals/internal-link-graph.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/web-vitals/landing-evidence.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -4108,6 +4567,60 @@
     },
     {
       "path": "src/modules/web-vitals/transport-state-store.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/web-vitals/vitals-routes.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/modules/web-vitals/vitals-sources.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/operations/client.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/reporting/growth-report-data.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/reporting/growth-report.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/reporting/outcome-email.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -4251,6 +4764,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/services/local-results.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/services/maintenance-readiness.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -4297,6 +4819,15 @@
     },
     {
       "path": "src/services/scheduled-dataforseo.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "src/services/search-markets.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
@@ -4390,6 +4921,15 @@
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
       "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/api/advertising.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
       "status": "active",
       "generated": false,
       "source_of_generation": null
@@ -5088,6 +5628,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/build-intelligence/site-spend.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/build-intelligence/store.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5223,6 +5772,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/core/config-advertising.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/core/config-behavior-insights.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5242,6 +5800,24 @@
     },
     {
       "path": "tests/core/config-reporting.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/config-spend-limits.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/core/database-url.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5332,6 +5908,15 @@
     },
     {
       "path": "tests/core/secure-endpoints.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/deployment/deployment-contract.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5466,6 +6051,24 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/intelligence/geographic-signals.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/intelligence/growth-signals.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/intelligence/lifecycle.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5583,7 +6186,70 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/live/advertising.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/answer-engine-loop.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/client-operation.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/engagement.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/live/extractors.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/geographic-signals.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/growth-report.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/growth-signals.live.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5602,6 +6268,24 @@
     },
     {
       "path": "tests/live/internal-links.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/link-building.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/local-visibility.live.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5629,6 +6313,15 @@
     },
     {
       "path": "tests/live/queue.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/ranking-markets.live.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5673,7 +6366,34 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/live/site-spend.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/live/submission-receipts.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/vitals-loop.live.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/live/vitals.live.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5781,6 +6501,33 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/modules/aeo-geo/citation-attribution.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/modules/aeo-geo/citation-queries.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/modules/aeo-geo/discoverability-citations.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/modules/answer-engine-port.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5791,6 +6538,15 @@
     },
     {
       "path": "tests/modules/behavior-intelligence/engagement-pull.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/modules/behavior-intelligence/engagement-summary.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -5907,6 +6663,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/modules/discoverability/landing-evidence.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/modules/discoverability/markup.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -5970,7 +6735,25 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/modules/link-building-qualification.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/modules/link-building-velocity.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/modules/link-verification.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -6024,7 +6807,25 @@
       "source_of_generation": null
     },
     {
-      "path": "tests/modules/web-vitals-crux.test.ts",
+      "path": "tests/modules/web-vitals-assessment.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/modules/web-vitals-check.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/reporting/growth-report.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -6097,6 +6898,15 @@
     },
     {
       "path": "tests/scripts/deploy-contract.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/scripts/validate-shared-packages.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -6195,6 +7005,15 @@
       "source_of_generation": null
     },
     {
+      "path": "tests/services/local-results.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "tests/services/maintenance-readiness.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
@@ -6223,6 +7042,15 @@
     },
     {
       "path": "tests/services/plan-executor.test.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/services/search-markets.test.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -6277,6 +7105,24 @@
     },
     {
       "path": "tests/setup/isolated-run-evidence-dir.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/setup/no-site-rows.ts",
+      "owner": "quality",
+      "purpose": "Automated behavioral and assurance tests",
+      "classification": "test",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
+      "path": "tests/support/with-props.ts",
       "owner": "quality",
       "purpose": "Automated behavioral and assurance tests",
       "classification": "test",
@@ -6501,5 +7347,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "909e3f9974df6954c7d7c9210e672f865fa088cdb05a98998ce492690e08b384"
+  "inventory_digest": "4862f202b50b98505f0d27d305f673f27eba7717a5d031a78f9c44cba44758ca"
 }

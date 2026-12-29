@@ -26,6 +26,12 @@
       "classification": "configuration"
     },
     {
+      "pattern": ".l9/**",
+      "owner": "continuous-assurance",
+      "purpose": "Declarations read by the organization's CI, release and deployment",
+      "classification": "configuration"
+    },
+    {
       "pattern": "adr/**",
       "owner": "architecture",
       "purpose": "Architecture decision records",
