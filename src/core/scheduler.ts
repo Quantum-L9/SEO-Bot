@@ -417,9 +417,8 @@ export class Scheduler {
       const queue = this.queues.get(queueName);
       if (!queue) throw new Error(`queue ${queueName} is not registered`);
 
-      const timezone = getConfig().BOT_TIMEZONE;
-      await scheduleJob(queue, jobDef, timezone);
-      logger.info({ job: jobDef.name, cron: jobDef.cron, timezone }, "Job scheduled");
+      await scheduleJob(queue, jobDef, getConfig().BOT_TIMEZONE);
+      logger.info({ job: jobDef.name, cron: jobDef.cron }, "Job scheduled");
     }
 
     for (const [queueName] of this.queues) {
