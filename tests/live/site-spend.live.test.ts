@@ -19,6 +19,7 @@ vi.mock("../../src/core/database/index.js", async () => {
 });
 
 import { dataForSeoSpendGate } from "../../src/build-intelligence/provider-spend.js";
+import { scheduledSpend } from "../../src/services/scheduled-dataforseo.js";
 import { connect, dropClient, liveServicesUnavailable, seedClient } from "./services.js";
 
 const skip = await liveServicesUnavailable();
@@ -67,6 +68,25 @@ describe.skipIf(skip)("one spending total per registered site", () => {
     await reserve(site, 0.9);
     await register();
     await expect(reserve(canonical, 0.2)).rejects.toThrow(/DAILY_SPEND_CAP/);
+  });
+
+  it("holds one limit for Perplexity and DataForSEO together", async () => {
+    vi.stubEnv("DAILY_SPEND_CAP", "1");
+    vi.stubEnv("DEFAULT_CLIENT_MONTHLY_BUDGET", "20");
+    vi.stubEnv("DEFAULT_CLIENT_WEEKLY_CEILING", "7");
+    vi.stubEnv("GLOBAL_MONTHLY_HARD_CEILING", "31");
+    await register();
+    // The job of a registered site, as the scheduler queues it.
+    const job = { clientId: site, clientConfig: { canonicalClientId: canonical } };
+    const perplexity = scheduledSpend("perplexity", job, "aeo:check-citations", { dir });
+    await reserve(site, 0.96);
+    await expect(perplexity.reserve("/v1/agent", 0.05)).rejects.toThrow(
+      /DAILY_SPEND_CAP.*Perplexity/,
+    );
+    perplexity.settle(await perplexity.reserve("/v1/agent", 0.04), 0.01);
+    await reserve(site, 0.03);
+    await expect(reserve(canonical, 0.01)).rejects.toThrow(/DAILY_SPEND_CAP/);
+    vi.unstubAllEnvs();
   });
 
   it("counts a build from before the site had a row, under the id it was sent", async () => {

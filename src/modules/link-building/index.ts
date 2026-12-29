@@ -84,7 +84,10 @@ const COMPETITORS_PER_RUN = 3;
 const BACKLINKS_PER_COMPETITOR = 50;
 /** New sites looked at closely per run, highest rating first. */
 const MAX_SCORED = 20;
-/** Hunter is not on the spend ledger, so its use has a cap of its own: all clients, one UTC day. */
+/**
+ * Hunter sells credits by the month and names no price per call, so there is nothing to put on
+ * the spend ledger. Its use has a cap of its own: all clients, one UTC day.
+ */
 const MAX_CONTACT_LOOKUPS_PER_DAY = 25;
 /** Pages of other sites read per run to check a link. */
 const MAX_LINK_CHECKS = 30;

@@ -5,7 +5,7 @@
  */
 
 /**
- * Spend control for DataForSEO calls made by scheduled jobs.
+ * Spend control for DataForSEO and Perplexity calls made by scheduled jobs.
  *
  * A scheduled job spends on the same ledger, and under the same ceilings, as a
  * build: DEFAULT_CLIENT_MONTHLY_BUDGET, DEFAULT_CLIENT_WEEKLY_CEILING,
@@ -29,8 +29,8 @@
 
 import { UnrecoverableError } from "bullmq";
 import { BudgetExhaustedError, SpendLedgerIoError } from "../build-intelligence/deepseek-llm.js";
-import { dataForSeoSpendGate } from "../build-intelligence/provider-spend.js";
-import { isoWeekKey } from "../build-intelligence/spend-ledger.js";
+import { providerSpendGate } from "../build-intelligence/provider-spend.js";
+import { isoWeekKey, type ProviderSpendGate } from "../build-intelligence/spend-ledger.js";
 import { createModuleLogger } from "../core/logger.js";
 import { LlmSpendRefusedError } from "../llm/errors.js";
 import { DataForSeoClient } from "./dataforseo.js";
@@ -49,20 +49,36 @@ function ledgerClientId(clientId: string, clientConfig: unknown): string {
   return typeof canonical === "string" && canonical.trim() ? canonical.trim() : clientId;
 }
 
+interface SpendingJob {
+  clientId: string;
+  clientConfig?: unknown;
+}
+interface LedgerOptions {
+  dir?: string;
+  now?: () => Date;
+}
+
+/** The gate that one scheduled job's calls to `provider` are reserved through. */
+export function scheduledSpend(
+  provider: Parameters<typeof providerSpendGate>[0],
+  job: SpendingJob,
+  jobName: string,
+  ledger: LedgerOptions = {},
+): ProviderSpendGate {
+  return providerSpendGate(provider, {
+    clientId: ledgerClientId(job.clientId, job.clientConfig),
+    buildId: scheduledRunId(jobName, ledger.now?.()),
+    ...ledger,
+  });
+}
+
 /** A DataForSEO client whose every call is reserved before it is sent. */
 export function scheduledDataForSeo(
-  job: { clientId: string; clientConfig?: unknown },
+  job: SpendingJob,
   jobName: string,
-  ledger: { dir?: string; now?: () => Date } = {},
+  ledger: LedgerOptions = {},
 ): DataForSeoClient {
-  return new DataForSeoClient(
-    undefined,
-    dataForSeoSpendGate({
-      clientId: ledgerClientId(job.clientId, job.clientConfig),
-      buildId: scheduledRunId(jobName, ledger.now?.()),
-      ...ledger,
-    }),
-  );
+  return new DataForSeoClient(undefined, scheduledSpend("dataforseo", job, jobName, ledger));
 }
 
 type SpendRefusal = BudgetExhaustedError | SpendLedgerIoError | LlmSpendRefusedError;

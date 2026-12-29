@@ -5,7 +5,7 @@
  */
 
 /**
- * DataForSEO spend accounting for one build, on the same ledger and ceilings
+ * DataForSEO and Perplexity spend accounting for one run, on the same ledger and ceilings
  * as the direct DeepSeek client (campaign 10 build economics). Every HTTP call
  * is reserved at its price-table estimate before it is sent, retries included;
  * a refusal is a BudgetExhaustedError and nothing is dispatched. The
@@ -13,12 +13,12 @@
  */
 
 import { getConfig } from "../core/config.js";
-import type { DataForSeoSpendGate } from "../services/dataforseo.js";
 import { BudgetExhaustedError, SpendLedgerIoError } from "./deepseek-llm.js";
 import { siteSpendIds } from "./site-spend-ids.js";
 import {
   type DirectSpendCeilings,
   defaultSpendLedgerDir,
+  type ProviderSpendGate,
   reserveDirectSpendEntry,
   settleDirectSpend,
   spendRefusalMessage,
@@ -35,14 +35,25 @@ export function configuredSpendCeilings(): DirectSpendCeilings {
   };
 }
 
-export function dataForSeoSpendGate(input: {
+const PROVIDER_NAMES = { dataforseo: "DataForSEO", perplexity: "Perplexity" } as const;
+
+interface SpendGateInput {
   clientId: string;
   buildId: string;
   ceilings?: DirectSpendCeilings;
   dir?: string;
   now?: () => Date;
   siteIds?: (clientId: string) => Promise<readonly string[]>;
-}): DataForSeoSpendGate {
+}
+
+export const dataForSeoSpendGate = (input: SpendGateInput): ProviderSpendGate =>
+  providerSpendGate("dataforseo", input);
+
+export function providerSpendGate(
+  provider: keyof typeof PROVIDER_NAMES,
+  input: SpendGateInput,
+): ProviderSpendGate {
+  const name = PROVIDER_NAMES[provider];
   const dir = input.dir ?? defaultSpendLedgerDir();
   const now = input.now ?? (() => new Date());
   return {
@@ -57,19 +68,19 @@ export function dataForSeoSpendGate(input: {
           usd: estimatedUsd,
           ceilings: input.ceilings ?? configuredSpendCeilings(),
           now: now(),
-          provider: "dataforseo",
+          provider,
           operation: endpoint,
         });
       } catch (error) {
         throw new SpendLedgerIoError(
-          `Direct spend ledger I/O failed for DataForSEO ${endpoint} (${
+          `Direct spend ledger I/O failed for ${name} ${endpoint} (${
             error instanceof Error ? error.message : String(error)
           }); not dispatched`,
         );
       }
       if ("refused" in result) {
         throw new BudgetExhaustedError(
-          `${spendRefusalMessage(result.refused, input.clientId, input.buildId)} (DataForSEO ${endpoint})`,
+          `${spendRefusalMessage(result.refused, input.clientId, input.buildId)} (${name} ${endpoint})`,
         );
       }
       return result.entryId;

@@ -19,6 +19,7 @@ import type { Job } from "bullmq";
 import { getConfig } from "../../core/config.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { getNotificationService } from "../../services/notifications.js";
+import { scheduledSpend } from "../../services/scheduled-dataforseo.js";
 import { capabilityGate } from "../web-vitals/discoverability-job.js";
 import { monitoringTargetFromClient } from "../web-vitals/discoverability-site-spec.js";
 import { type AnswerEngineObservationPort, getAnswerEnginePort } from "./answer-engine-port.js";
@@ -92,7 +93,7 @@ async function citationMonitor(job: Job): Promise<void> {
     site.productionOrigin,
     citationQuerySet(clientConfig, undefined)?.queries.map(({ query }) => query) ?? [],
     getConfig().DISCOVERABILITY_MAX_KEYWORDS,
-    getAnswerEnginePort("perplexity"),
+    getAnswerEnginePort("perplexity", scheduledSpend("perplexity", job.data, CITATION_MONITOR_JOB)),
     site.hostAliases,
   );
   logger.info({ clientId, status: result.status }, "AI citation origin check");
