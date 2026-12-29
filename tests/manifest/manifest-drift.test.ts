@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkManifest } from "../../scripts/manifest/check.js";
 import { generateManifest } from "../../scripts/manifest/generate.js";
+import { buildManifest } from "../../scripts/manifest/inventory.js";
 
 const directories: string[] = [];
 afterEach(async () =>
@@ -48,5 +49,11 @@ describe("manifest drift", () => {
     await generateManifest(root);
     await writeFile(path.join(root, "NEW.md"), "# new\n");
     await expect(checkManifest(root)).rejects.toThrow(/Manifest drift/);
+  });
+
+  it("can be built for this repository: every file has exactly one owner", async () => {
+    // A file without a rule in manifest/ownership.yaml makes `npm run manifest:generate` throw.
+    const { entries } = await buildManifest(path.resolve(import.meta.dirname, "../.."));
+    expect(entries.map((entry) => entry.path)).toContain(".l9/deployment.yaml");
   });
 });

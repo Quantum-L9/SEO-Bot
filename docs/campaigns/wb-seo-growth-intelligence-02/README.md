@@ -2,19 +2,20 @@
 # WB-SEO-GROWTH-INTELLIGENCE-02: production activation
 
 Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
-loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-29, 1:00 PM New York time.
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-29, 3:25 PM New York time.
 
-**Grade: SEO-Bot 2.1.3 is merged and published, but not deployed, and must not be: another product now has
-its port on C2. 2.2.0 repairs that, is ready on `main`, and waits for the operator's approval. Nothing of the growth loop is deployed, configured or
-operational, and no outcome is proven.** No production setting was read or changed. No paid call, outreach
-or publication was made.
+**Grade: SEO-Bot 2.2.0 runs on C2 since 2026-12-29, 1:33 PM New York time. It has no client yet, so nothing of
+the growth loop is configured or operational, and no outcome is proven.** It only observes. No paid call,
+outreach or publication was made.
 
 ## What runs today
 | What | State | Evidence |
 |---|---|---|
-| SEO-Bot | Not running. Its PostgreSQL and Redis run on C2 | l9-deploy runs 51856658662 and 52040356090 list both and no `seo-bot-app` |
-| `https://seo-bot.quantumaipartners.com` | Answers as **L9-Ops-MCP 0.7.1**, not as SEO-Bot | `/health` names its service. The 2.1.1 deploy pointed the address at port 18100 and then stopped; L9-Ops-MCP was deployed on 18100 on 2026-12-26 (l9-deploy run 52070806548 for 0.7.1) |
-| Last deployment | 2.1.1 refused before its container started | l9-deploy run 51731254162, issue l9-deploy #230: the image names its user `node` |
+| SEO-Bot | **2.2.0 on C2**, port 18110, healthy, no restart so far | `https://seo-bot.quantumaipartners.com/health` answers 2.2.0, database connected, scheduler active; without a key `/api/status` answers 401. Container healthy: l9-deploy run 52602792221 |
+| Its deployment | `v2.2.0`, every step passed, migrations included. The version that answered was compared with the tag | l9-deploy run 52586208992, image `sha256:4d0d247e…e382` |
+| A scheduled job | `intel:refresh-policy-state` completed on the server | its log of 2026-12-29, 20:00 UTC: l9-deploy run 52602801926 |
+| Clients | None. `client-add` was not run | |
+| Job times | On UTC hours: `BOT_TIMEZONE` did not reach the scheduler. Repaired in #294, which is not released | `src/core/scheduler.ts` at `v2.2.0` |
 | Website-Bot | A compiler run on demand, not a service. Released as 3.1.0; `main` is newer | `.l9/release.json`; sites are published on Vercel |
 | `www.quantumaipartners.com` | Live, but not a build of the current pipeline | Its home page and three scripts have the digests of campaign 10's Concept D, published 2026-12-04 |
 | bot-interop | 1.12.0 in both repositories | Website-Bot #555 (1.13.0) is open |
@@ -81,11 +82,11 @@ stored and shown in the report, but the planner did not read it. Now the finding
 earlier result. Two live tests of a past failure show it: they fail on `e8330348`. The Memory profile stays off.
 Not covered: the FAQ and ranking-plan jobs write a new text each time and do not look at earlier results.
 
-Not run: the scan and image build on the tag, and a real deployment. Perplexity and Hunter calls are not
-counted by these limits; neither has a key in the vault, so neither can be called.
+The operator approved the deployment on 2026-12-29 ("Deploy SEO bot until it confirmed works on the host").
+#292 set the version (`e6a21e3b`), and the release scan, the image and the deployment passed at the first attempt.
 
-C2 has no earlier release of SEO-Bot, so a failed first deployment follows l9-deploy's
-`docs/runbooks/first-deploy-recovery.md`. From the second release on, a failed one returns to the one before by itself.
+Perplexity and Hunter calls are not counted by the spending limits; neither has a key in the vault, so neither
+can be called. From now on a failed deployment returns to 2.2.0 by itself. It does not undo a migration.
 
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
@@ -118,15 +119,15 @@ There is no earlier release on C2, so a failed first deployment follows l9-deplo
 ## Capabilities
 | Capability | Implemented | Merged | Released | Deployed | Configured | Operational | Outcome proven |
 |---|---|---|---|---|---|---|---|
-| Service, schedule, dashboard | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | no | no | no |
-| Numeric user, migration by database only | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | not needed | no | no |
-| Search Console ingestion | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | no | no | no |
-| Client operations | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | not needed | no | no |
-| Engagement from PostHog | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | no | no: the live site sends nothing | no |
-| Four growth findings, `recommend` | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | no | no | no |
-| Backlink prospects and live-page proof | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | no | no | no |
-| Approval, import, release, verdict | yes | yes | SEO-Bot 2.1.3, not deployable; Website-Bot's import is newer than its release 3.1.0 | no | no | no | no |
-| Outcome report and weekly e-mail | yes | yes | 2.1.3, not deployable; next 2.2.0 | no | no | no | no |
+| Service, schedule, dashboard | yes | yes | 2.2.0 | yes | yes | yes, without a client | no |
+| Numeric user, migration by database only | yes | yes | 2.2.0 | yes | not needed | yes | not applicable |
+| Search Console ingestion | yes | yes | 2.2.0 | yes | no | no | no |
+| Client operations | yes | yes | 2.2.0 | yes | not needed | no | no |
+| Engagement from PostHog | yes | yes | 2.2.0 | yes | no | no: the live site sends nothing | no |
+| Four growth findings, `recommend` | yes | yes | 2.2.0 | yes | no | no | no |
+| Backlink prospects and live-page proof | yes | yes | 2.2.0 | yes | no | no | no |
+| Approval, import, release, verdict | yes | yes | SEO-Bot 2.2.0; Website-Bot's import is newer than its release 3.1.0 | SEO-Bot's part | no | no | no |
+| Outcome report and weekly e-mail | yes | yes | 2.2.0 | yes | no | no | no |
 | CTA destination and position | yes | no, Website-Bot #555 | no | no | not needed | no | no |
 | Confirmed leads and revenue | no | no | no | no | no | no | no |
 
@@ -143,12 +144,12 @@ No test data goes into this client. Synthetic qualification used clients named `
 | Release mapping | none until the first release by the current Website-Bot | a handoff brings the release, the project number and the pages |
 
 Search data does not wait for the new site. The first run reads the last 28 days. In order:
-obligations 3, 4 and 5, then 1, then 6 and 7 below. PostHog follows with obligation 8.
+obligations 3, 4 and 5, then 2, 6 and 7 below. PostHog follows with obligation 8.
 
 ## Before the first improvement cycle
-None of these is met on 2026-12-29. No finding is made up to start it.
+On 2026-12-29 only the first part of 1 is met: SEO-Bot runs. No finding is made up to start it.
 
-1. SEO-Bot runs on C2 (1), with the Google key (4) and the client's job on (6).
+1. SEO-Bot runs on C2, with the Google key (4) and the client's job on (6).
 2. `INTELLIGENCE_MODE` is `recommend` (9). In `observe` a finding is recorded and nothing is proposed.
 3. The data supports a finding: 21 stored days of the last 28, and for a page at least 200 impressions with three
    comparable pages, or 500 impressions and 50 earlier clicks (`src/intelligence/search-signal.ts`). A small site may not reach it.
@@ -171,12 +172,12 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 ## Open obligations
 | # | Owner | Exact action |
 |---|---|---|
-| 1 | Operator | Approve publishing 2.2.0 and deploying it to C2. Not 2.1.3 |
-| 2 | Agent, after 1 | Merge the version's pull request, run `l9-release.yml` on its tag, follow Deploy Dispatch to its receipt, and check that `/health` answers that version and `components` |
+| 1 | Done | 2.2.0 is published and deployed |
+| 2 | Agent, after 4 | Deploy once more: the vault is read at deployment. A release after 2.2.0 also brings #294, the job times in New York time |
 | 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
-| 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. Do it before 2, or deploy again: the vault is read at deployment |
+| 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. 2 follows |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property `sc-domain:quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. If the property has another name, say which |
-| 6 | Agent, after 2 and 5 | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`, then `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
+| 6 | Deployment owner, on the operator's instruction; the second part after 2 and 5 | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`, which starts paid jobs within the limits; then `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
 | 7 | Agent, after 6 | Check the first Search Console rows, their days and lag, and the next scheduled run |
 | 8 | Operator | Choose the design that replaces Concept D, and approve building and publishing it with Website-Bot, with `PUBLIC_POSTHOG_PROJECT_ID`, the PostHog key, `SEO_BOT_URL` and `SEO_BOT_API_KEY` set in its vault |
 | 9 | Operator | Approve Website-Bot #555 and a release of both bots with bot-interop 1.13.0. Website-Bot's also ships its part of the growth loop (#554); SEO-Bot's sets `INTELLIGENCE_MODE: recommend` |

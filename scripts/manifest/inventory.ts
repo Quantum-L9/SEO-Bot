@@ -95,11 +95,15 @@ export function listRepositoryFiles(root: string): string[] {
   const files = output.split("\0").filter(Boolean);
   for (const generatedPath of ["MANIFEST.json", "MANIFEST.md"])
     if (!files.includes(generatedPath)) files.push(generatedPath);
-  return [...new Set(files)]
-    .filter((file) => !file.startsWith("validation/runs/"))
-    .filter((file) => !file.startsWith("node_modules/"))
-    .filter((file) => !file.startsWith("dist/"))
-    .sort((left, right) => left.localeCompare(right));
+  return (
+    [...new Set(files)]
+      .filter((file) => !file.startsWith("validation/runs/"))
+      .filter((file) => !file.startsWith("node_modules/"))
+      // An agent's worktree links both; a link to a directory is listed as one file.
+      .filter((file) => file !== "node_modules" && file !== ".venv")
+      .filter((file) => !file.startsWith("dist/"))
+      .sort((left, right) => left.localeCompare(right))
+  );
 }
 function resolveOwnership(file: string, policy: OwnershipPolicy): OwnershipRule {
   const exact = policy.overrides?.find((item) => item.path === file);
