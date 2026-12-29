@@ -7,7 +7,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadDatabaseUrl } from "../../src/core/config.js";
 
-const URL_VALUE = "postgresql://user:pw@db:5432/app";
+const URL_VALUE = "postgresql://db:5432/app";
 
 /** The deploy starts a migration with the vault's values: no REDIS_URL, no POSTHOG_API_URL. */
 describe("loadDatabaseUrl", () => {

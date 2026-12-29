@@ -3,7 +3,7 @@
 
 target:
   repository: Quantum-L9/SEO-Bot
-  sonarcloud_project_key: Quantum-L9_SEO-Bot
+  sonarcloud_project: Quantum-L9_SEO-Bot
   organization: quantum-l9
   branch: main (project default)
   baseline_quality_gate: ERROR (new_security_rating = 3)

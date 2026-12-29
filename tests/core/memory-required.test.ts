@@ -15,7 +15,7 @@ import {
 } from "../../src/core/memory-aliases.js";
 
 const BASE_ENV: Record<string, string> = {
-  DATABASE_URL: "postgres://user:pw@localhost:5432/seo",
+  DATABASE_URL: "postgres://localhost:5432/seo",
   REDIS_URL: "redis://localhost:6379",
   POSTHOG_API_URL: "https://posthog.example",
   POSTHOG_PERSONAL_API_KEY: "phx_test",
