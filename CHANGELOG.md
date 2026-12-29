@@ -2,7 +2,7 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
-## Unreleased
+## 2.2.0 - 2026-12-29
 
 ### Added
 
