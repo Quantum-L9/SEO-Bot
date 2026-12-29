@@ -52,8 +52,8 @@ it.
    (RUNBOOK, "On C2"). `off` with the same name closes it.
 3. The client needs a production release with a site spec, and its `verify` capability on (a handoff
    with a site spec turns it on).
-4. `DISCOVERABILITY_CONTRACT_SOURCE` must name Website-Bot's check contract 1.2.0 or later. It is not
-   set in `.l9/deployment.yaml`, and until it is no page is verified.
+4. `DISCOVERABILITY_CONTRACT_SOURCE` must name Website-Bot's check contract 1.2.0 or later.
+   `.l9/deployment.yaml` names 1.3.0. SEO-Bot 2.2.0 was deployed without it and verifies no page.
 
 ## Reading the paid results
 

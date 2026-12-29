@@ -42,6 +42,9 @@ runtime:
     # The first rung of the staged cutover (RUNBOOK.md): it records what it sees and proposes
     # nothing. The next rung, recommend, is a change to this line.
     INTELLIGENCE_MODE: observe
+    # Website-Bot's check contract 1.3.0, pinned to its commit (ADR-0020). Read by the free live
+    # checks of a registered site; without it each of them reports a critical finding.
+    DISCOVERABILITY_CONTRACT_SOURCE: https://raw.githubusercontent.com/Quantum-L9/Website-Bot/9a7958e56793643ba903ebaa3fa9e4decf5baf6e/contracts/discoverability_check_contract.json
     INTELLIGENCE_LLM_PLANNING_ENABLED: "false"
     INTELLIGENCE_ALLOW_OUTREACH_ROUTING: "false"
     INTELLIGENCE_ALLOW_SITE_MUTATION: "false"
