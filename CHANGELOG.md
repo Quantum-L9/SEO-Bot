@@ -2,6 +2,12 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## Unreleased
+
+### Fixed
+
+- Every scheduled job runs at its time in `BOT_TIMEZONE`, New York. The setting never reached the scheduler, so jobs ran at those hours in UTC, four or five hours early. The stored schedules move at the next start. A zone name that does not exist now stops the start.
+
 ## 2.2.0 - 2026-12-29
 
 ### Added
