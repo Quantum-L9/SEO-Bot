@@ -13,6 +13,7 @@ Every release has a section headed with its version and date. The release runner
 - Every scheduled job runs at its time in `BOT_TIMEZONE`, New York. The setting never reached the scheduler, so jobs ran at those hours in UTC, four or five hours early. The stored schedules move at the next start. A zone name that does not exist now stops the start.
 - FAQ and ranking-plan proposals say when the same kind of change was tried before and did not work, and the model that writes a ranking plan is told what failed for the keyword.
 - The deployment names Website-Bot's check contract 1.3.0. Without it every live check of a registered site would have reported a critical finding, and no page could have been verified.
+- The log no longer holds the e-mail address a weekly report was sent to, or was refused for.
 
 ## 2.2.0 - 2026-12-29
 

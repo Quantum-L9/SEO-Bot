@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   queue: [] as unknown[][],
   wheres: [] as unknown[],
   sendMail: vi.fn(async (_mail: { html: string }) => undefined),
+  logged: vi.fn(),
 }));
 
 vi.mock("nodemailer", () => ({
@@ -26,7 +27,12 @@ vi.mock("../../src/core/config.js", () => ({
   getConfig: () => ({ SMTP_PASSWORD: "pass", OPERATOR_CC_EMAIL: "operator@example.com" }),
 }));
 vi.mock("../../src/core/logger.js", () => ({
-  createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createModuleLogger: () => ({
+    info: state.logged,
+    warn: state.logged,
+    error: state.logged,
+    debug: state.logged,
+  }),
 }));
 vi.mock("../../src/core/database/index.js", async () => {
   const schema = {
@@ -59,6 +65,7 @@ const OPTION = { id: "a", label: "Rewrite the intro", recommended: true, confide
 
 beforeEach(() => {
   state.sendMail.mockClear();
+  state.logged.mockClear();
   state.wheres = [];
   // Query order: client, rankings, vitals, actions, pending, prospects.
   state.queue = [
@@ -83,6 +90,27 @@ describe("weekly report", () => {
     const html = state.sendMail.mock.calls[0]?.[0].html ?? "";
     expect(html).toContain("Outreach drafted (not sent): <strong>2</strong>");
     expect(html).not.toContain("Outreach sent");
+  });
+
+  it("writes no e-mail address to the log, delivered or refused", async () => {
+    const config = { ownerEmail: "owner@acme.example" };
+    const answers = state.queue.slice(1);
+    for (const refused of [false, true]) {
+      state.queue = [[{ name: "Acme", domain: "acme.example", config }], ...answers];
+      if (refused) {
+        const message = "550 5.1.1 <owner@acme.example>: unknown user";
+        state.sendMail.mockRejectedValueOnce({ message, responseCode: 550 });
+      }
+      await generateAndDeliverWeeklyReport("c1");
+    }
+    expect(state.sendMail).toHaveBeenCalledTimes(2);
+    expect(state.logged.mock.calls).toEqual(
+      expect.arrayContaining([
+        [expect.objectContaining({ recipient: "client", copied: true }), "Weekly report delivered"],
+        [expect.objectContaining({ responseCode: 550 }), "Failed to deliver weekly report"],
+      ]),
+    );
+    expect(JSON.stringify(state.logged.mock.calls)).not.toContain("@");
   });
 
   it("labels a change a release shipped as released, not as completed", async () => {
