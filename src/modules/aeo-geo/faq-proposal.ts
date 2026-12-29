@@ -24,6 +24,7 @@ import {
   type ExecutionDecision,
   logAction,
 } from "../../core/execution-policy.js";
+import { loadEarlierFailures, withEarlierFailure } from "../../intelligence/earlier-failures.js";
 import { normalizePageKey } from "../../intelligence/types.js";
 import { firstCitationRunSql } from "./citation-run-store.js";
 import type { FaqDraft } from "./faq-ownership.js";
@@ -191,6 +192,10 @@ const PROPOSAL_ONLY_DECISION: ExecutionDecision = {
  */
 export async function recordFaqProposal(input: FaqProposalInput): Promise<string | null> {
   const lock = JSON.stringify(["faq-proposal", input.clientId]);
+  const proposal = withEarlierFailure(
+    faqProposal(input),
+    await loadEarlierFailures(input.clientId),
+  );
   return getDb().transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lock}, 0))`);
     const page = normalizePageKey(input.pageUrl);
@@ -208,6 +213,6 @@ export async function recordFaqProposal(input: FaqProposalInput): Promise<string
       })),
       schemaInjected: false,
     });
-    return logAction(faqProposal(input), PROPOSAL_ONLY_DECISION, tx);
+    return logAction(proposal, PROPOSAL_ONLY_DECISION, tx);
   });
 }

@@ -74,6 +74,10 @@ vi.mock("../../src/services/memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/memory.js")>()),
   hydrateSeoContext: async () => "",
 }));
+vi.mock("../../src/intelligence/earlier-failures.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/intelligence/earlier-failures.js")>()),
+  loadEarlierFailures: async () => [],
+}));
 vi.mock("../../src/services/notifications.js", () => ({
   getNotificationService: () => ({
     sendAlert: state.sendAlert,

@@ -50,6 +50,11 @@ vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
 vi.mock("../../src/services/memory.js", () => ({ hydrateSeoContext: async () => "" }));
+const earlier = vi.hoisted(() => ({ failures: [] as EarlierFailure[] }));
+vi.mock("../../src/intelligence/earlier-failures.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/intelligence/earlier-failures.js")>()),
+  loadEarlierFailures: async () => earlier.failures,
+}));
 vi.mock("../../src/services/notifications.js", () => ({
   getNotificationService: () => ({
     sendAlert: vi.fn(async () => undefined),
@@ -91,6 +96,7 @@ vi.mock("../../src/core/database/index.js", () => {
 });
 
 import { createDeepSeekChat } from "../../src/build-intelligence/deepseek-llm.js";
+import type { EarlierFailure } from "../../src/intelligence/earlier-failures.js";
 import { synthesizeActionSelection } from "../../src/intelligence/plan-synthesizer.js";
 import { createLlmPort, setLlmPortForTests } from "../../src/llm/index.js";
 import { DEFAULT_LLM_PROFILE_CONFIG } from "../../src/llm/profile-config.js";
@@ -192,6 +198,34 @@ describe("migrated modules run on DeepSeek with no router keys", () => {
     expectDeepSeekCall("serp-analysis");
     // Free text: no JSON-object format is asked for.
     expect(sent[0]?.body.response_format).toBeUndefined();
+    expect(JSON.stringify(sent[0]?.body)).not.toContain("without success");
+  });
+
+  it("SERP surpass plan: is told what already failed for this keyword, and only for it", async () => {
+    reply = "[]";
+    const failure = (entityId: string, learnings: string, targetMetric = "serp_position") => ({
+      action: "meta_title_update",
+      targetMetric,
+      entityId,
+      learnings,
+      measuredOn: "2026-12-01",
+    });
+    earlier.failures = [
+      failure("metal roofing", "REFUTED: 4 to 9."),
+      failure("slate roofing", "OTHER KEYWORD"),
+      failure("metal roofing", "OTHER METRIC", "aeo_citation_rate"),
+    ];
+    dbRows.rows = [{ id: "g1", keyword: "metal roofing", gaps: [] }];
+    try {
+      await handlers(registerSerpHandlers as never).get("serp:generate-surpass-plan")?.(
+        job({ clientId: CLIENT, clientDomain: "a.example" }),
+      );
+    } finally {
+      earlier.failures = [];
+    }
+    const prompt = JSON.stringify(sent[0]?.body);
+    expect(prompt).toContain("- meta_title_update, measured 2026-12-01: REFUTED: 4 to 9.");
+    expect(prompt).not.toMatch(/OTHER KEYWORD|OTHER METRIC/);
   });
 
   it("link-building outreach pitch (link-prospecting)", async () => {

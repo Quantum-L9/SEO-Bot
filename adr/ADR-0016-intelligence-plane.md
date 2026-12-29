@@ -95,7 +95,8 @@ the due ones and writes `measuredAt` / `success` / `learnings` onto the existing
 samples return `inconclusive` and promote nothing.
 A remedy measured as `declined` or `unchanged` reopens its finding. The planner reads that verdict
 and does not propose the same action for the same finding again; it escalates to the operator with what was
-learned (2026-12-29). In governed memory a failure is recorded as prevention and never promoted.
+learned (2026-12-29). The FAQ and ranking-plan jobs write a new text each time: they carry the
+earlier result in the proposal's rationale and are not stopped. In governed memory a failure is recorded as prevention and never promoted.
 
 ## Rationale
 The leverage is grouping. Acting module-by-module treats a slow page that lost a
