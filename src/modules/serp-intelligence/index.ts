@@ -29,6 +29,7 @@ import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import type { Scheduler } from "../../core/scheduler.js";
+import { failuresForKeyword, loadEarlierFailures } from "../../intelligence/earlier-failures.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
 import { renderOutcomeEmail } from "../../reporting/outcome-email.js";
 import { buildOutcomeReport, previousWeekPeriod } from "../../reporting/outcome-report.js";
@@ -594,6 +595,7 @@ async function generateSurpassPlan(job: Job): Promise<void> {
 
   logger.info({ clientDomain, gapCount: pendingGaps.length }, "Generating surpass plans");
 
+  const failures = await loadEarlierFailures(clientId);
   for (const gap of pendingGaps) {
     try {
       const planJson = await generateText(
@@ -609,7 +611,7 @@ Client URL: ${gap.clientUrl}
 Competitor URL: ${gap.competitorUrl}
 Gap Analysis:
 ${JSON.stringify(gap.gaps, null, 2)}
-
+${failuresForKeyword(failures, gap.keyword)}
 Generate the surpass plan:`,
         { clientId, module: "serp-intelligence", purpose: `surpass-plan:${gap.keyword}` },
       );

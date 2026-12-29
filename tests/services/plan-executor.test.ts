@@ -190,6 +190,11 @@ vi.mock("../../src/core/database/index.js", () => ({
   schema: { gapAnalyses: {} },
 }));
 
+vi.mock("../../src/intelligence/earlier-failures.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/intelligence/earlier-failures.js")>()),
+  loadEarlierFailures: async () => [],
+}));
+
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn() }),
 }));
