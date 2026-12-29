@@ -98,8 +98,8 @@ describe("weekly report", () => {
     for (const refused of [false, true]) {
       state.queue = [[{ name: "Acme", domain: "acme.example", config }], ...answers];
       if (refused) {
-        const refusal = new Error("550 5.1.1 <owner@acme.example>: unknown user");
-        state.sendMail.mockRejectedValueOnce(Object.assign(refusal, { responseCode: 550 }));
+        const message = "550 5.1.1 <owner@acme.example>: unknown user";
+        state.sendMail.mockRejectedValueOnce({ message, responseCode: 550 });
       }
       await generateAndDeliverWeeklyReport("c1");
     }
