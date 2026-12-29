@@ -80,7 +80,9 @@ healthy as 2.2.0 on an empty database. Since then `main` got two new pins of Cor
 as declined or unchanged, the finding reopened and the next run proposed the same change. The verdict was
 stored and shown in the report, but the planner did not read it. Now the finding goes to a person with the
 earlier result. Two live tests of a past failure show it: they fail on `e8330348`. The Memory profile stays off.
-Not covered: the FAQ and ranking-plan jobs write a new text each time and do not look at earlier results.
+The FAQ and ranking-plan jobs write a new text each time, so there an earlier failure stops nothing. It is
+put at the start of the proposal's rationale for the person who decides, and the model that writes a ranking
+plan is told what already failed for the keyword (`src/intelligence/earlier-failures.ts`).
 
 The operator approved the deployment on 2026-12-29 ("Deploy SEO bot until it confirmed works on the host").
 #292 set the version (`e6a21e3b`), and the release scan, the image and the deployment passed at the first attempt.

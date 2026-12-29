@@ -16,7 +16,7 @@
  * creates a database of its own on the same server, migrates it, and drops it.
  */
 
-import { eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { INVARIANTS } from "../../scripts/intelligence/verify-invariants.js";
@@ -30,6 +30,7 @@ import {
   requiresSiteReleaseSql,
 } from "../../src/intelligence/release-stamp.js";
 import { loadActionedOpportunityFingerprints } from "../../src/intelligence/runner.js";
+import { executeSurpassPlans } from "../../src/services/plan-executor.js";
 import { connect, DATABASE_URL, liveServicesUnavailable } from "./services.js";
 
 const skip = await liveServicesUnavailable();
@@ -413,6 +414,63 @@ describe.skipIf(skip)("the release gate on real Postgres", () => {
       expect(measured.comparison).toMatchObject({ sampleCountMeasured: 4, unrankedMeasured: 1 });
       expect(await opportunityStatus(opportunityId)).toBe("actioned");
       expect((await outcomes()).filter((outcome) => outcome.success === true)).toEqual([]);
+    });
+
+    describe("the next ranking plan", () => {
+      const TITLE = 'Update the title tag: "Roof repair in a day"';
+      /** One release for `keyword` whose rank went from `before` to `after`. */
+      async function shipped(keyword: string, before: number, after: number, at = RELEASED_AT) {
+        const ranks = [1, 2, 3, 4].flatMap((d) => [
+          { position: before, checkedAt: new Date(at.getTime() - d * DAY) },
+          { position: after, checkedAt: new Date(at.getTime() + d * DAY) },
+        ]);
+        await getDb()
+          .insert(serpRankings)
+          .values(ranks.map((rank) => ({ clientId, keyword, ...rank })));
+        const stamp = release(`release-${at.getTime()}`, at.toISOString());
+        await insertAction(surpass(keyword, stamp));
+        await sweepApprovedActions(new Date(at.getTime() + 9 * DAY));
+        const [measured] = await measureDueExperiments(new Date(at.getTime() + 29 * DAY));
+        return measured;
+      }
+      /** What is proposed for a planned gap of `keyword`. */
+      async function planned(keyword: string) {
+        await getDb().delete(schema.gapAnalyses);
+        const step = { priority: 1, effort: "low", impact: "high", autonomous: true };
+        await getDb()
+          .insert(schema.gapAnalyses)
+          .values({
+            clientId,
+            keyword,
+            clientUrl: "https://release-gate.example/roofing",
+            competitorUrl: "https://rival.example/",
+            gaps: [],
+            surpassPlan: [{ ...step, action: TITLE, status: "pending" }],
+            status: "planned",
+          });
+        const data = { clientId, clientDomain: "release-gate.example" };
+        await executeSurpassPlans({ data } as never);
+        const [row] = await getDb().select().from(actionLog).orderBy(desc(actionLog.createdAt));
+        return row;
+      }
+
+      it("says when the same kind of change failed for this keyword", async () => {
+        const { verdict, learnings } = await shipped("roof repair", 3, 9);
+        expect(verdict).toBe("declined");
+        const row = await planned("roof repair");
+        expect(row).toMatchObject({ action: "meta_title_update", status: "pending_approval" });
+        expect(row.rationale).toContain("tried before and did not work (measured 2024-03-29)");
+        expect(row.rationale).toContain(learnings);
+        expect(row.rationale).toContain("Surpass plan for keyword: roof repair.");
+        expect((await planned("gutter repair")).rationale).not.toContain("tried before");
+      });
+
+      it("says nothing once the same kind of change worked", async () => {
+        await shipped("roof repair", 3, 9);
+        const later = new Date(RELEASED_AT.getTime() + 60 * DAY);
+        expect((await shipped("roof repair", 9, 3, later)).verdict).toBe("improved");
+        expect((await planned("roof repair")).rationale).not.toContain("tried before");
+      });
     });
 
     it("hides a problem only while a remedy for it is under way", async () => {

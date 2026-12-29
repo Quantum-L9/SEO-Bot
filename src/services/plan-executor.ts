@@ -33,6 +33,11 @@ import {
 } from "../core/execution-policy.js";
 import { createModuleLogger } from "../core/logger.js";
 import type { Scheduler } from "../core/scheduler.js";
+import {
+  type EarlierFailure,
+  loadEarlierFailures,
+  withEarlierFailure,
+} from "../intelligence/earlier-failures.js";
 import type { SurpassAction } from "../types/index.js";
 import {
   type SiteDeploymentConfig,
@@ -165,11 +170,14 @@ async function recordGapProposals(
   gap: GapAnalysisRow,
   clientId: string,
   siteTarget: SiteDeploymentConfig,
+  failures: readonly EarlierFailure[],
 ): Promise<void> {
   const surpassPlan = (gap.surpassPlan as SurpassAction[]) ?? [];
   const proposals = surpassPlan
     .filter((action) => action.autonomous && action.status === "pending")
-    .map((action) => surpassProposal(action, gap, clientId, siteTarget));
+    .map((action) =>
+      withEarlierFailure(surpassProposal(action, gap, clientId, siteTarget), failures),
+    );
 
   const recorded = await getDb().transaction(async (tx) => {
     const claimed = await tx
@@ -227,10 +235,11 @@ export async function executeSurpassPlans(job: Job): Promise<void> {
 
   logger.info({ clientDomain, count: plannedGaps.length }, "Recording surpass plan proposals");
 
+  const earlier = await loadEarlierFailures(clientId);
   const failures: Array<{ keyword: string; error: unknown }> = [];
   for (const gap of plannedGaps) {
     try {
-      await recordGapProposals(gap, clientId, siteTarget);
+      await recordGapProposals(gap, clientId, siteTarget, earlier);
     } catch (error: unknown) {
       failures.push({ keyword: gap.keyword, error });
       logger.error(

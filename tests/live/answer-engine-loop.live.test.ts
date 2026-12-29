@@ -273,6 +273,30 @@ describe.skipIf(skip)("the answer-engine loop on real Postgres", () => {
       });
     });
 
+    it("tells the next FAQ proposal that the last one did not raise the rate", async () => {
+      await firstRunOn(acme, day(-14));
+      await weekly(acme, -13, -1, true);
+      await weekly(acme, 1, 27, false);
+      const { experiment } = await shipAndMeasure();
+      const { learnings } = experiment.result as { learnings: string };
+      expect(experiment.result).toMatchObject({ verdict: "declined" });
+
+      const rationaleOf = async (clientId: string, domain: string) => {
+        const id = await recordFaqProposal(await input(clientId, domain, day(29)));
+        const [row] = await getDb()
+          .select()
+          .from(actionLog)
+          .where(eq(actionLog.id, String(id)));
+        return row.rationale;
+      };
+      const next = await rationaleOf(acme, "acme.example");
+      expect(next).toContain("was tried before and did not work (measured 2026-12-08)");
+      expect(next).toContain(learnings);
+      expect(next).toContain("The aim is a higher citation rate on perplexity");
+      // Nothing failed for the other client.
+      expect(await rationaleOf(other, "other.example")).not.toContain("tried before");
+    });
+
     it("gives no verdict when the checks before the release predate the first recorded run", async () => {
       await weekly(acme, -13, -6, true);
       await firstRunOn(acme, day(-2));
