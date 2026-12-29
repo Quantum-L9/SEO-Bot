@@ -87,8 +87,9 @@ plan is told what already failed for the keyword (`src/intelligence/earlier-fail
 The operator approved the deployment on 2026-12-29 ("Deploy SEO bot until it confirmed works on the host").
 #292 set the version (`e6a21e3b`), and the release scan, the image and the deployment passed at the first attempt.
 
-Perplexity and Hunter calls are not counted by the spending limits; neither has a key in the vault, so neither
-can be called. From now on a failed deployment returns to 2.2.0 by itself. It does not undo a migration.
+In 2.2.0 Perplexity calls are not counted by the spending limits; the release after it counts them. Hunter
+sells monthly credits and names no price per call, so it has a limit of its own, 25 lookups a day. Neither has a
+key in the vault, so neither can be called. From now on a failed deployment returns to 2.2.0 by itself. It does not undo a migration.
 
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the

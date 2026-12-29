@@ -4,6 +4,10 @@ Every release has a section headed with its version and date. The release runner
 
 ## Unreleased
 
+### Changed
+
+- Perplexity calls count toward the daily, weekly and monthly spending limits, as every other paid call does. Each is reserved before it is sent and then counted at the cost its reply names. An answer is limited to 4,096 tokens.
+
 ### Fixed
 
 - Every scheduled job runs at its time in `BOT_TIMEZONE`, New York. The setting never reached the scheduler, so jobs ran at those hours in UTC, four or five hours early. The stored schedules move at the next start. A zone name that does not exist now stops the start.

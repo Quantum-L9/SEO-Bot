@@ -21,8 +21,8 @@
  */
 
 import axios from "axios";
+import type { ProviderSpendGate } from "../../build-intelligence/spend-ledger.js";
 import { getConfig } from "../../core/config.js";
-import { paidCallsOff } from "../../core/paid-calls.js";
 import { publishDirectProviderBypass } from "../../services/llm-run-recorder.js";
 
 /** Stable identifier for this bypass site in run evidence. */
@@ -91,7 +91,7 @@ function perplexityKey(): string | undefined {
   return value !== undefined && value.trim() !== "" ? value : undefined;
 }
 
-const PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/v1/agent";
+const PERPLEXITY_PATH = "/v1/agent";
 
 /**
  * The search effort asked for. Perplexity's migration guide maps the retired
@@ -99,6 +99,17 @@ const PERPLEXITY_ENDPOINT = "https://api.perplexity.ai/v1/agent";
  * answers and mark its sources in the text as `[n]`.
  */
 const PERPLEXITY_EFFORT = "fast";
+
+/** Longest answer asked for. One that is cut off is reported unobserved, not as "not cited". */
+const PERPLEXITY_MAX_OUTPUT_TOKENS = 4096;
+
+/**
+ * What one call is reserved at, in USD, until the reply reports its cost. `fast` runs one
+ * step at twice the listed token prices. With its dearer fallback model the longest answer
+ * costs 0.01 and the search 0.001; the rest covers some 75,000 tokens of search results.
+ * Prices read on 2026-12-29: docs.perplexity.ai, Pricing, Effort and Models.
+ */
+const PERPLEXITY_RESERVED_USD = 0.05;
 
 /** A citation marker in an answer: `[1]`, `[web:1]` or a list such as `[1, 2]`. */
 const CITATION_MARKER = /\[((?:web:)?\d{1,4}(?:\s{0,3},\s{0,3}(?:web:)?\d{1,4}){0,20})\]/g;
@@ -108,6 +119,14 @@ const records = (value: unknown): Json[] =>
   Array.isArray(value)
     ? value.filter((item): item is Json => typeof item === "object" && item !== null)
     : [];
+
+/** What the reply says it cost, in USD. Perplexity calls this figure an estimate. */
+function reportedCostUsd(data: unknown): number | undefined {
+  const usage = (data as { usage?: { cost?: { total_cost?: unknown } | null } | null } | null)
+    ?.usage;
+  const cost = usage?.cost?.total_cost;
+  return typeof cost === "number" && Number.isFinite(cost) ? cost : undefined;
+}
 
 /** The source numbers an answer cites, in the order it first cites them. */
 function citedNumbers(answer: string): number[] {
@@ -158,13 +177,13 @@ export function readPerplexityReply(data: unknown): AnswerEngineObservation {
     return urls;
   });
 
-  const cost = ((reply.usage as Json | null)?.cost as Json | null)?.total_cost;
+  const costUsd = reportedCostUsd(reply);
   return {
     content,
     citations: [...new Set(citations)],
     retrieved: [...new Set([...sources.values()].flatMap((urls) => [...urls]))],
     ...(typeof reply.model === "string" ? { model: reply.model } : {}),
-    ...(typeof cost === "number" && Number.isFinite(cost) ? { costUsd: cost } : {}),
+    ...(costUsd === undefined ? {} : { costUsd }),
   };
 }
 
@@ -176,6 +195,8 @@ export function readPerplexityReply(data: unknown): AnswerEngineObservation {
 export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
   readonly engine = "perplexity" as const;
 
+  constructor(private readonly spend: ProviderSpendGate) {}
+
   isConfigured(): boolean {
     return perplexityKey() !== undefined;
   }
@@ -183,10 +204,8 @@ export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
   async observe(query: string, signal?: AbortSignal): Promise<AnswerEngineObservation> {
     const apiKey = perplexityKey();
     if (apiKey === undefined) throw new AnswerEngineNotConfiguredError(this.engine, PERPLEXITY_KEY);
-    // This call is not on the spend ledger, so the off switch is checked here.
-    if (paidCallsOff()) {
-      throw new Error("Paid provider calls are off (DAILY_SPEND_CAP=0); Perplexity not queried");
-    }
+    // Refuses, DAILY_SPEND_CAP=0 included, before anything is sent.
+    const reservation = await this.spend.reserve(PERPLEXITY_PATH, PERPLEXITY_RESERVED_USD);
     // Run evidence counts BYPASSES THAT HAPPENED. This is the single sanctioned
     // site where a provider is reached outside @quantum-l9/llm-router, so every
     // invocation is published before the request leaves — an open run recorder
@@ -199,26 +218,39 @@ export class PerplexityAnswerEnginePort implements AnswerEngineObservationPort {
         "AEO/GEO measures whether this answer engine cites the client; the engine is the " +
         "measurement subject, so it is observed directly rather than routed.",
     });
-    const response = await axios.post(
-      PERPLEXITY_ENDPOINT,
-      { effort: PERPLEXITY_EFFORT, input: query },
-      {
-        headers: { Authorization: `Bearer ${apiKey}` },
-        timeout: 60000,
-        signal,
-      },
-    );
+    const response = await axios
+      .post(
+        `https://api.perplexity.ai${PERPLEXITY_PATH}`,
+        {
+          effort: PERPLEXITY_EFFORT,
+          max_output_tokens: PERPLEXITY_MAX_OUTPUT_TOKENS,
+          input: query,
+        },
+        {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          timeout: 60000,
+          signal,
+        },
+      )
+      .catch((error: unknown) => {
+        // Refused at the door (key, limit, request): no answer was made. Any other failure
+        // may have been billed, so it stays counted as reserved.
+        const status = axios.isAxiosError(error) ? (error.response?.status ?? 0) : 0;
+        if (status >= 400 && status < 500) this.spend.settle(reservation, 0);
+        throw error;
+      });
+    // Before the reply is read: an answer nothing can be learned from is paid for too.
+    const costUsd = reportedCostUsd(response.data);
+    if (costUsd !== undefined) this.spend.settle(reservation, costUsd);
     return readPerplexityReply(response.data);
   }
 }
 
-let _perplexityPort: AnswerEngineObservationPort | null = null;
-
-/** Resolve the observation port for a named answer engine (singleton). */
-export function getAnswerEnginePort(engine: AnswerEngineId): AnswerEngineObservationPort {
-  if (engine === "perplexity") {
-    _perplexityPort ??= new PerplexityAnswerEnginePort();
-    return _perplexityPort;
-  }
+/** The observation port for a named answer engine, its calls reserved through `spend`. */
+export function getAnswerEnginePort(
+  engine: AnswerEngineId,
+  spend: ProviderSpendGate,
+): AnswerEngineObservationPort {
+  if (engine === "perplexity") return new PerplexityAnswerEnginePort(spend);
   throw new Error(`Unsupported answer engine: ${engine}`);
 }
