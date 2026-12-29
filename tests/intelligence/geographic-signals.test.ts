@@ -70,6 +70,7 @@ const plan = (opportunity: ScoredOpportunity) =>
     maxActionsPerRun: 5,
     actionsTakenThisRun: 0,
     openFingerprints: new Set(),
+    failedRemedies: new Map(),
   });
 
 describe("weak visibility in a declared place", () => {

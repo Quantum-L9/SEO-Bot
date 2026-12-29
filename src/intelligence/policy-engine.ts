@@ -46,6 +46,8 @@ export interface PolicyContext {
   readonly isOutreach: boolean;
   /** True when this opportunity's fingerprint is already open or suppressed. */
   readonly duplicateOfOpenWork: boolean;
+  /** What the same remedy left behind when it was tried for this finding and failed. */
+  readonly failedBefore?: { readonly learnings: string; readonly measuredOn: string };
   readonly actionsTakenThisRun: number;
   readonly maxActionsPerRun: number;
 }
@@ -127,6 +129,17 @@ export function evaluatePolicy(state: PolicyState, context: PolicyContext): Poli
       `Score ${context.opportunityScore} is below the ${context.minScore} action threshold; ` +
         "recorded and left for a later cycle.",
       ["below_score_threshold"],
+    );
+  }
+
+  // The finding is real and still open, so it is not dropped: a person gets it, with what was
+  // tried. The bot has one remedy for it, and that one is known not to work here.
+  if (context.failedBefore) {
+    return refuse(
+      "escalate_to_operator",
+      `The remedy for this finding was tried and did not work (measured ${context.failedBefore.measuredOn}), ` +
+        `so it is not proposed again. ${context.failedBefore.learnings}`.trimEnd(),
+      ["remedy_failed_before"],
     );
   }
 

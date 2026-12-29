@@ -48,6 +48,7 @@ import {
   resolveCapabilities,
 } from "./mode.js";
 import { buildOpportunities } from "./opportunity-scorer.js";
+import { loadFailedRemedies } from "./outcome-attributor.js";
 import { refreshPolicyState } from "./policy-state.js";
 import { allExtractors, applySuppression, extractSignals } from "./signal-extractor.js";
 import type { SignalCandidate } from "./types.js";
@@ -307,6 +308,7 @@ async function executeCycle(
 
   const policyState = await refreshPolicyState(clientId);
   const openFingerprints = await loadActionedOpportunityFingerprints(clientId, runId);
+  const failedRemedies = await loadFailedRemedies(clientId);
 
   let actionsTaken = 0;
   let proposals = 0;
@@ -321,6 +323,7 @@ async function executeCycle(
       maxActionsPerRun: config.INTELLIGENCE_MAX_ACTIONS_PER_RUN,
       actionsTakenThisRun: actionsTaken,
       openFingerprints,
+      failedRemedies,
     });
 
     // Apply the rollout gate BEFORE logging, not after. `action_log` is the

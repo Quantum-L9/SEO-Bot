@@ -26,7 +26,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
 import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
@@ -524,6 +524,79 @@ async function applyVerdictToCovered(
     first ??= transition;
   }
   return first;
+}
+
+/** A remedy that was released, measured and did not work, with the learning it left. */
+export interface FailedRemedy {
+  readonly action: string;
+  readonly learnings: string;
+  readonly measuredOn: string;
+}
+
+/**
+ * This client's remedies that failed, by the fingerprint of the finding they were for.
+ *
+ * A failed remedy reopens its finding, and a finding has one remedy: without this the next
+ * run proposes the same change again. The latest verdict of a finding is the one that counts,
+ * so a remedy that worked later is free again. As in `applyVerdictToCovered`, a verdict from
+ * another search market says nothing about a finding that only shared its experiment.
+ */
+export async function loadFailedRemedies(clientId: string): Promise<Map<string, FailedRemedy>> {
+  const { actionLog, intelligenceDecisions, intelligenceExperiments, intelligenceOpportunities } =
+    schema;
+  const rows = await getDb()
+    .select({
+      action: actionLog.action,
+      decisionId: intelligenceDecisions.id,
+      fingerprint: intelligenceOpportunities.fingerprint,
+      targetKeyword: intelligenceOpportunities.targetKeyword,
+      evidence: intelligenceOpportunities.evidence,
+      experimentId: intelligenceExperiments.id,
+      openedBy: intelligenceExperiments.decisionId,
+      measurementEnd: intelligenceExperiments.measurementEnd,
+      result: intelligenceExperiments.result,
+    })
+    .from(intelligenceExperiments)
+    .innerJoin(
+      actionLog,
+      sql`${actionLog.metadata} ->> 'experiment_id' = ${intelligenceExperiments.id}::text`,
+    )
+    .innerJoin(intelligenceDecisions, eq(intelligenceDecisions.actionLogId, actionLog.id))
+    .innerJoin(
+      intelligenceOpportunities,
+      eq(intelligenceOpportunities.id, intelligenceDecisions.opportunityId),
+    )
+    .where(
+      and(
+        eq(intelligenceExperiments.clientId, clientId),
+        eq(intelligenceExperiments.status, "measured"),
+      ),
+    )
+    .orderBy(desc(intelligenceExperiments.measurementEnd));
+
+  const marketOf = new Map(
+    rows
+      .filter((row) => row.decisionId === row.openedBy)
+      .map((row) => [row.experimentId, marketOfOpportunity(row)]),
+  );
+  const latest = new Map<string, FailedRemedy | null>();
+  for (const row of rows) {
+    if (latest.has(row.fingerprint)) continue;
+    if (marketOfOpportunity(row) !== (marketOf.get(row.experimentId) ?? null)) continue;
+    const { verdict, learnings } = row.result as { verdict?: string; learnings?: string };
+    const failed = verdict === "declined" || verdict === "unchanged";
+    latest.set(
+      row.fingerprint,
+      failed
+        ? {
+            action: row.action,
+            learnings: learnings ?? "",
+            measuredOn: row.measurementEnd.toISOString().slice(0, 10),
+          }
+        : null,
+    );
+  }
+  return new Map([...latest].filter((entry): entry is [string, FailedRemedy] => entry[1] !== null));
 }
 
 /**

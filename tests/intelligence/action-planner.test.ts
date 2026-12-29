@@ -87,6 +87,7 @@ function inputs(overrides: Partial<Parameters<typeof planOpportunity>[1]> = {}) 
     maxActionsPerRun: 3,
     actionsTakenThisRun: 0,
     openFingerprints: new Set<string>(),
+    failedRemedies: new Map(),
     ...overrides,
   };
 }
@@ -233,5 +234,33 @@ describe("impactBand", () => {
     expect(impactBand(30)).toBe("medium");
     expect(impactBand(29.9)).toBe("low");
     expect(impactBand(0)).toBe("low");
+  });
+});
+
+describe("a remedy that failed before", () => {
+  const failed = (action: string) =>
+    new Map([["fp-1", { action, learnings: "REFUTED: 4 → 9.", measuredOn: "2026-12-01" }]]);
+
+  it("goes to a person with what was learned, and is not proposed again", () => {
+    const planned = planOpportunity(
+      opportunity("keyword_recovery"),
+      inputs({ failedRemedies: failed("meta_title_update") }),
+    );
+    expect(planned.proposal).toBeNull();
+    expect(planned.verdict).toMatchObject({
+      decision: "escalate_to_operator",
+      allowed: false,
+      blockers: ["remedy_failed_before"],
+    });
+    expect(planned.verdict.rationale).toContain("measured 2026-12-01");
+    expect(planned.verdict.rationale).toContain("REFUTED: 4 → 9.");
+  });
+
+  it("stops neither another finding nor another remedy for the same one", () => {
+    const other = opportunity("keyword_recovery", { fingerprint: "fp-2" });
+    const known = inputs({ failedRemedies: failed("meta_title_update") });
+    expect(planOpportunity(other, known).proposal).not.toBeNull();
+    const changed = inputs({ failedRemedies: failed("internal_link_add") });
+    expect(planOpportunity(opportunity("keyword_recovery"), changed).proposal).not.toBeNull();
   });
 });

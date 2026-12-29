@@ -21,10 +21,15 @@ const state = vi.hoisted(() => ({
   outcomes: [] as Record<string, unknown>[],
   updates: [] as Record<string, unknown>[],
   promotions: [] as Record<string, unknown>[],
+  writes: [] as Record<string, unknown>[],
 }));
 
 vi.mock("@quantum-l9/graphiti-memory-client", () => ({
   GraphitiMemoryClient: class {
+    writeOutcome = async (input: Record<string, unknown>) => {
+      state.writes.push(input);
+      return { status: "accepted", record_id: `written-${state.writes.length}` };
+    };
     promoteLearning = async (input: Record<string, unknown>) => {
       state.promotions.push(input);
     };
@@ -87,6 +92,7 @@ beforeEach(() => {
   state.outcomes = [];
   state.updates = [];
   state.promotions = [];
+  state.writes = [];
 });
 
 describe("promoteMeasuredOutcomes", () => {
@@ -121,5 +127,25 @@ describe("promoteMeasuredOutcomes", () => {
   it("still needs the results to match", async () => {
     state.outcomes = [outcome(1, 0), outcome(2, 40, { action: "faq_content_add" })];
     await expect(promoteMeasuredOutcomes()).resolves.toMatchObject({ promoted: 0 });
+  });
+
+  it("keeps a failure as something to avoid, and never promotes it", async () => {
+    const learnings = "REFUTED: serp_position on roof repair moved the wrong way: 3 → 9 (Δ 6).";
+    const failure = { success: false, learnings, memoryRecordId: null };
+    state.outcomes = [outcome(1, 0, failure), outcome(2, 60, failure)];
+
+    expect(await promoteMeasuredOutcomes()).toEqual({ recorded: 2, promoted: 0, failed: 0 });
+    expect(state.promotions).toEqual([]);
+    for (const write of state.writes) {
+      expect(write.predicate).toBe("seo_prevention:meta_title_update");
+      expect(write.tags).toContain("prevention");
+      expect(write.tags).not.toContain("measured-outcome");
+      expect(JSON.parse(String(write.content))).toMatchObject({
+        kind: "failed_seo_remedy",
+        do_not_repeat: true,
+        success: false,
+        learnings,
+      });
+    }
   });
 });

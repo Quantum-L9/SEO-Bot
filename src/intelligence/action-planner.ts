@@ -35,7 +35,7 @@ import {
 import { isTriggerableJob } from "../core/scheduler.js";
 import { requiresSiteRelease } from "./action-effects.js";
 import { allowedActionsFor, FORBIDDEN_ACTIONS } from "./evidence-pack.js";
-import type { TargetMetric } from "./outcome-attributor.js";
+import type { FailedRemedy, TargetMetric } from "./outcome-attributor.js";
 import {
   evaluatePolicy,
   type PolicyContext,
@@ -226,6 +226,8 @@ export interface PlanInputs {
   readonly maxActionsPerRun: number;
   readonly actionsTakenThisRun: number;
   readonly openFingerprints: ReadonlySet<string>;
+  /** By opportunity fingerprint (`loadFailedRemedies`). */
+  readonly failedRemedies: ReadonlyMap<string, FailedRemedy>;
 }
 
 /**
@@ -241,6 +243,8 @@ export function planOpportunity(
 ): PlannedDecision {
   const template = planTemplateFor(opportunity.opportunityType);
 
+  const failed = inputs.failedRemedies.get(opportunity.fingerprint);
+
   const context: PolicyContext = {
     clientActive: inputs.clientActive,
     opportunityType: opportunity.opportunityType,
@@ -249,6 +253,8 @@ export function planOpportunity(
     requiresLlm: template?.requiresLlm ?? false,
     isOutreach: template?.isOutreach ?? false,
     duplicateOfOpenWork: inputs.openFingerprints.has(opportunity.fingerprint),
+    // A finding whose template has since been given another action may try that one.
+    failedBefore: failed && failed.action === template?.action ? failed : undefined,
     actionsTakenThisRun: inputs.actionsTakenThisRun,
     maxActionsPerRun: inputs.maxActionsPerRun,
   };
