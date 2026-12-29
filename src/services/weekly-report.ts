@@ -551,16 +551,19 @@ export async function generateAndDeliverWeeklyReport(clientId: string): Promise<
     logger.info(
       {
         client: data.client.domain,
-        to: recipients,
-        cc,
+        // Who, not the address: a log is no place for a customer's e-mail.
+        recipient: toEmail ? "client" : "operator",
+        copied: cc !== undefined,
         actionsReported: data.actionsExecuted.length,
         pendingApprovals: data.pendingApprovals.length,
       },
       "Weekly report delivered",
     );
-  } catch (error: any) {
+  } catch (error: unknown) {
+    // Codes only: a mail server's refusal repeats the address it refused.
+    const { code, responseCode } = (error ?? {}) as { code?: unknown; responseCode?: unknown };
     logger.error(
-      { error: error.message, client: data.client.domain },
+      { code, responseCode, client: data.client.domain },
       "Failed to deliver weekly report",
     );
   }

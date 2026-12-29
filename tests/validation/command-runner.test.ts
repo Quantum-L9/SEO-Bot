@@ -51,13 +51,14 @@ describe("runCommand", () => {
     async () => {
       const directory = await cwd();
       const marker = path.join(directory, "descendant-survived");
-      const descendant = `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'alive'), 350)`;
+      const descendant =
+        "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'alive'), 350)";
       const parent = [
         "const { spawn } = require('node:child_process')",
-        `spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' })`,
+        "spawn(process.execPath, ['-e', ...process.argv.slice(1)], { stdio: 'ignore' })",
         "setInterval(() => {}, 1000)",
       ].join(";");
-      const result = await runCommand(process.execPath, ["-e", parent], {
+      const result = await runCommand(process.execPath, ["-e", parent, descendant, marker], {
         cwd: directory,
         timeoutMs: 50,
       });

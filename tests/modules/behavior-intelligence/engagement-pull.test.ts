@@ -291,7 +291,7 @@ describe("behavior:pull-engagement", () => {
     const key = (path: string) =>
       path.replace(
         new RegExp(values.trailing_slash as string),
-        (values.without_slash as string).replace("\\", "$"),
+        (values.without_slash as string).replaceAll("\\", "$"),
       );
     expect(["/services/", "/services", "/"].map(key)).toEqual(["/services", "/services", "/"]);
   });
