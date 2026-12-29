@@ -29,6 +29,7 @@
 import type { SearchMarket } from "@quantum-l9/bot-interop";
 import axios from "axios";
 import { BudgetExhaustedError } from "../build-intelligence/deepseek-llm.js";
+import type { ProviderSpendGate } from "../build-intelligence/spend-ledger.js";
 import { getConfig } from "../core/config.js";
 import { paidCallsOff } from "../core/paid-calls.js";
 import { type LocalListing, readLocalListings } from "./local-results.js";
@@ -419,16 +420,6 @@ export function estimateDataForSeoCostUsd(endpoint: string, tasks: unknown[]): n
   return Math.round(total * 1e9) / 1e9;
 }
 
-/**
- * Spend accounting for one client's build. `reserve` runs before every HTTP
- * call, retries included, and throws to refuse it; `settle` records the
- * provider-reported cost of a call that returned one.
- */
-export interface DataForSeoSpendGate {
-  reserve(endpoint: string, estimatedUsd: number | null): Promise<string>;
-  settle(reservationId: string, reportedUsd: number): void;
-}
-
 /** Per-attempt telemetry; never contains credentials or auth headers. */
 export interface DataForSeoAttemptRecord {
   endpoint: string;
@@ -513,7 +504,7 @@ export class DataForSeoClient {
 
   constructor(
     private readonly pause: (ms: number) => Promise<void> = sleep,
-    private readonly spend?: DataForSeoSpendGate,
+    private readonly spend?: ProviderSpendGate,
   ) {
     const config = getConfig();
     this.auth = Buffer.from(`${config.DATAFORSEO_LOGIN}:${config.DATAFORSEO_PASSWORD}`).toString(

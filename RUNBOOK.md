@@ -283,9 +283,13 @@ that line to confirm the switch took effect.
 Still running at `0`, because they are free or self-hosted: PageSpeed and CrUX,
 PostHog, the discoverability checks, and email and Telegram notifications.
 
-A cap **above** 0 does not cover Perplexity or Hunter: their calls are not priced or
-counted. Only `0` stops them; so does removing `PERPLEXITY_API_KEY` or
-`HUNTER_API_KEY`.
+Hunter is not on the spend ledger. It sells credits by the month and names no price per call, so
+a cap **above** 0 does not cover it. The bot asks it at most 25 times a day, for all clients
+together; `0` or removing `HUNTER_API_KEY` stops it.
+
+A Perplexity call is reserved at 0.05 USD and then counted at the cost its reply names, which
+Perplexity calls an estimate. When a limit is reached, the citation check sends no further
+question; those left are recorded as unobserved, never as "not cited".
 
 ### A scheduled job stopped on a spend limit
 

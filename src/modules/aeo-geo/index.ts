@@ -36,7 +36,8 @@ import type { Scheduler } from "../../core/scheduler.js";
 import { normalizePageKey } from "../../intelligence/types.js";
 import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
-import { getAnswerEnginePort } from "./answer-engine-port.js";
+import { scheduledSpend } from "../../services/scheduled-dataforseo.js";
+import { type AnswerEngineObservationPort, getAnswerEnginePort } from "./answer-engine-port.js";
 import {
   bareHosts,
   type CitationObservation,
@@ -93,14 +94,15 @@ const logger = createModuleLogger("aeo-geo");
 // ─── Self-Query: Check if the Answer Engine Cites the Client ─────────────────
 
 async function checkAiCitation(
+  port: AnswerEngineObservationPort,
   query: string,
   parties: CitationParties,
 ): Promise<CitationObservation> {
-  const platform = "perplexity";
+  const platform = port.engine;
   try {
     // Provider identity is legitimate here: the answer engine itself is the
     // measurement subject. The call is confined behind AnswerEngineObservationPort.
-    const observation = await getAnswerEnginePort(platform).observe(query);
+    const observation = await port.observe(query);
     return classifyCitations(platform, query, parties, observation);
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -121,6 +123,8 @@ async function loadRankedRivals(clientId: string): Promise<ReadonlySet<string>> 
 
 // ─── Handler: Check Citations ────────────────────────────────────────────────
 
+const CITATION_JOB = "aeo:check-citations";
+
 /** Pause between two paid requests to the engine. */
 const REQUEST_SPACING_MS = 3000;
 
@@ -132,7 +136,11 @@ export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> 
   const { clientId, clientDomain, clientConfig } = job.data;
   if (!clientId) return { status: "skipped", reason: "no_client" };
 
-  if (!getAnswerEnginePort("perplexity").isConfigured()) {
+  const port = getAnswerEnginePort(
+    "perplexity",
+    scheduledSpend("perplexity", job.data, CITATION_JOB),
+  );
+  if (!port.isConfigured()) {
     logger.info(
       { clientDomain, engine: "perplexity" },
       "Answer-engine observation not configured (PERPLEXITY_API_KEY absent); citation check not run",
@@ -171,7 +179,7 @@ export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> 
 
   for (const [index, query] of queries.entries()) {
     if (index > 0) await new Promise((resolve) => setTimeout(resolve, REQUEST_SPACING_MS));
-    const result = await checkAiCitation(query, parties);
+    const result = await checkAiCitation(port, query, parties);
     observations.push(result);
 
     // Store only what was observed: an unobserved check is not "not cited".
@@ -413,7 +421,7 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
 // ─── Register Handlers ───────────────────────────────────────────────────────
 
 export function registerAeoHandlers(scheduler: Scheduler): void {
-  scheduler.registerHandler("aeo:check-citations", checkCitations);
+  scheduler.registerHandler(CITATION_JOB, checkCitations);
   scheduler.registerHandler("aeo:optimize-faqs", optimizeFaqs);
   registerDiscoverabilityAeoHandlers(scheduler);
   logger.info("AEO/GEO handlers registered");

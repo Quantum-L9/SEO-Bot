@@ -4,7 +4,7 @@
  * status: active
  *
  * Period-scoped reservations for every build-intelligence provider call
- * (DeepSeek and DataForSEO). Ceilings are the daemon's existing budget
+ * (DeepSeek and DataForSEO) and for Perplexity. Ceilings are the daemon's existing budget
  * configuration plus, per build, the ceiling the caller admitted the build
  * with (campaign 10 build economics). DAILY_SPEND_CAP=0 turns paid
  * calls off: every reservation is refused, unpriced ones included. Totals are summed
@@ -40,7 +40,17 @@ export interface DirectSpendCeilings {
  */
 export type SpendScope = "month" | "week" | "global" | "day" | "build" | "unpriced" | "off";
 
-export type SpendProvider = "deepseek" | "dataforseo";
+export type SpendProvider = "deepseek" | "dataforseo" | "perplexity";
+
+/**
+ * Spend accounting for one client's run. `reserve` runs before every HTTP
+ * call, retries included, and throws to refuse it; `settle` records the
+ * provider-reported cost of a call that returned one.
+ */
+export interface ProviderSpendGate {
+  reserve(endpoint: string, estimatedUsd: number | null): Promise<string>;
+  settle(reservationId: string, reportedUsd: number): void;
+}
 
 interface SpendEntry {
   clientId: string;

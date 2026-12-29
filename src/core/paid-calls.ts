@@ -9,8 +9,8 @@
  *
  * Two layers. A scheduled job that can reach a paid provider is skipped whole, so
  * the switch does not fail jobs and raise alerts every day. Behind that, every
- * paid transport refuses on its own: the spend ledger (DataForSEO and DeepSeek),
- * the LLM router gate, the Perplexity observation and the Hunter lookup. A build
+ * paid transport refuses on its own: the spend ledger (DataForSEO, DeepSeek and
+ * Perplexity), the LLM router gate and the Hunter lookup. A build
  * requested through the API reaches only the second layer, and is refused.
  */
 
