@@ -38,6 +38,15 @@ applyLocalEnvFile();
 const blankToUndefined = (value: unknown) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
 
+function isTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const envSchema = z.object({
   // Self-hosted Infisical endpoint. Read by the secrets loader before this
   // schema is parsed, so boot.ts enforces https there too; declared here so a
@@ -260,7 +269,15 @@ const envSchema = z.object({
   // Bot Config
   BOT_PORT: z.coerce.number().default(3100),
   BOT_LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal"]).default("info"),
-  BOT_TIMEZONE: z.string().default("America/New_York"),
+  // The zone every cron time in src/core/scheduler.ts is meant in. Blank is unset, and a
+  // name the runtime does not know is refused here instead of when the first job is scheduled.
+  BOT_TIMEZONE: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .refine(isTimeZone, "must be an IANA time zone, such as America/New_York")
+      .default("America/New_York"),
+  ),
   // Trust X-Forwarded-For. Set true when the API runs behind a reverse proxy /
   // tunnel (Caddy/nginx/Cloudflare) so request.ip — and the per-IP rate limiter
   // — reflect the real client IP rather than the proxy's. Default false (do not

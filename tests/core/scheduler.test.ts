@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // tests (GAP-006) need CAPTURING stubs that record queue.add / Worker options /
 // lifecycle so real scheduling + fan-out + shutdown behavior can be asserted.
 vi.mock("../../src/core/config.js", () => ({
-  getConfig: () => ({ REDIS_URL: "redis://localhost:6379", BOT_TIMEZONE: "UTC" }),
+  getConfig: () => ({ REDIS_URL: "redis://localhost:6379", BOT_TIMEZONE: "America/New_York" }),
 }));
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -168,7 +168,7 @@ describe("Scheduler.start — schedules only enabled jobs on their cron (GAP-006
     const vitals = bull.schedulers.find((s) => s.id === "vitals:check-all-sources");
     const vitalsDef = jobDefinitions.find((j) => j.name === "vitals:check-all-sources");
     expect(vitals?.queueName).toBe("l9-web-vitals");
-    expect(vitals?.repeat).toEqual({ pattern: "0 */6 * * *" });
+    expect(vitals?.repeat).toEqual({ pattern: "0 */6 * * *", tz: "America/New_York" });
     expect(vitals?.template).toEqual({
       name: "vitals:check-all-sources",
       data: { definition: vitalsDef },
@@ -200,6 +200,14 @@ describe("Scheduler.start — schedules only enabled jobs on their cron (GAP-006
         { queueName: "l9-serp-intelligence", key: "serp:execute-surpass-plans" },
       ]),
     );
+  });
+
+  it("schedules every job in BOT_TIMEZONE, not in the server's zone", async () => {
+    await new Scheduler().start();
+    expect(bull.schedulers.length).toBeGreaterThan(0);
+    for (const { id, repeat } of bull.schedulers) {
+      expect(repeat, id).toMatchObject({ tz: "America/New_York" });
+    }
   });
 
   it("stubs only methods the installed bullmq has", async () => {

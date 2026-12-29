@@ -65,6 +65,12 @@ describe("discoverability config", () => {
     await expect(loadWith({ SERP_UNRANKED_COMPETITOR_KEYWORDS: "4" })).rejects.toThrow();
   });
 
+  it("reads BOT_TIMEZONE: blank is New York, and an unknown zone is refused", async () => {
+    expect((await loadWith({ BOT_TIMEZONE: "" })).BOT_TIMEZONE).toBe("America/New_York");
+    expect((await loadWith({ BOT_TIMEZONE: "Europe/Berlin" })).BOT_TIMEZONE).toBe("Europe/Berlin");
+    await expect(loadWith({ BOT_TIMEZONE: "New York" })).rejects.toThrow();
+  });
+
   it("reads DAILY_SPEND_CAP: blank is no cap, 0 is off, negative is refused", async () => {
     // .env.example ships it blank; blank must never read as the off switch.
     expect((await loadWith({ DAILY_SPEND_CAP: "" })).DAILY_SPEND_CAP).toBeUndefined();
