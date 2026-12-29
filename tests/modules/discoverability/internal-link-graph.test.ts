@@ -506,6 +506,7 @@ describe("from the graph to a proposal, and back to the next graph", () => {
       maxActionsPerRun: 3,
       actionsTakenThisRun: 0,
       openFingerprints: new Set(),
+      failedRemedies: new Map(),
     });
     expect(planned.verdict.decision).toBe("propose_action");
     expect(planned.proposal).toMatchObject({

@@ -21,6 +21,8 @@ Every release has a section headed with its version and date. The release runner
 - A deploy is accepted only when `/health` answers the released version. Until now any answer with status 200 was enough.
 - A test double that the release scan would have refused, as it refused 2.1.2.
 - One site has one spending total. AI calls were counted under one id and builds and search data under another once Website-Bot had registered the site, so each limit could be used twice. Spend already recorded counts.
+- A remedy that was released, measured and did not work is not proposed again for the same finding. The finding goes to a person with what was learned. Until now it was proposed again at the next run.
+- With governed memory on, a failed remedy is kept as something to avoid and is never promoted to an insight. Only successes were kept. Memory stays off on C2.
 - With `NODE_ENV=production` the bot does not start unless `DAILY_SPEND_CAP` and `DEFAULT_CLIENT_MONTHLY_BUDGET` are stated and valid. Without them it ran with no daily limit and 200 USD a month.
 
 ### Database

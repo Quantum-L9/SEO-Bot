@@ -1352,6 +1352,66 @@ describe.skipIf(skip)("the improvement loop on real Postgres", () => {
         comparison: { baseline: 600, measured: 190 },
       });
     });
+
+    /** One slow page, its remedy released and measured at `after` ms, and the same finding again. */
+    const measuredThenFoundAgain = async (after: number) => {
+      const ago = (days: number) => new Date(Date.now() - days * DAY);
+      const slow = [...[8, 7, 6, 5].map((d) => reading(180, ago(d))), reading(620, ago(0))];
+      await getDb().insert(webVitals).values(slow);
+      await runClientTriage(acme, "manual");
+      const [row] = await getDb().select().from(actionLog);
+      await press(`approve/${row.id}`);
+      await getDb()
+        .update(actionLog)
+        .set({ createdAt: CREATED, approvedAt: ACCEPTED })
+        .where(eq(actionLog.id, row.id));
+      const refs = await importRefs([row.id]);
+      const ack = await register(handoff({ build: "b1", readyAt: T1, refs }));
+      const released = new Date(T1).getTime();
+      const at = (days: number) => new Date(released + days * DAY);
+      await getDb().delete(webVitals);
+      await getDb()
+        .insert(webVitals)
+        .values([
+          ...[-6, -4, -2].map((d) => reading(600, at(d), "acme:b0")),
+          ...[8, 10, 12].map((d) => reading(after, at(d), ack.json().contract_id)),
+        ]);
+      await sweepApprovedActions(NOW);
+      const [measured] = await measureDueExperiments(new Date(released + 40 * DAY));
+      // Later: the signal's cooldown is over and the page is still slow.
+      await getDb().delete(webVitals);
+      await getDb().delete(schema.intelligenceSignals);
+      await getDb().insert(webVitals).values(slow);
+      await runClientTriage(acme, "manual");
+      const decisions = await getDb()
+        .select()
+        .from(schema.intelligenceDecisions)
+        .orderBy(schema.intelligenceDecisions.createdAt);
+      return {
+        measured,
+        last: decisions.at(-1),
+        proposals: await getDb().select().from(actionLog),
+      };
+    };
+
+    it.each([
+      ["declined", 900],
+      ["unchanged", 600],
+    ])("does not get the same remedy again after it was measured %s", async (verdict, after) => {
+      const { measured, last, proposals } = await measuredThenFoundAgain(after);
+      expect(measured).toMatchObject({ verdict, opportunityStatus: "open" });
+      expect(proposals).toHaveLength(1);
+      expect(last).toMatchObject({ decision: "escalate_to_operator", actionLogId: null });
+      expect(last?.policyBasis).toMatchObject({ blockers: ["remedy_failed_before"] });
+      expect(last?.rationale).toContain(measured.learnings);
+    });
+
+    it("may get it again after it worked and the page became slow once more", async () => {
+      const { measured, last, proposals } = await measuredThenFoundAgain(190);
+      expect(measured.verdict).toBe("improved");
+      expect(proposals).toHaveLength(2);
+      expect(last?.decision).toBe("propose_action");
+    });
   });
 
   // ─── A5: the operator's buttons ────────────────────────────────────────────

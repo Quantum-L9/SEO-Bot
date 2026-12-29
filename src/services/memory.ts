@@ -154,12 +154,20 @@ export async function promoteMeasuredOutcomes(): Promise<{
   // Include unpromoted rows that already have a memory receipt so a transient
   // promotion failure does not strand them forever. Idempotency makes record
   // creation safe to retry when the receipt pointer was not persisted.
+  // A failure is recorded too, once, as something to avoid. It is never promoted:
+  // an insight is what a later task is advised to do.
   const outcomes = await db
     .select()
     .from(schema.actionOutcomes)
     .where(
       and(
-        eq(schema.actionOutcomes.success, true),
+        or(
+          eq(schema.actionOutcomes.success, true),
+          and(
+            eq(schema.actionOutcomes.success, false),
+            isNull(schema.actionOutcomes.memoryRecordId),
+          ),
+        ),
         isNotNull(schema.actionOutcomes.measuredAt),
         isNotNull(schema.actionOutcomes.learnings),
         isNull(schema.actionOutcomes.memoryPromotedAt),
@@ -177,6 +185,7 @@ export async function promoteMeasuredOutcomes(): Promise<{
   }> = [];
 
   for (const outcome of outcomes) {
+    const prevention = outcome.success === false;
     try {
       const memoryClientId = await canonicalClientId(outcome.clientId);
       let recordId = outcome.memoryRecordId;
@@ -186,7 +195,8 @@ export async function promoteMeasuredOutcomes(): Promise<{
           sourceId: `seo-outcome:${outcome.id}`,
           idempotencyKey: `seo-outcome:${outcome.id}`,
           content: JSON.stringify({
-            kind: "measured_seo_outcome",
+            kind: prevention ? "failed_seo_remedy" : "measured_seo_outcome",
+            ...(prevention ? { do_not_repeat: true } : {}),
             module: outcome.module,
             action: outcome.action,
             executed_at: outcome.executedAt,
@@ -199,9 +209,14 @@ export async function promoteMeasuredOutcomes(): Promise<{
             learnings: outcome.learnings,
           }),
           subject: memoryClientId,
-          predicate: `seo_outcome:${outcome.action}`,
+          predicate: `${prevention ? "seo_prevention" : "seo_outcome"}:${outcome.action}`,
           object: String(outcome.learnings),
-          tags: ["seo-bot", "measured-outcome", outcome.module, outcome.action],
+          tags: [
+            "seo-bot",
+            prevention ? "prevention" : "measured-outcome",
+            outcome.module,
+            outcome.action,
+          ],
         });
         if (!receipt.record_id)
           throw new Error(`Memory write ${receipt.status} returned no record_id`);
@@ -212,6 +227,7 @@ export async function promoteMeasuredOutcomes(): Promise<{
           .where(eq(schema.actionOutcomes.id, outcome.id));
         recorded += 1;
       }
+      if (prevention) continue;
       const signature = JSON.stringify([
         memoryClientId,
         outcome.module,

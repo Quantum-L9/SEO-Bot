@@ -497,6 +497,16 @@ ORDER BY d.created_at DESC
 LIMIT 10;
 ```
 
+A finding whose remedy was already released, measured and did not work gets `escalate_to_operator`
+with the blocker `remedy_failed_before`, and no proposal. The rationale holds the earlier result. What
+to try instead is a person's decision; the finding stays open.
+
+```sql
+SELECT created_at, decision_type, rationale FROM intelligence_decisions
+WHERE client_id = '<client-id>' AND policy_basis -> 'blockers' ? 'remedy_failed_before'
+ORDER BY created_at DESC LIMIT 10;
+```
+
 ### Phase 3 — route safe jobs
 
 ```bash

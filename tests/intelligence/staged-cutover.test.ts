@@ -67,7 +67,7 @@ vi.mock("../../src/core/database/index.js", () => {
   const dialect = new PgDialect();
   const thenable = (result: unknown) => {
     const p = Promise.resolve(result) as Promise<unknown> & Record<string, () => unknown>;
-    for (const method of ["from", "where", "orderBy", "limit"]) p[method] = () => p;
+    for (const method of ["from", "innerJoin", "where", "orderBy", "limit"]) p[method] = () => p;
     return p;
   };
   const instance = {

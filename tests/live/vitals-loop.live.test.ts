@@ -202,6 +202,7 @@ describe.skipIf(skip)("the performance loop", () => {
         maxActionsPerRun: 5,
         actionsTakenThisRun: 0,
         openFingerprints,
+        failedRemedies: new Map(),
       });
     // It needs no model and no provider call, so an exhausted budget does not stop it.
     expect(plan(new Set())).toMatchObject({
