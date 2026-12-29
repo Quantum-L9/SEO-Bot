@@ -3864,6 +3864,15 @@
       "source_of_generation": null
     },
     {
+      "path": "src/intelligence/earlier-failures.ts",
+      "owner": "seo-bot-runtime",
+      "purpose": "SEO Bot runtime implementation",
+      "classification": "runtime",
+      "status": "active",
+      "generated": false,
+      "source_of_generation": null
+    },
+    {
       "path": "src/intelligence/evidence-pack.ts",
       "owner": "seo-bot-runtime",
       "purpose": "SEO Bot runtime implementation",
@@ -7338,5 +7347,5 @@
       "source_of_generation": null
     }
   ],
-  "inventory_digest": "981373abe28d096d9a00d8163e13b44e0ab0d3e3f2aee86dce23d8f0b13e1a99"
+  "inventory_digest": "4862f202b50b98505f0d27d305f673f27eba7717a5d031a78f9c44cba44758ca"
 }
