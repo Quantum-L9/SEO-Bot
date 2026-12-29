@@ -11,7 +11,7 @@ import { resolveSecretRef } from "../../src/services/secret-ref.js";
 
 const KEY = "advertising ".repeat(3);
 const ENV = {
-  DATABASE_URL: "postgres://user:pw@localhost:5432/seo",
+  DATABASE_URL: "postgres://localhost:5432/seo",
   REDIS_URL: "redis://localhost:6379",
   POSTHOG_API_URL: "https://posthog.example",
   POSTHOG_PERSONAL_API_KEY: "x",

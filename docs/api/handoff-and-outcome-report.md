@@ -240,7 +240,7 @@ stored before them has none of the four:
 | `links` | links seen on other sites' pages: live, new, lost, to another page than meant, not readable; and drafts prepared |
 | `changes` | proposals waiting for approval or release, released, being measured, and the verdicts of the last four weeks |
 
-The job `reports:weekly-summary` (Friday 08:00 UTC) mails the same report's figures to
+The job `reports:weekly-summary` (Friday 08:00, New York time) mails the same report's figures to
 `OPERATOR_EMAIL`. It uses no model.
 
 ## 3. Search measurement jobs
@@ -250,7 +250,7 @@ nothing for a client whose switch in `clients.config.discoverability.capabilitie
 `true`. The free Search Console job is scheduled. The paid snapshot ships `enabled: false` in
 `src/core/scheduler.ts`.
 
-| Job | Cron (UTC) | Capability | Cost | Stores |
+| Job | Cron (`BOT_TIMEZONE`, New York) | Capability | Cost | Stores |
 |---|---|---|---|---|
 | `serp:pull-search-console` | daily 11:00 | `search_performance` | free | `search_console_daily`: one row per client, property, day, dimension (`total`, `page`, `query`) and key |
 | `links:snapshot-referring-domains` | Sunday 12:00 | `referring_domains` | about $0.024 per client and week | `referring_domain_snapshots`: one row per client, domain and day |

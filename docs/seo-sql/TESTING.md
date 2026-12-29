@@ -199,7 +199,8 @@ run that silently skipped them would report green for a gate it never reached.
 
 ```bash
 npm run live:up          # docker compose -f docker-compose.validation.yml, --wait
-export DATABASE_URL=postgres://l9bot:validation-only@127.0.0.1:55432/l9_seo_bot_validation
+export PGPASSWORD="$(sed -n 's/^ *POSTGRES_PASSWORD: //p' docker-compose.validation.yml)"
+export DATABASE_URL=postgres://l9bot@127.0.0.1:55432/l9_seo_bot_validation
 export REDIS_URL=redis://127.0.0.1:56379
 npm run migrate          # first run only, or after adding a migration
 npm run test:live

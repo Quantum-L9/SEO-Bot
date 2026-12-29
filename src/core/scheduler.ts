@@ -80,6 +80,33 @@ export async function removeStaleJobSchedulers(
   return removed;
 }
 
+/**
+ * Schedule one job at its cron time in `timezone`. Without a zone BullMQ reads the
+ * pattern in the server's own, and a container's is UTC.
+ *
+ * The scheduler is keyed on the job name: re-running start() (every boot) updates the
+ * one scheduler in place instead of stacking a new repeatable entry, and a changed cron
+ * or zone replaces the old one rather than leaving it.
+ */
+export async function scheduleJob(
+  queue: Queue,
+  jobDef: JobDefinition,
+  timezone: string,
+): Promise<void> {
+  await queue.upsertJobScheduler(
+    jobDef.name,
+    { pattern: jobDef.cron, tz: timezone },
+    {
+      name: jobDef.name,
+      data: { definition: jobDef },
+      opts: {
+        removeOnComplete: { count: 100 },
+        removeOnFail: { count: 50 },
+      },
+    },
+  );
+}
+
 export function fanoutChildJobId(parentJobId: string, clientId: string): string {
   return deterministicJobId("child", parentJobId, clientId);
 }
@@ -390,22 +417,7 @@ export class Scheduler {
       const queue = this.queues.get(queueName);
       if (!queue) throw new Error(`queue ${queueName} is not registered`);
 
-      // A job scheduler keyed on the job name: re-running start() (every boot)
-      // updates the one scheduler in place instead of stacking a new repeatable
-      // entry, and a changed cron replaces the old one rather than leaving it.
-      await queue.upsertJobScheduler(
-        jobDef.name,
-        { pattern: jobDef.cron },
-        {
-          name: jobDef.name,
-          data: { definition: jobDef },
-          opts: {
-            removeOnComplete: { count: 100 },
-            removeOnFail: { count: 50 },
-          },
-        },
-      );
-
+      await scheduleJob(queue, jobDef, getConfig().BOT_TIMEZONE);
       logger.info({ job: jobDef.name, cron: jobDef.cron }, "Job scheduled");
     }
 
