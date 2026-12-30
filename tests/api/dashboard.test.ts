@@ -37,6 +37,18 @@ vi.mock("../../src/core/database/index.js", async (importOriginal) => {
   };
   return { getDb: () => db, schema };
 });
+const spend = vi.hoisted(() => ({ day: 0 as number | null }));
+vi.mock("../../src/build-intelligence/spend-ledger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/build-intelligence/spend-ledger.js")>()),
+  countedSpend: () => {
+    if (spend.day === null) throw new Error("Direct spend ledger is unreadable");
+    return { dayUsd: spend.day, monthUsd: 4.5 };
+  },
+}));
+vi.mock("../../src/services/notifications.js", () => ({
+  alertChannels: () => [],
+  NO_ALERT_CHANNEL: "set SMTP_PASSWORD and OPERATOR_EMAIL",
+}));
 vi.mock("../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() }),
 }));
@@ -204,6 +216,22 @@ describe("dashboard render call sites escape hostile DB values (GAP-008)", () =>
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toContain("<script>alert(1)</script>");
     expect(res.body).not.toContain("<img src=x onerror=alert(1)>");
+  });
+
+  it("counts every paid call of today, not the AI calls alone, and says who hears alerts", async () => {
+    dbResults.queue = [[], [{ count: 0 }], [{ total: 0.11 }]];
+    spend.day = 0.9966;
+    const { body } = await app.inject({ method: "GET", url: "/dashboard" });
+    expect(body).toContain('<div class="metric">$1.00</div>');
+    expect(body).toContain("This month: $4.50. AI calls alone, today: $0.11.");
+    expect(body).toContain("Alerts and the weekly e-mail reach nobody: set SMTP_PASSWORD");
+  });
+
+  it("calls today's spending unknown, not zero, when the ledger cannot be read", async () => {
+    dbResults.queue = [[], [{ count: 0 }], [{ total: 0 }]];
+    spend.day = null;
+    const { body } = await app.inject({ method: "GET", url: "/dashboard" });
+    expect(body).toContain('<div class="metric">unknown</div>');
   });
 
   it("escapes hostile action + option values on the approvals page", async () => {

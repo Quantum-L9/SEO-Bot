@@ -30,6 +30,18 @@ interface Alert {
   data?: Record<string, unknown>;
 }
 
+export const NO_ALERT_CHANNEL =
+  "set SMTP_PASSWORD and OPERATOR_EMAIL, or TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID";
+
+/** Where an alert goes with the present settings; empty when it goes nowhere. */
+export function alertChannels(): string[] {
+  const config = getConfig();
+  const channels: string[] = [];
+  if (config.SMTP_PASSWORD && config.OPERATOR_EMAIL) channels.push("e-mail");
+  if (config.TELEGRAM_BOT_TOKEN && config.TELEGRAM_CHAT_ID) channels.push("Telegram");
+  return channels;
+}
+
 export class NotificationService {
   private readonly transporter: Transporter | null = null;
 
@@ -52,10 +64,12 @@ export class NotificationService {
   async sendAlert(alert: Alert): Promise<void> {
     const config = getConfig();
 
-    logger.info(
-      { title: alert.title, severity: alert.severity, client: alert.clientDomain },
-      "Sending alert",
-    );
+    const about = { title: alert.title, severity: alert.severity, client: alert.clientDomain };
+    if (alertChannels().length === 0) {
+      logger.warn(about, `Alert reached nobody: ${NO_ALERT_CHANNEL}`);
+      return;
+    }
+    logger.info(about, "Sending alert");
 
     const promises: Promise<void>[] = [];
 

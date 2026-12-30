@@ -429,6 +429,25 @@ export function spendRefusalMessage(scope: SpendScope, clientId: string, buildId
   }
 }
 
+export interface SpendTotals {
+  dayUsd: number;
+  monthUsd: number;
+}
+
+/** What every paid call of all clients counts in the current UTC day and month. */
+export function countedSpend(dir: string, now: Date): SpendTotals {
+  const ledger = readLedger(path.join(dir, LEDGER_FILE));
+  const settled = settlementsById(ledger);
+  const total = (inPeriod: (at: Date) => boolean) =>
+    ledger.entries
+      .filter((entry) => inPeriod(new Date(entry.at)))
+      .reduce((sum, entry) => sum + countedUsd(entry, settled), 0);
+  return {
+    dayUsd: total((at) => dayKey(at) === dayKey(now)),
+    monthUsd: total((at) => monthKey(at) === monthKey(now)),
+  };
+}
+
 export const BUILD_SPEND_SUMMARY_SCHEMA = "l9.build-spend-summary/v1" as const;
 
 export interface ProviderSpend {
