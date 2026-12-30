@@ -28,6 +28,7 @@ import { configuredSpendCeilings } from "../build-intelligence/provider-spend.js
 import { bootstrapEnvironment } from "../core/boot.js";
 import { loadConfig } from "../core/config.js";
 import { closeDb, getDb, schema } from "../core/database/index.js";
+import { safeErrorMessage } from "../core/redact.js";
 import {
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
@@ -240,7 +241,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     loadConfig();
     process.stdout.write(`${await run(process.argv.slice(2))}\n`);
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`${safeErrorMessage(error)}\n`);
     process.exitCode = 1;
   } finally {
     await closeDb();

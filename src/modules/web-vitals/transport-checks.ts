@@ -31,6 +31,7 @@
 
 import type { LookupFunction } from "node:net";
 import { connect, type PeerCertificate } from "node:tls";
+import { safeErrorMessage } from "../../core/redact.js";
 import {
   assertOutboundAllowed,
   guardedFetch,
@@ -233,7 +234,7 @@ class TransportRun {
       };
     } catch (error) {
       if (error instanceof OutboundBlockedError) return error.message;
-      const message = error instanceof Error ? error.message : String(error);
+      const message = safeErrorMessage(error);
       return `no response (${message})`;
     }
   }
@@ -336,11 +337,7 @@ async function checkCertificate(run: TransportRun, host: string): Promise<void> 
   try {
     await assertOutboundAllowed(url, run.policy);
   } catch (error) {
-    run.notRun(
-      TRANSPORT_CHECK_IDS.certificateValid,
-      url,
-      error instanceof Error ? error.message : String(error),
-    );
+    run.notRun(TRANSPORT_CHECK_IDS.certificateValid, url, safeErrorMessage(error));
     return;
   }
   const verdict = await tlsHandshake(run, host, true);
@@ -392,7 +389,7 @@ async function checkCertificateChange(run: TransportRun): Promise<void> {
     run.notRun(
       TRANSPORT_CHECK_IDS.certificateChanged,
       run.origin.origin,
-      `last-seen certificates unavailable: ${error instanceof Error ? error.message : String(error)}`,
+      `last-seen certificates unavailable: ${safeErrorMessage(error)}`,
     );
     return;
   }
@@ -668,7 +665,7 @@ export async function verifyTransport(
       run.notRun(
         TRANSPORT_CHECK_IDS.certificateChanged,
         run.origin.origin,
-        `could not record certificates: ${error instanceof Error ? error.message : String(error)}`,
+        `could not record certificates: ${safeErrorMessage(error)}`,
       );
     }
   }

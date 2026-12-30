@@ -25,6 +25,7 @@
 import { eq, type SQL, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import {
   type CompiledReportingQuery,
   compileReportingQuery,
@@ -131,7 +132,7 @@ async function finalizeAuditRow(
     // The query already ran and was recorded as `started`; losing the outcome
     // degrades the audit trail but must not turn a successful read into a 500.
     logger.error(
-      { auditId, err: error instanceof Error ? error.message : String(error) },
+      { auditId, err: safeErrorMessage(error) },
       "Failed to finalize reporting query audit row",
     );
   }
@@ -187,7 +188,7 @@ export async function executeReportingQuery(
     };
   } catch (error) {
     const durationMs = Date.now() - startedAt;
-    const message = error instanceof Error ? error.message : String(error);
+    const message = safeErrorMessage(error);
     await finalizeAuditRow(auditId, { status: "error", durationMs, error: message });
     logger.error({ view: compiled.view, err: message }, "Reporting query failed");
     throw error;

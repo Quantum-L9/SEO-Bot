@@ -23,6 +23,7 @@
 import { desc, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 
 const logger = createModuleLogger("reporting:refresh");
 
@@ -108,7 +109,7 @@ export async function refreshMaterializedViews(
       await recordRefresh(outcome);
       logger.info({ viewName, durationMs: outcome.durationMs }, "Materialized view refreshed");
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = safeErrorMessage(error);
       const outcome: RefreshOutcome = {
         viewName,
         status: "error",
