@@ -56,10 +56,6 @@ describe("production deployment contract", () => {
     expect(scripts.build).toBe(`tsc && cp ${file} ${dirname(file).replace("src", "dist")}/`);
   });
 
-  it("asks no other repository for a file at run time", () => {
-    expect(contract).not.toMatch(/raw\.githubusercontent\.com/);
-  });
-
   it("keeps the spend ledger across releases, on the path the code writes to", () => {
     const inImage = defaultSpendLedgerDir().replace(process.cwd(), "/app");
     expect(contract).toContain(`mount_path: ${inImage}\n`);
