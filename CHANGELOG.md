@@ -2,7 +2,7 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
-## Unreleased
+## 2.3.0 - 2026-12-30
 
 ### Added
 
@@ -12,6 +12,7 @@ Every release has a section headed with its version and date. The release runner
 ### Changed
 
 - Perplexity calls count toward the daily, weekly and monthly spending limits, as every other paid call does. Each is reserved before it is sent and then counted at the cost its reply names. An answer is limited to 4,096 tokens.
+- Updated: fastify, @fastify/rate-limit, nodemailer and openai.
 
 ### Fixed
 
