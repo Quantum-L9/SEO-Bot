@@ -43,7 +43,7 @@ body:
     id: check_name
     attributes:
       label: Failing check name
-      placeholder: "L9 Analysis / Biome (format + lint) — SDK-owned / Node Test Suite"
+      placeholder: "Analyze (central Core) / Scanners (central Core) / Node Test Suite"
     validations:
       required: true
 

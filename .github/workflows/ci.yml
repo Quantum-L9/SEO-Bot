@@ -52,12 +52,12 @@ jobs:
       - name: Validate (structure, bot-interop parity and shared packages)
         run: make validate
 
-      # JS/TS/JSON lint+format is the Biome job in l9-lint-test.yml
-      # (advisory until enforce-biome: true). Do not run ESLint here — it is a
+      # JS/TS/JSON lint+format is Biome in Core's organization check
+      # (blocking). Do not run ESLint here — it is a
       # second owner scheduled for removal. See docs/runbooks/BIOME_INSTANTIATION.md.
       - name: Lint owner
         run: |
-          echo "Lint/format owner is Biome via l9-lint-test.yml (enforce-biome: false until the tree is clean)."
+          echo "Lint/format owner is Biome, run by Core's organization check (blocking)."
 
       # Hard gate on pushes and pull requests: the bounded make-v2 selection
       # (`make test-fast`, Repo.mk REPO_TEST_FAST), the same phase the

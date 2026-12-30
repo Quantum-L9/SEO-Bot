@@ -1,16 +1,15 @@
 # L9 Consumer Lint + Test — TypeScript Preset (LOCKED STRUCTURE)
 #
-# DO NOT EDIT workflow structure — only the env: block and the biome job's
-# `with:` inputs are consumer-configurable. Managed by l9-ci-core
+# DO NOT EDIT workflow structure — only the env: block is
+# consumer-configurable. Managed by l9-ci-core
 # presets/typescript.
 #
-# Formatter/linter ownership: Biome owns JS/TS/JSON (format + lint) via the
-# SDK-owned reusable workflow below. ESLint is NOT a second formatter owner
-# here. Type checking (tsc) and the repository test suite stay in this repo.
+# Formatter/linter ownership: Biome owns JS/TS/JSON (format + lint). Core's
+# organization check runs it, not this file. ESLint is NOT a second owner.
+# Type checking (tsc) and the repository test suite stay in this repo.
 #
 # Conventions:
 #   - Immutable event-revision checkout (no floating action ref)
-#   - SDK reusable workflow pinned to a full 40-char commit SHA
 #   - Least privilege (contents: read only)
 name: L9 Lint and Test
 on:
@@ -34,22 +33,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Biome (format + lint + import organization) is owned by the SDK reusable
-  # workflow — a single read-only gate with a checksum-verified biome binary
-  # and zero external actions. Reusable-workflow inputs cannot read `env:`, so
-  # scan-path and the rollout flag are set literally here.
-  biome:
-    name: Biome (format + lint) — SDK-owned
-    permissions:
-      contents: read
-    uses: Quantum-L9/l9-ci-sdk/.github/workflows/l9-biome-scan.yml@f546f122d33601ea5a4b2592e3482c5c39eddd82
-    with:
-      scan-path: "."
-      # Advisory-to-blocking rollout: false = full scan + annotate + exit 0.
-      # Flip to true to make Biome findings blocking once the repo is clean.
-      # See docs/runbooks/BIOME_INSTANTIATION.md.
-      enforce-biome: false
-
   typecheck:
     name: Type Check (tsc --noEmit)
     runs-on: ubuntu-latest

@@ -4,12 +4,11 @@
 # Org-distributed copy of Quantum-L9/l9-ci-core presets/typescript
 # `.github/workflows/l9-lint-test.yml`. Do not invent a second lint owner.
 #
-# Formatter/linter ownership: Biome owns JS/TS/JSON (format + lint) via the
-# SDK-owned reusable workflow below. ESLint is NOT a second formatter owner
-# here. Type checking (tsc) and the repository test suite stay in this repo.
+# Formatter/linter ownership: Biome owns JS/TS/JSON (format + lint). Core's
+# organization check runs it, not this file. ESLint is NOT a second owner.
+# Type checking (tsc) and the repository test suite stay in this repo.
 #
 # Org-seed safety (Cursor-Governance#276 remediating):
-#   - Biome always runs. It needs no Node package.
 #   - `typecheck` / `test` run only when a root `package.json` exists.
 #     `actions/setup-node` with `cache: npm` hard-fails
 #     ("Dependencies lock file is not found") before any skip guard, so those
@@ -19,11 +18,10 @@
 #
 # Conventions:
 #   - Immutable event-revision checkout (no floating action ref)
-#   - SDK reusable workflow pinned to a full 40-char commit SHA
 #   - Least privilege (contents: read only)
 name: L9 Lint and Test (Node)
 # On demand only. On pull_request and push to main, l9-lint-test.yml runs the same
-# Biome scan, tsc and whole Vitest suite on Node 22. This copy repeated them on
+# tsc and whole Vitest suite on Node 22. This copy repeated them on
 # Node 20, below package.json engines (>=22). To restore: add back pull_request
 # and push (branches: [main]).
 on:
@@ -44,21 +42,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Biome (format + lint + import organization) is owned by the SDK reusable
-  # workflow — a single read-only gate with a checksum-verified biome binary
-  # and zero external actions. Reusable-workflow inputs cannot read `env:`, so
-  # scan-path and the rollout flag are set literally here.
-  biome:
-    name: Biome (format + lint) — SDK-owned
-    permissions:
-      contents: read
-    uses: Quantum-L9/l9-ci-sdk/.github/workflows/l9-biome-scan.yml@f546f122d33601ea5a4b2592e3482c5c39eddd82
-    with:
-      scan-path: "."
-      # Advisory-to-blocking rollout: false = full scan + annotate + exit 0.
-      # Flip to true to make Biome findings blocking once the repo is clean.
-      enforce-biome: false
-
   detect-node:
     name: Detect Node package
     runs-on: ubuntu-latest
