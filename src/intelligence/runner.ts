@@ -35,6 +35,7 @@ import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { type ExecutionDecision, logAction } from "../core/execution-policy.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import type { Scheduler } from "../core/scheduler.js";
 import { siteConfigFromClient, siteConfigFromEnv } from "../services/site-deployment.js";
 import { requiresSiteRelease } from "./action-effects.js";
@@ -184,7 +185,7 @@ export async function runClientTriage(
     logger.info(summary, "Intelligence run completed");
     return summary;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = safeErrorMessage(error);
     await db
       .update(schema.intelligenceRuns)
       .set({
@@ -602,7 +603,7 @@ export async function refreshAllPolicyState(): Promise<number> {
       refreshed += 1;
     } catch (error) {
       logger.error(
-        { clientId: client.id, err: error instanceof Error ? error.message : String(error) },
+        { clientId: client.id, err: safeErrorMessage(error) },
         "Policy state refresh failed",
       );
     }

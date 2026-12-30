@@ -10,6 +10,7 @@
 
 import { randomUUID } from "node:crypto";
 import { getConfig } from "../core/config.js";
+import { safeErrorMessage } from "../core/redact.js";
 import type { LlmCallCounter } from "../services/llm.js";
 import {
   isTruncatedFinish,
@@ -759,9 +760,7 @@ function createDeepSeekCore(options?: DeepSeekClientOptions) {
         throw refuse(
           base,
           new SpendLedgerIoError(
-            `Direct spend ledger I/O failed for ${operation} (${
-              error instanceof Error ? error.message : String(error)
-            }); not dispatched`,
+            `Direct spend ledger I/O failed for ${operation} (${safeErrorMessage(error)}); not dispatched`,
           ),
         );
       }

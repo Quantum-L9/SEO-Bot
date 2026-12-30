@@ -25,6 +25,7 @@ import { getConfig } from "./config.js";
 import { getDb, schema } from "./database/index.js";
 import { deterministicJobId, isBullMqSafeJobId } from "./job-id.js";
 import { createModuleLogger } from "./logger.js";
+import { redactError, safeErrorMessage } from "./redact.js";
 
 const logger = createModuleLogger("scheduler");
 
@@ -519,7 +520,9 @@ export class Scheduler {
         .update(schema.jobExecutions)
         .set({ status: "completed", completedAt: new Date(), durationMs })
         .where(eq(schema.jobExecutions.id, execution.id));
-    } catch (error: unknown) {
+    } catch (thrown: unknown) {
+      // The queue keeps a failed job's message and stack in Redis.
+      const error = redactError(thrown);
       const durationMs = Date.now() - startTime;
       await db
         .update(schema.jobExecutions)
@@ -527,7 +530,7 @@ export class Scheduler {
           status: "failed",
           completedAt: new Date(),
           durationMs,
-          error: error instanceof Error ? error.message : String(error),
+          error: safeErrorMessage(error),
         })
         .where(eq(schema.jobExecutions.id, execution.id));
 

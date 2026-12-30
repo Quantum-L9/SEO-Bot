@@ -29,6 +29,7 @@
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import { firstCitationRunSql } from "../modules/aeo-geo/citation-run-store.js";
 import { currentPrimaryMarketSql, rankingMarketKeySql } from "../services/search-markets.js";
 import {
@@ -803,7 +804,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
           logger.error(
             {
               experimentId: experiment.id,
-              err: error instanceof Error ? error.message : String(error),
+              err: safeErrorMessage(error),
             },
             "Opportunity transition failed after a successful measurement",
           );
@@ -823,7 +824,7 @@ export async function measureDueExperiments(now: Date = new Date()): Promise<Mea
         "Attribution window measured",
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = safeErrorMessage(error);
       logger.error({ experimentId: experiment.id, err: message }, "Experiment measurement failed");
       await db
         .update(schema.intelligenceExperiments)

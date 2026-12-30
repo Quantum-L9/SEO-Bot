@@ -5,10 +5,16 @@
  */
 
 import { Writable } from "node:stream";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 import { buildLoggerOptions } from "../../src/core/logger.js";
-import { redactText, safeErrorSummary } from "../../src/core/redact.js";
+import {
+  redactError,
+  redactText,
+  safeErrorMessage,
+  safeErrorSummary,
+} from "../../src/core/redact.js";
 
 /** A logger built with the production options, writing JSON lines to memory. */
 function captureLogger(): { logger: pino.Logger; lines: () => string[] } {
@@ -100,4 +106,68 @@ describe("redactText", () => {
     expect(safeErrorSummary("token=abc")).toEqual({ name: "NonError", message: "token=abc" });
     expect(safeErrorSummary("x?token=abc").message).toBe("x?token=[REDACTED]");
   });
+});
+
+/** Stand-ins: what a failed save of a client would hold. */
+const SECRETS = /Jane|customer\.example|phx_STANDIN/;
+function failedQuery(): DrizzleQueryError {
+  const cause = new Error('null value in column "industry"');
+  (cause as { code?: string }).code = "23502";
+  const values = ["Jane Doe", "phx_STANDIN", '{"ownerEmail":"jane@customer.example"}\n    at Jane'];
+  return new DrizzleQueryError("insert into clients values ($1, $2, $3)", values, cause);
+}
+
+describe("a failed database query", () => {
+  it("is logged with its statement and cause, and none of its values, however it is passed", () => {
+    const { logger, lines } = captureLogger();
+    const error = failedQuery();
+    const { message } = error;
+    logger.error({ err: error }, "whole");
+    logger.error({ error: message }, "its message");
+    logger.warn({ reason: message, failures: [{ detail: message }, error] }, "under other names");
+    logger.warn(`in the text: ${message}`);
+    const written = lines();
+    expect(written).toHaveLength(4);
+    for (const line of written) {
+      expect(line).not.toMatch(SECRETS);
+      expect(line).toContain("insert into clients");
+    }
+    expect(JSON.parse(written[0]).err).toMatchObject({ code: "23502" });
+  });
+
+  it("leaves no value on the error that the job queue stores", () => {
+    const error = redactError(new Error("job stopped", { cause: failedQuery() })) as Error;
+    const cause = error.cause as Error;
+    for (const text of [error.stack, cause.stack, cause.message, JSON.stringify(cause)])
+      expect(text).not.toMatch(SECRETS);
+    expect(cause).toBeInstanceOf(DrizzleQueryError);
+    expect(cause.stack).toContain("redact.test.ts");
+    expect(safeErrorMessage(cause)).toBe(
+      "Failed query: insert into clients values ($1, $2, $3)\nparams: [REDACTED] (cause: 23502)",
+    );
+  });
+});
+
+describe("e-mail addresses", () => {
+  it("do not reach the log, wherever they stand", () => {
+    const { logger, lines } = captureLogger();
+    logger.error(
+      { error: "550 5.1.1 <jane.doe+x@mail.customer.example>: unknown", to: "a@b.example" },
+      "refused for a@b.example",
+    );
+    expect(lines()[0]).not.toContain("@");
+  });
+
+  it("are not confused with a package, a host or a version", () => {
+    for (const text of ["@quantum-l9/llm-router", "fastify@5.12.10", "www.example.com/a", "a @ b"])
+      expect(redactText(text)).toBe(text);
+  });
+});
+
+it("a log line keeps its numbers, dates, lists and nesting", () => {
+  const { logger, lines } = captureLogger();
+  const at = new Date("2026-12-30T00:00:00.000Z");
+  const value = { n: 1, ok: true, none: null, list: ["a", { b: 2 }], at };
+  logger.info(value, "kept");
+  expect(JSON.parse(lines()[0])).toMatchObject({ ...value, at: at.toISOString(), msg: "kept" });
 });

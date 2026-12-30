@@ -13,6 +13,7 @@
  */
 
 import { getConfig } from "../core/config.js";
+import { safeErrorMessage } from "../core/redact.js";
 import { BudgetExhaustedError, SpendLedgerIoError } from "./deepseek-llm.js";
 import { siteSpendIds } from "./site-spend-ids.js";
 import {
@@ -73,9 +74,7 @@ export function providerSpendGate(
         });
       } catch (error) {
         throw new SpendLedgerIoError(
-          `Direct spend ledger I/O failed for ${name} ${endpoint} (${
-            error instanceof Error ? error.message : String(error)
-          }); not dispatched`,
+          `Direct spend ledger I/O failed for ${name} ${endpoint} (${safeErrorMessage(error)}); not dispatched`,
         );
       }
       if ("refused" in result) {

@@ -13,6 +13,7 @@ import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getConfig } from "../core/config.js";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import type { Scheduler } from "../core/scheduler.js";
 
 const logger = createModuleLogger("service:memory");
@@ -68,7 +69,7 @@ async function canonicalClientId(databaseClientId: string): Promise<string> {
       : databaseClientId;
   } catch (error) {
     logger.warn(
-      { error: error instanceof Error ? error.message : String(error), input: databaseClientId },
+      { error: safeErrorMessage(error), input: databaseClientId },
       "canonical client id lookup failed; falling back to input id",
     );
     return databaseClientId;
@@ -112,10 +113,7 @@ async function guarded<T>(
     return await fn(memory);
   } catch (error) {
     if (getConfig().L9_MEMORY_MODE === "required") throw error;
-    logger.warn(
-      { operation, error: error instanceof Error ? error.message : String(error) },
-      "Governed memory operation failed",
-    );
+    logger.warn({ operation, error: safeErrorMessage(error) }, "Governed memory operation failed");
     return undefined;
   }
 }
@@ -236,7 +234,7 @@ export async function promoteMeasuredOutcomes(): Promise<{
       ]);
       candidates.push({ outcome, clientId: memoryClientId, recordId, signature });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = safeErrorMessage(error);
       await db
         .update(schema.actionOutcomes)
         .set({ memoryPromotionError: message.slice(0, 2_000) })
@@ -282,7 +280,7 @@ export async function promoteMeasuredOutcomes(): Promise<{
       }
       promoted += 1;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = safeErrorMessage(error);
       for (const item of group) {
         await db
           .update(schema.actionOutcomes)
