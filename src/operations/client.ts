@@ -10,11 +10,14 @@
  * Release Operation workflow runs them by name and keeps a receipt.
  *
  *   node dist/operations/client.js add <domain> <name> <industry>
+ *   node dist/operations/client.js target-keywords <domain> <critical|high|medium|low> <terms|none>
  *   node dist/operations/client.js search-performance <domain> <on|off> <property|current>
  *   node dist/operations/client.js advertising <domain> <on|off> <tenant_ref>
  *
  * `add` is for a site that Website-Bot has not released; a later handoff for the
- * same domain finds the row and keeps the switch set here.
+ * same domain finds the row and keeps the switch set here. It stores no search
+ * terms, so no paid job has anything to look up: `target-keywords` is what
+ * starts those, and a handoff's own terms replace what it stored.
  */
 
 import { pathToFileURL } from "node:url";
@@ -32,7 +35,7 @@ import { verifyPropertyOwnership } from "../modules/search-measurement/property-
 import { bareHost } from "../services/client-host.js";
 
 const USAGE =
-  "usage: client.js add <domain> <name> <industry> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
+  "usage: client.js add <domain> <name> <industry> | target-keywords <domain> <critical|high|medium|low> <terms|none> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -59,7 +62,52 @@ export async function addClient(domain: string, name: string, industry: string):
     })
     .onConflictDoNothing({ target: schema.clients.domain })
     .returning({ id: schema.clients.id });
-  return added ? `added ${host} as ${added.id}` : `${host} is already a client; nothing changed`;
+  return added
+    ? `added ${host} as ${added.id}; it has no search terms, so no paid lookup runs`
+    : `${host} is already a client; nothing changed`;
+}
+
+const PRIORITIES: readonly string[] = ["critical", "high", "medium", "low"];
+
+/**
+ * Replace the search terms a client is looked up for; `none` removes them. The ranking,
+ * competitor and citation jobs, and what follows from them, do nothing without a term, so
+ * this starts and stops a client's paid lookups. The spend limits hold as for every call.
+ */
+export async function setTargetKeywords(
+  domain: string,
+  priority: string,
+  terms: string,
+): Promise<string> {
+  const host = hostOf(domain);
+  const words = terms.split(",").map((term) => term.trim().replace(/\s+/g, " ").toLowerCase());
+  const keywords = terms === "none" ? [] : [...new Set(words)];
+  if (!PRIORITIES.includes(priority) || keywords.includes("")) throw new Error(USAGE);
+  return getDb().transaction(async (tx) => {
+    const { clients } = schema;
+    const [client] = await tx
+      .select()
+      .from(clients)
+      .where(eq(clients.domain, host))
+      .limit(1)
+      .for("update");
+    if (!client) throw new Error(`${host} is not a client`);
+    const config = asRecord(client.config);
+    if (config.website_factory_handoff !== undefined)
+      throw new Error(`${host} gets its search terms from Website-Bot's handoff`);
+    if (keywords.length > 0 && client.active !== true)
+      throw new Error(`${host} is not an active client`);
+    await tx
+      .update(clients)
+      .set({
+        config: { ...config, targetKeywords: keywords.map((keyword) => ({ keyword, priority })) },
+        updatedAt: new Date(),
+      })
+      .where(eq(clients.id, client.id));
+    return keywords.length === 0
+      ? `${host} has no search terms; its paid lookups are off`
+      : `${host} is looked up for ${keywords.length} terms, priority ${priority}: ${keywords.join(", ")}`;
+  });
 }
 
 /** Turn a client's Search Console job on or off. Nothing else in its config changes. */
@@ -159,6 +207,7 @@ export async function run(args: readonly string[]): Promise<string> {
   if (rest.length !== 3) throw new Error(USAGE);
   const [domain, second, third] = rest;
   if (command === "add") return addClient(domain, second, third);
+  if (command === "target-keywords") return setTargetKeywords(domain, second, third);
   if (command === "search-performance") return setSearchPerformance(domain, second, third);
   if (command === "advertising") return setAdvertisingTenant(domain, second, third);
   throw new Error(USAGE);

@@ -58,6 +58,44 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
     expect(await row()).toEqual(added);
   });
 
+  it("starts the paid lookups with search terms, and stops them with none", async () => {
+    expect((await row()).config).toMatchObject({ targetKeywords: [] });
+    const set = (priority: string, terms: string) =>
+      run(["target-keywords", DOMAIN, priority, terms]);
+
+    await run(["search-performance", DOMAIN, "on", "current"]);
+    const before = (await row()).config as Record<string, unknown>;
+    expect(await set("high", "CRM  Consulting, revops agency,crm consulting")).toContain("2 terms");
+    expect((await row()).config).toEqual({
+      ...before,
+      targetKeywords: [
+        { keyword: "crm consulting", priority: "high" },
+        { keyword: "revops agency", priority: "high" },
+      ],
+    });
+    expect(await set("medium", "none")).toContain("paid lookups are off");
+    expect((await row()).config).toEqual(before);
+  });
+
+  it("refuses terms it cannot use, or that are not the operator's to set, and writes nothing", async () => {
+    const before = await row();
+    const set = (domain: string, priority: string, terms: string) =>
+      run(["target-keywords", domain, priority, terms]);
+    await expect(set(DOMAIN, "urgent", "crm")).rejects.toThrow("usage:");
+    await expect(set(DOMAIN, "high", "crm,,revops")).rejects.toThrow("usage:");
+    await expect(set(`none.${SUFFIX}`, "high", "crm")).rejects.toThrow("is not a client");
+    expect(await row()).toEqual(before);
+
+    const where = eq(clients.domain, DOMAIN);
+    await ctx.db.update(clients).set({ active: false }).where(where);
+    await expect(set(DOMAIN, "high", "crm")).rejects.toThrow("not an active client");
+    await expect(set(DOMAIN, "high", "none")).resolves.toContain("off");
+    const config = { targetKeywords: [{ keyword: "a" }], website_factory_handoff: {} };
+    await ctx.db.update(clients).set({ active: true, config }).where(where);
+    await expect(set(DOMAIN, "high", "crm")).rejects.toThrow("Website-Bot's handoff");
+    expect((await row()).config).toEqual(config);
+  });
+
   it("turns the job on for the named property and keeps every other setting", async () => {
     const discoverability = { mode: "x", capabilities: { verify: true } };
     await ctx.db
@@ -110,6 +148,9 @@ describe("the deployment contract's operations", () => {
     const program = "[node, dist/operations/client.js,";
     expect(contract).toContain(
       `${program} add, {parameter: domain}, {parameter: name}, {parameter: industry}]`,
+    );
+    expect(contract).toContain(
+      `${program} target-keywords, {parameter: domain}, {parameter: priority}, {parameter: terms}]`,
     );
     expect(contract).toContain(
       `${program} search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]`,

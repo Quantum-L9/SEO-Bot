@@ -285,7 +285,10 @@ async function checkRankings(job: Job): Promise<void> {
   if (!clientId) return;
 
   const keywords: TargetKeyword[] = clientConfig?.targetKeywords || [];
-  if (keywords.length === 0) return;
+  if (keywords.length === 0) {
+    logger.info({ clientId, clientDomain }, "Client has no search terms; no ranking checked");
+    return;
+  }
   const markets = marketsOrFail(clientConfig);
   const client = scheduledDataForSeo(job.data, RANKINGS_JOB);
   const business = await localClient(clientId, clientDomain);
