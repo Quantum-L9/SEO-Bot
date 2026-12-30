@@ -81,7 +81,7 @@ No line below is a live observation.
 | Search Console to finding | Fixture rows on a real Postgres | No Google property was asked |
 | Prospect to draft | Local page and provider fixtures | No DataForSEO, Hunter or model call |
 | Page to live or lost link | Local page fixture | |
-| Confirmed lead | None | BLOCKED. Owner: `cryptoxdog/IB-Odoo_19` |
+| Confirmed lead | None | BLOCKED: no source was found |
 | Proposal, import, compile, release, verdict | Both real bots, real Postgres, pinned compiler; providers and clock simulated | |
 
 ## Validation
@@ -123,8 +123,3 @@ The thresholds of the findings are chosen, not calibrated on a client's data.
 ## Not done
 No release, deployment, outreach, paid call, production setting, Odoo change or GA4. The only merge was
 Website-Bot #545, on the operator's instruction.
-
-## Left for the operator
-1. Merge the pull requests: SEO-Bot in order; Website-Bot #554 at any time; Website-Bot #555 when both bots can be deployed together.
-2. The steps under "To turn it on" in [README.md](README.md).
-3. Whether Odoo should offer a read of confirmed leads. Without it, visits can be followed to an attempt and no further.
