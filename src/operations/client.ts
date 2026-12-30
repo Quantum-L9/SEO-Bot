@@ -10,17 +10,21 @@
  * Release Operation workflow runs them by name and keeps a receipt.
  *
  *   node dist/operations/client.js add <domain> <name> <industry>
+ *   node dist/operations/client.js target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes>
  *   node dist/operations/client.js search-performance <domain> <on|off> <property|current>
  *   node dist/operations/client.js advertising <domain> <on|off> <tenant_ref>
  *
  * `add` is for a site that Website-Bot has not released; a later handoff for the
- * same domain finds the row and keeps the switch set here.
+ * same domain finds the row and keeps the switch set here. It stores no search
+ * terms, so no paid job has anything to look up: `target-keywords` is what
+ * starts those, and a handoff's own terms replace what it stored.
  */
 
 import { pathToFileURL } from "node:url";
 import { and, eq, ne } from "drizzle-orm";
 import { tenantRefSchema } from "../api/advertising/contracts.js";
 import { ADVERTISING_CONFIG_KEY, boundToTenant } from "../api/advertising/tenant.js";
+import { configuredSpendCeilings } from "../build-intelligence/provider-spend.js";
 import { bootstrapEnvironment } from "../core/boot.js";
 import { loadConfig } from "../core/config.js";
 import { closeDb, getDb, schema } from "../core/database/index.js";
@@ -30,9 +34,10 @@ import {
 } from "../modules/search-measurement/client-config.js";
 import { verifyPropertyOwnership } from "../modules/search-measurement/property-ownership.js";
 import { bareHost } from "../services/client-host.js";
+import { lookupCost } from "../services/lookup-cost.js";
 
 const USAGE =
-  "usage: client.js add <domain> <name> <industry> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
+  "usage: client.js add <domain> <name> <industry> | target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -59,7 +64,71 @@ export async function addClient(domain: string, name: string, industry: string):
     })
     .onConflictDoNothing({ target: schema.clients.domain })
     .returning({ id: schema.clients.id });
-  return added ? `added ${host} as ${added.id}` : `${host} is already a client; nothing changed`;
+  return added
+    ? `added ${host} as ${added.id}; it has no search terms, so no paid lookup runs`
+    : `${host} is already a client; nothing changed`;
+}
+
+const usd = (amount: number) => `${amount.toFixed(2)} USD`;
+
+/** What the terms cost at most, and the limits that hold whatever they cost. */
+function costSentence(terms: number, priority: string): string {
+  const { dailyUsd, dearestDayUsd, monthlyUsd } = lookupCost(terms, priority);
+  const { dailyUsd: cap, monthlyUsd: budget } = configuredSpendCeilings();
+  const limits = `${cap === undefined ? "no daily limit" : `${usd(cap)} a day`}, ${usd(budget)} a month`;
+  return (
+    `Cost at most: ${usd(dailyUsd)} a day, ${usd(dearestDayUsd)} on the dearest day, about ${usd(monthlyUsd)} a month. ` +
+    `Limits in force for this site: ${limits}; a call above them is not made.`
+  );
+}
+
+const PRIORITIES: readonly string[] = ["critical", "high", "medium", "low"];
+
+/**
+ * Replace the search terms a client is looked up for; `none` removes them. The ranking,
+ * competitor and citation jobs, and what follows from them, do nothing without a term, so
+ * this starts and stops a client's paid lookups. Until `confirm` is `yes` it writes nothing
+ * and says what the terms would cost at most; stopping needs no confirmation.
+ */
+export async function setTargetKeywords(
+  domain: string,
+  priority: string,
+  terms: string,
+  confirm: string,
+): Promise<string> {
+  const host = hostOf(domain);
+  const words = terms.split(",").map((term) => term.trim().replace(/\s+/g, " ").toLowerCase());
+  const keywords = terms === "none" ? [] : [...new Set(words)];
+  if (!PRIORITIES.includes(priority) || keywords.includes("") || !["no", "yes"].includes(confirm))
+    throw new Error(USAGE);
+  return getDb().transaction(async (tx) => {
+    const { clients } = schema;
+    const [client] = await tx
+      .select()
+      .from(clients)
+      .where(eq(clients.domain, host))
+      .limit(1)
+      .for("update");
+    if (!client) throw new Error(`${host} is not a client`);
+    const config = asRecord(client.config);
+    if (config.website_factory_handoff !== undefined)
+      throw new Error(`${host} gets its search terms from Website-Bot's handoff`);
+    if (keywords.length > 0 && client.active !== true)
+      throw new Error(`${host} is not an active client`);
+    const plan = `${keywords.length} terms, priority ${priority}: ${keywords.join(", ")}. ${costSentence(keywords.length, priority)}`;
+    if (keywords.length > 0 && confirm !== "yes")
+      return `PREVIEW, nothing changed. ${host} would be looked up for ${plan} Run it again with confirm "yes" to start.`;
+    await tx
+      .update(clients)
+      .set({
+        config: { ...config, targetKeywords: keywords.map((keyword) => ({ keyword, priority })) },
+        updatedAt: new Date(),
+      })
+      .where(eq(clients.id, client.id));
+    return keywords.length === 0
+      ? `${host} has no search terms; its paid lookups are off`
+      : `${host} is looked up from the next scheduled run for ${plan}`;
+  });
 }
 
 /** Turn a client's Search Console job on or off. Nothing else in its config changes. */
@@ -156,9 +225,10 @@ export async function setAdvertisingTenant(
 
 export async function run(args: readonly string[]): Promise<string> {
   const [command, ...rest] = args;
-  if (rest.length !== 3) throw new Error(USAGE);
-  const [domain, second, third] = rest;
+  if (rest.length !== (command === "target-keywords" ? 4 : 3)) throw new Error(USAGE);
+  const [domain, second, third, fourth] = rest;
   if (command === "add") return addClient(domain, second, third);
+  if (command === "target-keywords") return setTargetKeywords(domain, second, third, fourth);
   if (command === "search-performance") return setSearchPerformance(domain, second, third);
   if (command === "advertising") return setAdvertisingTenant(domain, second, third);
   throw new Error(USAGE);

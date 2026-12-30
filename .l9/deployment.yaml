@@ -182,6 +182,18 @@ operations:
       name: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 &'.,-]*$"}
       industry: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 &/-]*$", max_length: 100}
     timeout_seconds: 60
+  # What starts a client's paid lookups: without a search term those jobs do nothing. The limits
+  # in `environment` hold. Without confirm "yes" it only says what the terms would cost. No colon is accepted, because a search operator costs five times as much.
+  target-keywords:
+    description: Set the search terms one client is looked up for, or none to stop its paid lookups.
+    changes_data: true
+    command: [node, dist/operations/client.js, target-keywords, {parameter: domain}, {parameter: priority}, {parameter: terms}, {parameter: confirm}]
+    parameters:
+      domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
+      priority: {type: string, pattern: "^(critical|high|medium|low)$", default: high}
+      terms: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 &'.,-]*$", max_length: 256}
+      confirm: {type: string, pattern: "^(no|yes)$", default: "no"}
+    timeout_seconds: 60
   # The daily Search Console job (free, read-only). `current` keeps the property the client has.
   search-performance:
     description: Turn one client's Search Console job on or off.

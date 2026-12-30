@@ -32,6 +32,7 @@ import type { Job } from "bullmq";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
+import { nothingToDo } from "../../core/nothing-to-do.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { normalizePageKey } from "../../intelligence/types.js";
 import { generateText } from "../../llm/module-calls.js";
@@ -141,10 +142,7 @@ export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> 
     scheduledSpend("perplexity", job.data, CITATION_JOB),
   );
   if (!port.isConfigured()) {
-    logger.info(
-      { clientDomain, engine: "perplexity" },
-      "Answer-engine observation not configured (PERPLEXITY_API_KEY absent); citation check not run",
-    );
+    nothingToDo(logger, job, "no answer engine is configured (PERPLEXITY_API_KEY absent)");
     return { status: "not_configured", engine: "perplexity", key: "PERPLEXITY_API_KEY" };
   }
 
@@ -157,7 +155,7 @@ export async function runCitationCheck(job: Job): Promise<CitationCheckOutcome> 
   const plan = await loadContentPlan(artifactClientId(clientId, clientConfig));
   const querySet = citationQuerySet(clientConfig, plan?.contract);
   if (!querySet) {
-    logger.info({ clientDomain }, "No query to ask about the client; citation check not run");
+    nothingToDo(logger, job, "no search term and no question to ask about the client");
     return { status: "skipped", reason: "no_queries" };
   }
 
@@ -318,7 +316,7 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
 
   const plan = await loadContentPlan(artifactClientId(clientId, clientConfig));
   if (!plan) {
-    logger.info({ clientDomain }, "No content plan for the client; FAQ optimization not run");
+    nothingToDo(logger, job, "no content plan from Website-Bot");
     return { status: "no_content_plan" };
   }
 
@@ -339,7 +337,10 @@ export async function runFaqOptimization(job: Job): Promise<FaqOptimizationOutco
     },
     "Optimizing FAQs on their owning routes",
   );
-  if (assignments.length === 0) return { status: "nothing_owned", unowned };
+  if (assignments.length === 0) {
+    nothingToDo(logger, job, "no page of the client owns a question it was not cited for");
+    return { status: "nothing_owned", unowned };
+  }
 
   const results: FaqRouteOutcome[] = [];
   const alreadyProposed = (page_url: string, route_id: string): FaqRouteOutcome => ({

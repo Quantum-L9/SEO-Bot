@@ -37,6 +37,7 @@ import { and, desc, eq, gte } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
+import { nothingToDo } from "../../core/nothing-to-do.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { generateText } from "../../llm/module-calls.js";
 import { getNotificationService } from "../../services/notifications.js";
@@ -160,7 +161,7 @@ async function pullEngagementData(job: Job): Promise<void> {
     ? await resolveAnalyticsScope(client, config.POSTHOG_PERSONAL_API_KEY)
     : { status: "unavailable", reason: "project_not_mapped" };
   if (scope.status !== "ok") {
-    logger.debug({ clientDomain, reason: scope.reason }, "Behavior pull skipped");
+    nothingToDo(logger, job, `no PostHog data to read: ${scope.reason}`);
     return;
   }
   const posthog = new PostHogClient(config.POSTHOG_API_URL, scope.queryKey);
@@ -314,9 +315,10 @@ async function generateInsights(job: Job): Promise<void> {
       ?.posthog_project_from_handoff === true;
   const setUpByOperator = Boolean(client?.posthogApiKey?.trim()) && !filledIn;
   if (!setUpByOperator && !getConfig().BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED) {
-    logger.info(
-      { clientId, clientDomain },
-      "Behavior insights skipped: no operator set this client up with its own PostHog key and project, and BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED is off",
+    nothingToDo(
+      logger,
+      job,
+      "no operator set this client up with its own PostHog key and project, and BEHAVIOR_INSIGHTS_SHARED_KEY_ENABLED is off",
     );
     return;
   }
@@ -340,7 +342,7 @@ async function generateInsights(job: Job): Promise<void> {
   // One figure per page. The rows are pages on days, and one page is not five.
   const pages = summarizeEngagement(engagement);
   if (pages.length < 3) {
-    logger.info({ clientDomain }, "Insufficient engagement data for insights");
+    nothingToDo(logger, job, "fewer than three pages have engagement data");
     return;
   }
 

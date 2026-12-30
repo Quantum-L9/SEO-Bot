@@ -234,6 +234,24 @@ describe("dashboard render call sites escape hostile DB values (GAP-008)", () =>
     expect(body).toContain('<div class="metric">unknown</div>');
   });
 
+  it("lists a client without search terms as not looked up", async () => {
+    const client = (id: string, targetKeywords: unknown[]) => ({
+      id,
+      name: id,
+      domain: `${id}.example`,
+      industry: "consulting",
+      config: { targetKeywords },
+    });
+    for (const [terms, shown] of [
+      [[], true],
+      [[{ keyword: "crm consulting" }], false],
+    ] as const) {
+      dbResults.queue = [[client("c1", [...terms])], [{ count: 0 }], [{ total: 0 }]];
+      const { body } = await app.inject({ method: "GET", url: "/dashboard" });
+      expect(body.includes("not looked up: no search terms")).toBe(shown);
+    }
+  });
+
   it("escapes hostile action + option values on the approvals page", async () => {
     // /dashboard/approvals sequence: pending list, then per-action client lookup.
     dbResults.queue = [

@@ -2,7 +2,7 @@
 # WB-SEO-GROWTH-INTELLIGENCE-02: production activation
 
 Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
-loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-29, 3:25 PM New York time.
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-29, 10:30 PM New York time.
 
 **Grade: SEO-Bot 2.2.0 runs on C2 since 2026-12-29, 1:33 PM New York time. It has no client yet, so nothing of
 the growth loop is configured or operational, and no outcome is proven.** It only observes. No paid call,
@@ -149,6 +149,31 @@ No test data goes into this client. Synthetic qualification used clients named `
 Search data does not wait for the new site. The first run reads the last 28 days. In order:
 obligations 3, 4 and 5, then 2, 6 and 7 below. PostHog follows with obligation 8.
 
+## Rehearsal of the first day
+On 2026-12-29 at 10 PM New York time (2026-12-30 UTC) the built service ran with the production settings of `.l9/deployment.yaml` and `client-add`
+for `quantumaipartners.com`. Every paid provider was a stand-in; any other request was refused. It shows what the
+service does, not what a provider answers or bills.
+
+| What | Result |
+|---|---|
+| Client without search terms | **Nine jobs completed and did nothing.** `client-add` stores no terms, and 2.2.0 has no command to set them. Repaired in #302: `target-keywords` shows the cost, and starts paid lookups only when confirmed |
+| Ten terms, priority `high` | Rankings 0.04 USD a day; Mondays 0.58 for competitors and 0.04 for plans; Tuesdays 0.20 for link prospects |
+| Dearest day, month | 0.66 USD, about 4.80 USD. With priority `medium`, no competitor analysis: 0.24 USD, about 2.09 USD |
+| At the limit of 1 USD a day | The day ended at 0.9966 USD. Three further jobs failed with `DAILY_SPEND_CAP` as the reason and sent nothing. What was bought before stayed stored |
+| Dashboard | It showed 0.11 USD for that day, the AI calls alone. It now shows the whole ledger |
+| Alerts and weekly report | **Reach nobody:** neither e-mail nor Telegram is set up on the server (13). The log called them sent; it no longer does |
+
+The prices are the upper ones every call is reserved at. Whether the DataForSEO account has the Backlinks
+subscription is unknown; without it those figures are left out and an alert says so.
+
+### Proposed search terms for Quantum AI Partners
+Taken from what the live site says it offers, CRM Transformation and AI RevOps. No search volume was bought or
+checked. The operator chooses.
+
+`crm transformation, crm data enrichment, crm consulting, ai crm consulting, ai revops, revops consulting, revops agency, revenue operations consulting, relationship intelligence crm, sales pipeline prioritization`
+
+Once Search Console has data, its queries are the better source, and they cost nothing.
+
 ## Before the first improvement cycle
 On 2026-12-29 only the first part of 1 is met: SEO-Bot runs. No finding is made up to start it.
 
@@ -180,10 +205,13 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 | 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
 | 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. 2 follows |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property `sc-domain:quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. If the property has another name, say which |
-| 6 | Deployment owner, on the operator's instruction; the second part after 2 and 5 | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`, which starts paid jobs within the limits; then `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
+| 6 | Deployment owner, on the operator's instruction, after 2 | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`. It costs nothing. With the Google key (4) and access (5) in place, `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
+| 6a | Operator | Choose the search terms (proposal above) and say that paid lookups may start |
+| 6b | Deployment owner, after 6a and a release with `target-keywords` (#302) | `target-keywords` with the chosen terms, first with `"confirm": "no"`, which prints the cost, then with `"confirm": "yes"` |
 | 7 | Agent, after 6 | Check the first Search Console rows, their days and lag, and the next scheduled run |
 | 8 | Operator | Choose the design that replaces Concept D, and approve building and publishing it with Website-Bot, with `PUBLIC_POSTHOG_PROJECT_ID`, the PostHog key, `SEO_BOT_URL` and `SEO_BOT_API_KEY` set in its vault |
 | 9 | Operator | Approve Website-Bot #555 and a release of both bots with bot-interop 1.13.0. Website-Bot's also ships its part of the growth loop (#554); SEO-Bot's sets `INTELLIGENCE_MODE: recommend` |
 | 10 | Operator | Confirm or drop `SERP_MAPS_KEYWORDS_PER_RUN=5`. The approval was relayed, so the contract keeps `0` |
 | 11 | Operator | Name where the leads of Quantum AI Partners should be recorded |
 | 12 | Owner of l9-deploy | Refuse a contract whose `host_port` another product on the same server has. `l9-cognitive-runtime` and `l9-feedback-gateway` both declare 18080 |
+| 13 | Operator | To receive alerts and the weekly report: in Infisical, project `seo-bot`, environment `prod`, add `SMTP_PASSWORD` (a SendGrid API key) and `OPERATOR_EMAIL`. Until then the dashboard is the only place to look |

@@ -4,6 +4,11 @@ Every release has a section headed with its version and date. The release runner
 
 ## Unreleased
 
+### Added
+
+- An operation for l9-deploy's Release Operation: `target-keywords`. It sets the search terms a client is looked up for, or removes them. Until it is confirmed it only says what they would cost. `client-add` stores none, so until now an added client was never looked up and nothing said so.
+- The dashboard lists a client without search terms as not looked up, and every job that had nothing to work on logs `Nothing to do for this client` with the reason.
+
 ### Changed
 
 - Perplexity calls count toward the daily, weekly and monthly spending limits, as every other paid call does. Each is reserved before it is sent and then counted at the cost its reply names. An answer is limited to 4,096 tokens.
