@@ -2,6 +2,12 @@
 
 Every release has a section headed with its version and date. The release runner reads it.
 
+## Unreleased
+
+### Changed
+
+- SEO-Bot works whether Website-Bot's repository is public or private. The check contract for live pages ships in the image, held to its digest, and is no longer read from GitHub. The comparison of the shared packages falls back to a lock file when Website-Bot cannot be read.
+
 ## 2.3.0 - 2026-12-30
 
 ### Added

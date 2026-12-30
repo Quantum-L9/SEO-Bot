@@ -1,0 +1,14 @@
+{
+  "owner": "Quantum-L9/Website-Bot",
+  "commit": "cacb9fb5e1989ffd296c7a6e79a63dc1bd87fdff",
+  "objects": {
+    "packages/bot-interop": "14899efde3107aa39540e0a868533391541f3975",
+    "packages/llm-router": "f70bc3a7b5049fc9a7900af7acba96015aeee911",
+    "packages/graphiti-memory-client": "93c61841b18876eebcb27b0585ab1d9e19c585a6",
+    "packages/infisical-config": "f65134ce64302f289c7022d3fd3da20cd1f19b67",
+    "contracts/BOT_INTEROP_PARITY.json": "057f6ca4181891f8819bb2f2684bc27930a976e3",
+    "contracts/WEBSITE_INTELLIGENCE_LOCK.json": "0da60381054747addf5d5bfcd089c6520b0723c6",
+    "contracts/golden": "7f755b944274e4a9965039c6e1624e3510a290ac",
+    "scripts/validate-interop-parity.mjs": "fde1bcf9cf0eb6512328e2ca9e0b5d30b0d328a8"
+  }
+}

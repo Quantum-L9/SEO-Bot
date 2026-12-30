@@ -332,7 +332,8 @@ const envSchema = z.object({
   SITE_CREDENTIAL_ENV_NAMES: z.string().optional(),
 
   // Discoverability (campaign 10, ADR-0020). The shared check contract lives in
-  // Website-Bot; this is an https URL pinned to a commit, or an absolute path.
+  // Website-Bot; this is "bundled" (the copy in this build, held to its digest), an https
+  // URL pinned to a commit, or an absolute path.
   // Unset ⇒ the verifier fails closed with a critical finding.
   DISCOVERABILITY_CONTRACT_SOURCE: z.preprocess(blankToUndefined, z.string().min(1).optional()),
   // Cap on keywords/queries per client run for rank and AI-citation monitoring.

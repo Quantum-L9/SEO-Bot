@@ -7,7 +7,7 @@
 /**
  * Discoverability contract 1.3.0 adoption. 1.3.0 changes one check against
  * 1.2.0: `transport.hsts` is required, with a max-age of at least one year,
- * instead of record-only. The contract is the vendored Website-Bot blob.
+ * instead of record-only. The contract is the file SEO-Bot ships.
  * Certificates are generated at test time and served by a local TLS server;
  * HTTP answers come from the recorded-fixture double. No real host is contacted.
  */
@@ -39,6 +39,7 @@ vi.mock("../../../src/core/config.js", () => ({
 import type { Job } from "bullmq";
 import { submitVerifiedSite } from "../../../src/modules/serp-intelligence/discoverability-monitor.js";
 import {
+  BUNDLED_CONTRACT,
   DiscoverabilityContractUnavailableError,
   loadDiscoverabilityContract,
   parseDiscoverabilityContract,
@@ -54,8 +55,11 @@ import { days, loopbackLookup, sniServer, type TestCa, TestPki } from "./test-pk
 
 const fixturePath = (name: string) =>
   fileURLToPath(new URL(`../../fixtures/discoverability/${name}`, import.meta.url));
+/** 1.3.0 is the file SEO-Bot ships; the earlier versions are fixtures. */
 const contractPath = (version: string) =>
-  fixturePath(`discoverability_check_contract.${version}.json`);
+  version === "1.3.0"
+    ? fileURLToPath(BUNDLED_CONTRACT.file)
+    : fixturePath(`discoverability_check_contract.${version}.json`);
 const contractDoc = (version: string) =>
   JSON.parse(readFileSync(contractPath(version), "utf8")) as {
     version: string;
@@ -110,17 +114,41 @@ async function verify(version: string, hsts: string | null): Promise<Discoverabi
   return verifyDiscoverability(contract, siteSpec({ aliases: [APEX] }), verifierDeps(hsts));
 }
 
-describe("vendored 1.3.0 contract fixture", () => {
-  it("is byte-identical to the recorded Website-Bot blob", () => {
-    const provenance = JSON.parse(
-      readFileSync(fixturePath("discoverability_check_contract.1.3.0.provenance.json"), "utf8"),
-    ) as { blob_sha: string; version: string; source_path: string };
-    const bytes = readFileSync(contractPath("1.3.0"));
+describe("the 1.3.0 contract SEO-Bot ships", () => {
+  it("is Website-Bot's file at the named commit, byte for byte", () => {
+    const bytes = readFileSync(BUNDLED_CONTRACT.file);
+    // The git object id of the file at that commit, read from Website-Bot on 2026-12-30.
     const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-    expect(blob).toBe(provenance.blob_sha);
-    expect(provenance.source_path).toBe("contracts/discoverability_check_contract.json");
-    expect(provenance.version).toBe("1.3.0");
+    expect(blob).toBe("2bf0909feab8d73f2a64afe42a1938078f1e2ce3");
+    expect(BUNDLED_CONTRACT.commit).toBe("9a7958e56793643ba903ebaa3fa9e4decf5baf6e");
     expect(contractDoc("1.3.0").version).toBe("1.3.0");
+  });
+
+  it("loads without a network, equal to the file read from a URL before", async () => {
+    const fetchImpl = vi.fn(async () => new Response(readFileSync(BUNDLED_CONTRACT.file, "utf8")));
+    const url = `https://raw.githubusercontent.com/${BUNDLED_CONTRACT.repository}/${BUNDLED_CONTRACT.commit}/${BUNDLED_CONTRACT.path}`;
+    const lookup = async () => [{ address: "140.82.112.3", family: 4 }];
+    const before = await loadDiscoverabilityContract(url, { fetchImpl, lookup });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(await loadDiscoverabilityContract("bundled", { fetchImpl, lookup })).toEqual(before);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("is refused when a single character of it was changed", async () => {
+    const readFileImpl = async (path: string) =>
+      readFileSync(path, "utf8").replace("max-age", "max-agf");
+    await expect(loadDiscoverabilityContract("bundled", { readFileImpl })).rejects.toThrow(
+      /discoverability contract unavailable \(bundled\): the shipped file has SHA-256/,
+    );
+  });
+
+  it("is refused when it is missing", async () => {
+    const readFileImpl = async () => {
+      throw new Error("ENOENT");
+    };
+    await expect(loadDiscoverabilityContract("bundled", { readFileImpl })).rejects.toBeInstanceOf(
+      DiscoverabilityContractUnavailableError,
+    );
   });
 
   it("differs from 1.2.0 only in the version and the transport.hsts criterion", () => {

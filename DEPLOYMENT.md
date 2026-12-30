@@ -95,7 +95,7 @@ chmod +x scripts/deploy.sh
 Once the bot is running, use the CLI tool to onboard a new domain:
 
 ```bash
-npm run add-client --domain safehavenrr.com --owner "client@email.com"
+npm run add-client --domain blueheron.example --owner "client@email.com"
 ```
 
 ## Manual Build Process (If not using deploy.sh)

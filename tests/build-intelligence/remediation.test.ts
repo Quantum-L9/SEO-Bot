@@ -38,7 +38,7 @@ const contract = {
     {
       fact_id: "f1",
       key: "business_name",
-      value: "Safe Haven Roofing & Renovations",
+      value: "Blue Heron Roofing & Renovations",
       verified: true,
       source_refs: ["x"],
     },

@@ -49,8 +49,8 @@ const commit = (repo: string, message: string) => {
   git(repo, "add", "--all");
   git(repo, "commit", "-q", "-m", message);
 };
-const check = (from = owner) => {
-  const run = spawnSync(process.execPath, [SCRIPT, "--owner", from], {
+const check = (from = owner, ...options: string[]) => {
+  const run = spawnSync(process.execPath, [SCRIPT, "--owner", from, ...options], {
     cwd: copy,
     env,
     encoding: "utf8",
@@ -74,6 +74,8 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("the shared packages follow Website-Bot's main", () => {
   it("passes when they are the same, whatever else either repository changes", () => {
+    check(owner, "--write");
+    commit(copy, "lock");
     write(owner, "src/own.ts", "the other bot's own");
     commit(owner, "unrelated");
     expect(check()).toMatchObject({ code: 0, text: "OK: 8 shared paths, 0 behind\n" });
@@ -115,9 +117,68 @@ describe("the shared packages follow Website-Bot's main", () => {
     expect(check().code).toBe(1);
   });
 
-  it("fails when Website-Bot cannot be read: nothing was compared", () => {
+  it("fails when neither Website-Bot nor a lock can be read: nothing was compared", () => {
     const { code, text } = check(join(root, "nowhere"));
     expect(code).toBe(1);
     expect(text).toContain("could not be read");
+    expect(text).toContain("nothing was compared");
+  });
+});
+
+describe("where Website-Bot cannot be read, as when it is private", () => {
+  const LOCK = "contracts/SHARED_PACKAGES_LOCK.json";
+  const nowhere = () => join(root, "nowhere");
+  const lock = () => {
+    const written = check(owner, "--write");
+    if (written.code === 0) commit(copy, "lock");
+    return written;
+  };
+
+  it("passes with the copy the lock names, and says what it compared with", () => {
+    const first = git(owner, "rev-parse", "HEAD").trim();
+    write(owner, "src/own.ts", "a later commit that changes no shared path");
+    commit(owner, "unrelated");
+    expect(lock().code).toBe(0);
+    const { code, text } = check(nowhere());
+    expect(code).toBe(0);
+    expect(text).toContain(`OK: 8 shared paths as locked at Website-Bot ${first}`);
+  });
+
+  it.each([
+    ["edited", () => write(copy, "packages/bot-interop/src/index.ts", "1 // patched")],
+    ["a file of its own", () => write(copy, "packages/bot-interop/src/mine.ts", "mine")],
+    ["a mode change", () => chmodSync(join(copy, "packages/bot-interop/src/index.ts"), 0o755)],
+    ["a missing package", () => rmSync(join(copy, "packages/bot-interop"), { recursive: true })],
+  ])("fails and names the package: %s", (_name, change) => {
+    lock();
+    change();
+    commit(copy, "changed here");
+    const { code, text } = check(nowhere());
+    expect(code).toBe(1);
+    expect(text).toContain("CHANGED  packages/bot-interop ");
+    expect(text).not.toContain("CHANGED  packages/llm-router");
+  });
+
+  it("fails for a lock that leaves a path out", () => {
+    lock();
+    write(copy, LOCK, JSON.stringify({ commit: "a".repeat(40), objects: {} }));
+    expect(check(nowhere())).toMatchObject({ code: 1 });
+  });
+
+  it("takes a newer copy after --write, and only a copy Website-Bot's main holds", () => {
+    lock();
+    write(copy, "packages/bot-interop/src/index.ts", "2");
+    commit(copy, "newer");
+    const early = lock();
+    expect(early.code).toBe(1);
+    expect(early.text).toContain("was not written");
+
+    write(owner, "packages/bot-interop/src/index.ts", "2");
+    commit(owner, "second");
+    // Readable: Core's pull request passes before anyone wrote the lock, and is told to.
+    expect(check()).toMatchObject({ code: 0, text: expect.stringContaining("with --write") });
+    expect(check(nowhere()).code).toBe(1);
+    expect(lock().code).toBe(0);
+    expect(check(nowhere()).code).toBe(0);
   });
 });

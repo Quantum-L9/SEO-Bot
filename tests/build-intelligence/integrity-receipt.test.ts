@@ -45,7 +45,7 @@ function passingReceipt(): SeoBuildIntelligenceIntegrityReceipt {
     },
     competitive: {
       request_identity: {
-        client_id: "safe-haven",
+        client_id: "blue-heron",
         build_id: "build-1",
         niche: "roofing",
         country: "United States",

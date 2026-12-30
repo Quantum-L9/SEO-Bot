@@ -21,7 +21,7 @@ const listing = (over: Record<string, unknown> = {}) => {
   if (!read?.[0]) throw new Error("the listing was not read");
   return read[0];
 };
-const CLIENT = { domain: "www.safehaven.example", name: "Safe Haven Roofing LLC" };
+const CLIENT = { domain: "www.blueheron.example", name: "Blue Heron Roofing LLC" };
 
 describe("readLocalListings", () => {
   it("reads the surface's own order, and keeps no phone number", () => {
@@ -60,13 +60,13 @@ describe("readLocalListings", () => {
 
 describe("localStanding", () => {
   it("ranks the client by its website, a subdomain included", () => {
-    for (const domain of ["safehaven.example", "charlotte.safehaven.example"])
+    for (const domain of ["blueheron.example", "charlotte.blueheron.example"])
       expect(localStanding([listing(), listing({ rank_group: 2, domain })], CLIENT)).toMatchObject({
         outcome: "ranked",
         position: 2,
       });
     // A longer name that only ends the same is somebody else.
-    expect(localStanding([listing({ domain: "notsafehaven.example" })], CLIENT).outcome).toBe(
+    expect(localStanding([listing({ domain: "notblueheron.example" })], CLIENT).outcome).toBe(
       "absent",
     );
   });
@@ -74,10 +74,10 @@ describe("localStanding", () => {
   it("neither ranks nor denies a listing that only shares the name", () => {
     for (const domain of [null, "facebook.com"])
       expect(
-        localStanding([listing({ title: "Safe Haven Roofing", domain })], CLIENT),
+        localStanding([listing({ title: "Blue Heron Roofing", domain })], CLIENT),
       ).toMatchObject({ outcome: "unconfirmed", position: null });
     // One word in common is not the name.
-    expect(localStanding([listing({ title: "Haven", domain: null })], CLIENT).outcome).toBe(
+    expect(localStanding([listing({ title: "Heron", domain: null })], CLIENT).outcome).toBe(
       "absent",
     );
   });

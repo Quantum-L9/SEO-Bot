@@ -202,11 +202,15 @@ describe("LlmService.execute — gate ordering + memory + usage (GAP-005)", () =
   it("initializes an unregistered client before dispatch so build-time calls work", async () => {
     const svc = new LlmService();
     await svc.execute(
-      { clientId: "safehavenrr", type: TaskType.SCORING, complexity: TaskComplexity.LOW } as any,
+      {
+        clientId: "blueheronroofing",
+        type: TaskType.SCORING,
+        complexity: TaskComplexity.LOW,
+      } as any,
       "sys",
       "user",
     );
-    expect(initClientMock).toHaveBeenCalledWith("safehavenrr", undefined);
+    expect(initClientMock).toHaveBeenCalledWith("blueheronroofing", undefined);
     expect(executeMock).toHaveBeenCalledTimes(1);
   });
 
