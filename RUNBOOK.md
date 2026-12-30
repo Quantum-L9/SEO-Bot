@@ -31,7 +31,7 @@ The script above is not in the released image. On C2, dispatch [Release Operatio
 | `operation` | `parameters` |
 | --- | --- |
 | `client-add` | `{"domain": "example.com", "name": "Example", "industry": "consulting"}` |
-| `target-keywords` | `{"domain": "example.com", "priority": "high", "terms": "crm consulting, revops agency", "confirm": "no"}` |
+| `target-keywords` | `{"domain": "example.com", "priority": "high", "terms": "roof repair, metal roofing", "confirm": "no"}` |
 | `search-performance` | `{"domain": "example.com", "state": "on", "property": "sc-domain:example.com"}` |
 | `advertising` | `{"domain": "example.com", "state": "on", "tenant_ref": "example"}` |
 
@@ -70,20 +70,20 @@ For the Bot to collect Behavior Intelligence and Web Vitals, you MUST add the tr
 
 ### 3. Viewing the Dashboard
 
-You can view the health and status of all clients via the API:
+Open `/dashboard`, on C2 `https://seo-bot.quantumaipartners.com/dashboard`. The browser asks for a login: any user name, and `OPERATOR_API_KEY` as the password. It shows each client's rankings, what waits for approval, what the bot concluded, and what paid calls cost today.
+
+The same data comes from the API, with the same key:
 
 ```bash
 # Check system health
 curl http://localhost:3100/health
 
 # List all active clients
-curl http://localhost:3100/api/clients
+curl -H "Authorization: Bearer $OPERATOR_API_KEY" http://localhost:3100/api/clients
 
 # Get detailed weekly report for a specific client
-curl http://localhost:3100/api/clients/<client-id>/report
+curl -H "Authorization: Bearer $OPERATOR_API_KEY" http://localhost:3100/api/clients/<client-id>/report
 ```
-
-*(A full frontend UI is planned for a future release. For now, the JSON API provides all necessary data.)*
 
 ## Manual Overrides
 
@@ -690,7 +690,9 @@ not from committed files. Names below match `src/core/config.ts` and `.env.examp
 | `NODE_AUTH_TOKEN` | Dev/agent | GitHub Packages token for `@quantum-l9/*` (see below) |
 | `SMTP_HOST` | No | Notification delivery |
 | `SMTP_USER` | No | Notification delivery |
-| `SMTP_PASS` | No | Notification delivery |
+| `SMTP_PASSWORD` | No | Notification delivery. Without it no e-mail is sent |
+| `OPERATOR_EMAIL` | No | Who gets alerts and the weekly outcome report. Without it, and without Telegram, nobody does; the dashboard says so |
+| `OPERATOR_CC_EMAIL` | No | Copied on each client's weekly report; gets it alone when the client has no `ownerEmail` |
 | `TELEGRAM_BOT_TOKEN` | No | Emergency alerts |
 | `TELEGRAM_CHAT_ID` | No | Emergency alerts |
 | `OPERATOR_API_KEY` | Yes | Operator API/dashboard auth; also the operator audience on `/api/reporting/*` |

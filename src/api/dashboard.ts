@@ -26,9 +26,15 @@
 
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import {
+  countedSpend,
+  defaultSpendLedgerDir,
+  type SpendTotals,
+} from "../build-intelligence/spend-ledger.js";
 import { getDb, schema } from "../core/database/index.js";
 import { escapeHtml } from "../core/html.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import { type PlanTemplate, planTemplateFor } from "../intelligence/action-planner.js";
 import {
   type ProposalRow,
@@ -50,6 +56,7 @@ import { loadEngagement, loadLinks } from "../reporting/growth-report-data.js";
 import type { ReportingQueryRequest } from "../reporting/query-compiler.js";
 import { executeReportingQuery } from "../reporting/query-gateway.js";
 import { getRefreshStatus } from "../reporting/refresh.js";
+import { alertChannels, NO_ALERT_CHANNEL } from "../services/notifications.js";
 import {
   currentPrimaryMarketSql,
   placeLabel,
@@ -237,7 +244,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
       }),
     );
 
-    const html = renderPortfolio(clientSummaries, pendingCount, todaySpend);
+    const html = renderPortfolio(clientSummaries, pendingCount, todaySpend, spentToday());
     reply.type("text/html").send(html);
   });
 
@@ -668,6 +675,16 @@ interface DashboardOptionRow {
   confidence?: number;
 }
 
+/** The spend ledger's day and month, or null when it cannot be read: unknown, not zero. */
+function spentToday(): SpendTotals | null {
+  try {
+    return countedSpend(defaultSpendLedgerDir(), new Date());
+  } catch (error: unknown) {
+    logger.error({ error: safeErrorMessage(error) }, "Spend ledger could not be read");
+    return null;
+  }
+}
+
 /** Without a search term no ranking, competitor or citation is ever looked up. */
 function hasSearchTerms(config: unknown): boolean {
   const terms = (config as { targetKeywords?: unknown } | null)?.targetKeywords;
@@ -677,8 +694,15 @@ function hasSearchTerms(config: unknown): boolean {
 function renderPortfolio(
   clients: DashboardClientRow[],
   pendingCount: number,
-  todaySpend: number,
+  aiSpend: number,
+  spend: SpendTotals | null,
 ): string {
+  const today = spend ? `$${spend.dayUsd.toFixed(2)}` : "unknown";
+  const month = spend ? `$${spend.monthUsd.toFixed(2)}` : "unknown";
+  const unheard =
+    alertChannels().length === 0
+      ? `<p>Alerts and the weekly e-mail reach nobody: ${escapeHtml(NO_ALERT_CHANNEL)}.</p>`
+      : "";
   const statsHtml = `
     <div class="grid">
       <div class="card">
@@ -690,10 +714,12 @@ function renderPortfolio(
         <div class="metric" style="color: ${pendingCount > 0 ? "#fbbf24" : "#6ee7b7"}">${pendingCount}</div>
       </div>
       <div class="card">
-        <div class="label">Today's Token Spend</div>
-        <div class="metric">$${todaySpend.toFixed(2)}</div>
+        <div class="label">Paid Calls Today (UTC)</div>
+        <div class="metric">${today}</div>
+        <div>Counted toward the limits, all clients. This month: ${month}. AI calls alone, today: $${aiSpend.toFixed(2)}.</div>
       </div>
     </div>
+    ${unheard}
   `;
 
   const clientRows = clients

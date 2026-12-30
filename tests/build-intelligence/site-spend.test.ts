@@ -9,7 +9,7 @@
  * the canonical id draw on the same limits. Fake transport only; no paid call is made.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import {
   type DeepSeekChatCall,
 } from "../../src/build-intelligence/deepseek-llm.js";
 import { dataForSeoSpendGate } from "../../src/build-intelligence/provider-spend.js";
+import { countedSpend } from "../../src/build-intelligence/spend-ledger.js";
 
 const DATABASE_ID = "11111111-1111-4111-8111-111111111111";
 const CANONICAL_ID = "acme-roofing";
@@ -110,5 +111,32 @@ describe("one spending total per site", () => {
     });
     await expect(ai()).rejects.toThrow(/ledger I\/O failed.*connection refused/);
     expect(sent).toBe(0);
+  });
+});
+
+describe("what the dashboard shows of the ledger", () => {
+  it("adds up every client's calls of the day and the month at what they count", async () => {
+    const on = (day: string, clientId: string) =>
+      dataForSeoSpendGate({
+        clientId,
+        buildId: "b",
+        dir,
+        now: () => new Date(`${day}T12:00:00.000Z`),
+        ceilings: LIMITS,
+      });
+    const today = on("2026-12-27", "a");
+    today.settle(await today.reserve("/x", 0.5), 0.2); // counts at what it cost
+    await on("2026-12-27", "other").reserve("/x", 0.3);
+    await on("2026-12-26", "a").reserve("/x", 0.1);
+    await on("2026-11-30", "a").reserve("/x", 0.7);
+    const { dayUsd, monthUsd } = countedSpend(dir, now());
+    expect(dayUsd).toBeCloseTo(0.5, 9);
+    expect(monthUsd).toBeCloseTo(0.6, 9);
+  });
+
+  it("is zero before the first paid call, and throws when the file is damaged", () => {
+    expect(countedSpend(dir, now())).toEqual({ dayUsd: 0, monthUsd: 0 });
+    writeFileSync(path.join(dir, "spend-ledger.json"), "{");
+    expect(() => countedSpend(dir, now())).toThrow(/unreadable/);
   });
 });

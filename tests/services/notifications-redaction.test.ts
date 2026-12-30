@@ -9,6 +9,12 @@ import { withProps } from "../support/with-props.js";
 
 const logged = vi.hoisted(() => [] as Array<{ obj: unknown; msg?: string }>);
 const post = vi.hoisted(() => vi.fn());
+const config = vi.hoisted(() => ({
+  settings: { TELEGRAM_BOT_TOKEN: "123456:AA-secret_token", TELEGRAM_CHAT_ID: "42" } as Record<
+    string,
+    string
+  >,
+}));
 
 vi.mock("../../src/core/logger.js", () => {
   const record = (obj: unknown, msg?: string) => logged.push({ obj, msg });
@@ -17,7 +23,7 @@ vi.mock("../../src/core/logger.js", () => {
   };
 });
 vi.mock("../../src/core/config.js", () => ({
-  getConfig: () => ({ TELEGRAM_BOT_TOKEN: "123456:AA-secret_token", TELEGRAM_CHAT_ID: "42" }),
+  getConfig: () => config.settings,
 }));
 vi.mock("axios", () => ({ default: { post } }));
 
@@ -44,5 +50,31 @@ describe("Telegram alerts keep the bot token out of logs", () => {
     const failed = logged.find((entry) => entry.msg === "Failed to send Telegram alert");
     expect(failed).toBeDefined();
     expect(JSON.stringify(failed)).not.toContain("AA-secret_token");
+  });
+});
+
+describe("an alert that reaches nobody", () => {
+  it.each([
+    ["no channel at all", {}],
+    ["a mail password but no address to write to", { SMTP_PASSWORD: "p" }],
+    ["an address but no mail password", { OPERATOR_EMAIL: "operator@example.com" }],
+  ])("is logged as that, not as sent: %s", async (_what, set) => {
+    logged.length = 0;
+    post.mockClear();
+    config.settings = set as Record<string, string>;
+
+    await new NotificationService().sendAlert({
+      title: "Rank Drop",
+      message: "m",
+      severity: "critical",
+    } as never);
+
+    expect(logged).toEqual([
+      {
+        obj: { title: "Rank Drop", severity: "critical", client: undefined },
+        msg: expect.stringMatching(/^Alert reached nobody: set SMTP_PASSWORD and OPERATOR_EMAIL/),
+      },
+    ]);
+    expect(post).not.toHaveBeenCalled();
   });
 });
