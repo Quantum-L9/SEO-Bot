@@ -244,7 +244,7 @@ describe("dashboard render call sites escape hostile DB values (GAP-008)", () =>
     });
     for (const [terms, shown] of [
       [[], true],
-      [[{ keyword: "crm consulting" }], false],
+      [[{ keyword: "roof repair" }], false],
     ] as const) {
       dbResults.queue = [[client("c1", [...terms])], [{ count: 0 }], [{ total: 0 }]];
       const { body } = await app.inject({ method: "GET", url: "/dashboard" });

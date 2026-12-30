@@ -65,17 +65,17 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
 
     await run(["search-performance", DOMAIN, "on", "current"]);
     const before = (await row()).config as Record<string, unknown>;
-    const preview = await set("high", "crm consulting, revops agency", "no");
+    const preview = await set("high", "roof repair, metal roofing", "no");
     expect(preview).toMatch(/^PREVIEW, nothing changed\. .*2 terms, priority high/);
     expect(preview).toMatch(/Cost at most: 0\.01 USD a day, .* Limits in force for this site: /);
     expect((await row()).config).toEqual(before);
 
-    expect(await set("high", "CRM  Consulting, revops agency,crm consulting")).toContain("2 terms");
+    expect(await set("high", "Roof  Repair, metal roofing,roof repair")).toContain("2 terms");
     expect((await row()).config).toEqual({
       ...before,
       targetKeywords: [
-        { keyword: "crm consulting", priority: "high" },
-        { keyword: "revops agency", priority: "high" },
+        { keyword: "roof repair", priority: "high" },
+        { keyword: "metal roofing", priority: "high" },
       ],
     });
     expect(await set("medium", "none", "no")).toContain("paid lookups are off");

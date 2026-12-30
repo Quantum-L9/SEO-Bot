@@ -166,13 +166,10 @@ service does, not what a provider answers or bills.
 The prices are the upper ones every call is reserved at. Whether the DataForSEO account has the Backlinks
 subscription is unknown; without it those figures are left out and an alert says so.
 
-### Proposed search terms for Quantum AI Partners
-Taken from what the live site says it offers, CRM Transformation and AI RevOps. No search volume was bought or
-checked. The operator chooses.
-
-`crm transformation, crm data enrichment, crm consulting, ai crm consulting, ai revops, revops consulting, revops agency, revenue operations consulting, relationship intelligence crm, sales pipeline prioritization`
-
-Once Search Console has data, its queries are the better source, and they cost nothing.
+### Search terms
+Ten terms are proposed to the operator, who chooses. This repository is public, so no site's terms, rankings or
+competitors are written here; the proposal is in the session's State record. Once Search Console has data, its
+queries are the better source, and they cost nothing.
 
 ## Before the first improvement cycle
 On 2026-12-29 only the first part of 1 is met: SEO-Bot runs. No finding is made up to start it.
@@ -206,7 +203,7 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 | 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. 2 follows |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property `sc-domain:quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. If the property has another name, say which |
 | 6 | Deployment owner, on the operator's instruction, after 2 | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`. It costs nothing. With the Google key (4) and access (5) in place, `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
-| 6a | Operator | Choose the search terms (proposal above) and say that paid lookups may start |
+| 6a | Operator | Choose the search terms and say that paid lookups may start |
 | 6b | Deployment owner, after 6a and a release with `target-keywords` (#302) | `target-keywords` with the chosen terms, first with `"confirm": "no"`, which prints the cost, then with `"confirm": "yes"` |
 | 7 | Agent, after 6 | Check the first Search Console rows, their days and lag, and the next scheduled run |
 | 8 | Operator | Choose the design that replaces Concept D, and approve building and publishing it with Website-Bot, with `PUBLIC_POSTHOG_PROJECT_ID`, the PostHog key, `SEO_BOT_URL` and `SEO_BOT_API_KEY` set in its vault |

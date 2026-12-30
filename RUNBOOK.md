@@ -31,7 +31,7 @@ The script above is not in the released image. On C2, dispatch [Release Operatio
 | `operation` | `parameters` |
 | --- | --- |
 | `client-add` | `{"domain": "example.com", "name": "Example", "industry": "consulting"}` |
-| `target-keywords` | `{"domain": "example.com", "priority": "high", "terms": "crm consulting, revops agency", "confirm": "no"}` |
+| `target-keywords` | `{"domain": "example.com", "priority": "high", "terms": "roof repair, metal roofing", "confirm": "no"}` |
 | `search-performance` | `{"domain": "example.com", "state": "on", "property": "sc-domain:example.com"}` |
 | `advertising` | `{"domain": "example.com", "state": "on", "tenant_ref": "example"}` |
 
