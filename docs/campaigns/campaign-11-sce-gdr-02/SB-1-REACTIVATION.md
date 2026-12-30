@@ -1,6 +1,6 @@
 # SB-1: SEO-Bot — Campaign 11 (wb-c11-sce-gdr-02) commercial reactivation, content authority and surveillance
 
-Campaign wb-c11-sce-gdr-02 (resumed), under Master CTO session_013kCcgM3ztiQcyRSB7YF8YD. Founder directive 2026-12-15 "WEBSITE-BOT + SEO-BOT COMMERCIAL REACTIVATION".
+Campaign wb-c11-sce-gdr-02 (resumed), approved by the operator on 2026-12-15.
 SEO-Bot produces research, content, observations and improvement proposals. Website-Bot (WB-1) owns semantic realization. SEO-Bot never mutates a customer site directly.
 
 ## AUTHORITY AND WRITE STATUS (read first)

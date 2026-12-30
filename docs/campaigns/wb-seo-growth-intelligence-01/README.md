@@ -59,13 +59,5 @@ for the first branch. Website-Bot `04298376bcf4090f194fc639cbc83e8bc09dc046` for
 ## Not connected
 | What | Who has it |
 |---|---|
-| Confirmed leads, qualified leads, revenue | The form provider and the CRM. Odoo (`cryptoxdog/IB-Odoo_19`, `plasticos_web_leads`) has inbound routes and a health check; no read interface was found, from search excerpts only |
+| Confirmed leads, qualified leads, revenue | The form provider and the CRM. No interface to read them was found |
 | Sending outreach | Nobody. It needs its own decision (ADR-0028, decision 12) |
-
-## To turn it on
-Each step is an operator's. Until then nothing below happens in production.
-1. Deploy, with migrations 0012 and 0013 applied.
-2. `INTELLIGENCE_MODE=recommend`. The C2 profile sets `observe`: findings are recorded and none is proposed.
-3. Per client: `clients.config.discoverability.capabilities.search_performance = true`, with
-   `GOOGLE_SERVICE_ACCOUNT_JSON` set and that account a user of the property.
-4. Per client, if wanted: `clients.config.outreach.suppressed`.
