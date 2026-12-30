@@ -2,23 +2,23 @@
 # WB-SEO-GROWTH-INTELLIGENCE-02: production activation
 
 Continues [WB-SEO-GROWTH-INTELLIGENCE-01](../wb-seo-growth-intelligence-01/README.md), which built the
-loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-29, 10:30 PM New York time.
+loop from a finding to a verdict. This campaign puts it to work. State as of 2026-12-30, 12:15 PM New York time.
 
-**Grade: SEO-Bot 2.2.0 runs on C2 since 2026-12-29, 1:33 PM New York time. It has no client yet, so nothing of
+**Grade: SEO-Bot 2.3.0 runs on C2 since 2026-12-30, 9:54 AM New York time. It has no client yet, so nothing of
 the growth loop is configured or operational, and no outcome is proven.** It only observes. No paid call,
 outreach or publication was made.
 
 ## What runs today
 | What | State | Evidence |
 |---|---|---|
-| SEO-Bot | **2.2.0 on C2**, port 18110, healthy, no restart so far | `https://seo-bot.quantumaipartners.com/health` answers 2.2.0, database connected, scheduler active; without a key `/api/status` answers 401. Container healthy: l9-deploy run 52602792221 |
-| Its deployment | `v2.2.0`, every step passed, migrations included. The version that answered was compared with the tag | l9-deploy run 52586208992, image `sha256:4d0d247e…e382` |
-| A scheduled job | `intel:refresh-policy-state` completed on the server | its log of 2026-12-29, 20:00 UTC: l9-deploy run 52602801926 |
+| SEO-Bot | **2.3.0 on C2**, port 18110, healthy | `https://seo-bot.quantumaipartners.com/health` answers 2.3.0, database connected, scheduler active; without a key `/api/clients` answers 401 |
+| Its deployment | `v2.3.0`, receipt PASS at the first attempt. The version that answered was compared with the tag. A backup was taken, verified and restored on the side before it | l9-deploy run 52773978165, image `sha256:2dcf2d3f…8094`; backup: run 52770640217 |
+| Scheduled jobs | The four due by noon ran at 11:00 AM and 12:00 PM New York time; none failed, no error line | its log of 2026-12-30: l9-deploy run 52799260196 |
 | Clients | None. `client-add` was not run | |
-| Job times | On UTC hours: `BOT_TIMEZONE` did not reach the scheduler. Repaired in #294, which is not released | `src/core/scheduler.ts` at `v2.2.0` |
+| Before that | 2.2.0 from 2026-12-29, 1:33 PM. Its night: 16 jobs completed, none failed; PostgreSQL refused no query since 2026-12-25 | l9-deploy run 52768041892 |
 | Website-Bot | A compiler run on demand, not a service. Released as 3.1.0; `main` is newer | `.l9/release.json`; sites are published on Vercel |
 | `www.quantumaipartners.com` | Live, but not a build of the current pipeline | Its home page and three scripts have the digests of campaign 10's Concept D, published 2026-12-04 |
-| bot-interop | 1.12.0 in both repositories | Website-Bot #555 (1.13.0) is open |
+| bot-interop | 1.12.0 in both repositories | Website-Bot #555 (1.13.0) is open and held |
 
 The live site has no analytics script and no form. Its content policy is `connect-src 'none'`, and its only
 contact is an e-mail link. **PostHog can therefore receive nothing from it.** Google Search Console,
@@ -87,9 +87,22 @@ plan is told what already failed for the keyword (`src/intelligence/earlier-fail
 The operator approved the deployment on 2026-12-29 ("Deploy SEO bot until it confirmed works on the host").
 #292 set the version (`e6a21e3b`), and the release scan, the image and the deployment passed at the first attempt.
 
-In 2.2.0 Perplexity calls are not counted by the spending limits; the release after it counts them. Hunter
+## 2.3.0
+The operator approved the release and its deployment on 2026-12-30; the words are in #304. It brings the job times in New York
+(#294), `target-keywords` (#302), the check contract for live pages (#299), Perplexity on the spending limits (#300) and the whole
+ledger on the dashboard (#303).
+
+**It also closes a leak (#306).** A failed database query put every value it carried into the log, the job table and Redis: names,
+addresses and keys. Found by reading all 295 log calls of 2.2.0; no scanner reported it. No sign of a leaked row was found on the server.
+
+Merging a version only publishes it. `l9-release.yml` does not start on a tag: it is started once on the tag, and it builds the image and requests the deployment.
+
+Since then, not released: SEO-Bot works whether Website-Bot is public or private (#307). 2.3.0 still reads the check contract
+from Website-Bot's public repository, so that must stay public until the next release is live.
+
+In 2.2.0 Perplexity calls were not counted by the spending limits; 2.3.0 counts them. Hunter
 sells monthly credits and names no price per call, so it has a limit of its own, 25 lookups a day. Neither has a
-key in the vault, so neither can be called. From now on a failed deployment returns to 2.2.0 by itself. It does not undo a migration.
+key in the vault, so neither can be called. A failed deployment returns to the release before it by itself. It does not undo a migration.
 
 ## Qualification of 2.1.2
 Pull request #264 (`12e1723e`) merged locally onto main `f0bad21e`; nothing was pushed. This replaces the
@@ -113,7 +126,7 @@ There is no earlier release on C2, so a failed first deployment follows l9-deplo
 ## Decisions
 | Subject | Decision | Why |
 |---|---|---|
-| Order of the interop change | SEO-Bot 2.1.x first, on 1.12.0. Then Website-Bot #555, Core's binding pull request here, parity, and both releases together | Website-Bot 3.1.0 is on 1.12.0, and no published site sends the new properties. Waiting would only delay the first deployment |
+| Order of the interop change | SEO-Bot 2.3.0 first, on 1.12.0. Then, on one day: Website-Bot #555, Core's binding pull request here with its lock file, and the next SEO-Bot release | From #555 until that release is live, a client build against the live SEO-Bot stops at preflight. SEO-Bot needs no code for 1.13.0: tried in a clone |
 | Sites to rebuild | One: `www.quantumaipartners.com` | It is the only site the operator approved for SEO-Bot. It must be built by the current pipeline anyway to be measured |
 | Reading `destination` and `region` | Not now | No site sends a CTA event yet. `landing_without_action` is the finding that could use them, once there is data |
 | Client switch | Two operations in `.l9/deployment.yaml` | Nothing in production could add a client or set `search_performance`: the API has no route, the handoff excludes it and `add-client` is not in the image. They reuse l9-deploy's Release Operation |
@@ -122,15 +135,15 @@ There is no earlier release on C2, so a failed first deployment follows l9-deplo
 ## Capabilities
 | Capability | Implemented | Merged | Released | Deployed | Configured | Operational | Outcome proven |
 |---|---|---|---|---|---|---|---|
-| Service, schedule, dashboard | yes | yes | 2.2.0 | yes | yes | yes, without a client | no |
-| Numeric user, migration by database only | yes | yes | 2.2.0 | yes | not needed | yes | not applicable |
-| Search Console ingestion | yes | yes | 2.2.0 | yes | no | no | no |
-| Client operations | yes | yes | 2.2.0 | yes | not needed | no | no |
-| Engagement from PostHog | yes | yes | 2.2.0 | yes | no | no: the live site sends nothing | no |
-| Four growth findings, `recommend` | yes | yes | 2.2.0 | yes | no | no | no |
-| Backlink prospects and live-page proof | yes | yes | 2.2.0 | yes | no | no | no |
-| Approval, import, release, verdict | yes | yes | SEO-Bot 2.2.0; Website-Bot's import is newer than its release 3.1.0 | SEO-Bot's part | no | no | no |
-| Outcome report and weekly e-mail | yes | yes | 2.2.0 | yes | no | no | no |
+| Service, schedule, dashboard | yes | yes | 2.3.0 | yes | yes | yes, without a client | no |
+| Numeric user, migration by database only | yes | yes | 2.3.0 | yes | not needed | yes | not applicable |
+| Search Console ingestion | yes | yes | 2.3.0 | yes | no | no | no |
+| Client operations | yes | yes | 2.3.0 | yes | not needed | no | no |
+| Engagement from PostHog | yes | yes | 2.3.0 | yes | no | no: the live site sends nothing | no |
+| Four growth findings, `recommend` | yes | yes | 2.3.0 | yes | no | no | no |
+| Backlink prospects and live-page proof | yes | yes | 2.3.0 | yes | no | no | no |
+| Approval, import, release, verdict | yes | yes | SEO-Bot 2.3.0; Website-Bot's import is newer than its release 3.1.0 | SEO-Bot's part | no | no | no |
+| Outcome report and weekly e-mail | yes | yes | 2.3.0 | yes | no | no | no |
 | CTA destination and position | yes | no, Website-Bot #555 | no | no | not needed | no | no |
 | Confirmed leads and revenue | no | no | no | no | no | no | no |
 
@@ -172,7 +185,7 @@ competitors are written here; the proposal is in the session's State record. Onc
 queries are the better source, and they cost nothing.
 
 ## Before the first improvement cycle
-On 2026-12-29 only the first part of 1 is met: SEO-Bot runs. No finding is made up to start it.
+On 2026-12-30 only the first part of 1 is met: SEO-Bot runs. No finding is made up to start it.
 
 1. SEO-Bot runs on C2, with the Google key (4) and the client's job on (6).
 2. `INTELLIGENCE_MODE` is `recommend` (9). In `observe` a finding is recorded and nothing is proposed.
@@ -197,18 +210,18 @@ Read in `cryptoxdog/IB-Odoo_19` at `a1b84b70`; nothing was changed there.
 ## Open obligations
 | # | Owner | Exact action |
 |---|---|---|
-| 1 | Done | 2.2.0 is published and deployed |
-| 2 | Agent, after 4 | Deploy once more: the vault is read at deployment. A release after 2.2.0 also brings #294, the job times in New York time |
+| 1 | Done | 2.3.0 is published and deployed |
+| 2 | Agent, after 4 | One more deployment: the vault is read at deployment. The next release does it |
 | 3 | Operator | In Google Cloud, enable the [Search Console API](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and create a service account key |
 | 4 | Operator | In Infisical, project `seo-bot`, environment `prod`: add `GOOGLE_SERVICE_ACCOUNT_JSON` with the key file's content. 2 follows |
 | 5 | Operator | In [Search Console](https://search.google.com/search-console/users), property `sc-domain:quantumaipartners.com`: add the service account's e-mail as a user, permission Restricted. If the property has another name, say which |
-| 6 | Deployment owner, on the operator's instruction, after 2 | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`. It costs nothing. With the Google key (4) and access (5) in place, `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
+| 6 | Deployment owner, on the operator's instruction | Release Operation in l9-deploy: `client-add` with `{"domain": "quantumaipartners.com", "name": "Quantum AI Partners", "industry": "consulting"}`. It costs nothing. With the Google key (4) and access (5) in place, `search-performance` with `{"domain": "quantumaipartners.com", "state": "on", "property": "sc-domain:quantumaipartners.com"}` |
 | 6a | Operator | Choose the search terms and say that paid lookups may start |
-| 6b | Deployment owner, after 6a and a release with `target-keywords` (#302) | `target-keywords` with the chosen terms, first with `"confirm": "no"`, which prints the cost, then with `"confirm": "yes"` |
+| 6b | Deployment owner, after 6 and 6a | `target-keywords` with the chosen terms, first with `"confirm": "no"`, which prints the cost, then with `"confirm": "yes"` |
 | 7 | Agent, after 6 | Check the first Search Console rows, their days and lag, and the next scheduled run |
 | 8 | Operator | Choose the design that replaces Concept D, and approve building and publishing it with Website-Bot, with `PUBLIC_POSTHOG_PROJECT_ID`, the PostHog key, `SEO_BOT_URL` and `SEO_BOT_API_KEY` set in its vault |
 | 9 | Operator | Approve Website-Bot #555 and a release of both bots with bot-interop 1.13.0. Website-Bot's also ships its part of the growth loop (#554); SEO-Bot's sets `INTELLIGENCE_MODE: recommend` |
 | 10 | Operator | Confirm or drop `SERP_MAPS_KEYWORDS_PER_RUN=5`. The approval was relayed, so the contract keeps `0` |
 | 11 | Operator | Name where the leads of Quantum AI Partners should be recorded |
-| 12 | Owner of l9-deploy | Refuse a contract whose `host_port` another product on the same server has. `l9-cognitive-runtime` and `l9-feedback-gateway` both declare 18080 |
+| 12 | Done | l9-deploy stops a deployment whose port or host name another product has (its #244) |
 | 13 | Operator | To receive alerts and the weekly report: in Infisical, project `seo-bot`, environment `prod`, add `SMTP_PASSWORD` (a SendGrid API key) and `OPERATOR_EMAIL`. Until then the dashboard is the only place to look |
