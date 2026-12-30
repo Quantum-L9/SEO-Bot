@@ -9,10 +9,14 @@
  * locked: a change to one must change this test in the same pull request.
  */
 
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { describe, expect, it } from "vitest";
 import { defaultSpendLedgerDir } from "../../src/build-intelligence/spend-ledger.js";
+import {
+  BUNDLED_CONTRACT,
+  BUNDLED_CONTRACT_SOURCE,
+} from "../../src/modules/web-vitals/discoverability-contract.js";
 
 const contract = readFileSync(new URL("../../.l9/deployment.yaml", import.meta.url), "utf8");
 
@@ -42,25 +46,14 @@ describe("production deployment contract", () => {
     expect(contract).toMatch(/^ {2}post_deploy:\n(?: {4}.*\n)* {4}version_field: version$/m);
   });
 
-  it("names the check contract that the verifier is tested against, pinned to a commit", () => {
-    const fixtures = "../fixtures/discoverability/discoverability_check_contract.1.3.0";
-    const read = (suffix: string) => readFileSync(new URL(fixtures + suffix, import.meta.url));
-    const provenance = JSON.parse(read(".provenance.json").toString()) as {
-      source_repository: string;
-      source_path: string;
-      blob_sha: string;
-      blob_verified_at_heads: string[];
+  it("reads the check contract from the image, which its build puts beside the code", () => {
+    expect(setting("DISCOVERABILITY_CONTRACT_SOURCE")).toBe(BUNDLED_CONTRACT_SOURCE);
+    const root = new URL("../../", import.meta.url);
+    const file = BUNDLED_CONTRACT.file.href.slice(root.href.length);
+    const { scripts } = JSON.parse(readFileSync(new URL("package.json", root), "utf8")) as {
+      scripts: { build: string };
     };
-    const { source_repository, source_path, blob_verified_at_heads } = provenance;
-    expect(
-      blob_verified_at_heads.map(
-        (head) => `https://raw.githubusercontent.com/${source_repository}/${head}/${source_path}`,
-      ),
-    ).toContain(setting("DISCOVERABILITY_CONTRACT_SOURCE"));
-    // The fixture still is the file at that commit.
-    const fixture = read(".json");
-    const blob = createHash("sha1").update(`blob ${fixture.length}\0`).update(fixture);
-    expect(blob.digest("hex")).toBe(provenance.blob_sha);
+    expect(scripts.build).toBe(`tsc && cp ${file} ${dirname(file).replace("src", "dist")}/`);
   });
 
   it("keeps the spend ledger across releases, on the path the code writes to", () => {

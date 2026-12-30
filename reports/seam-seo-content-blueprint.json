@@ -1,9 +1,10 @@
 {
+  "redaction_note": "The client's name, id and phone number were replaced by an invented client on 2026-12-30. Every digest in this record is the one of the original.",
   "protocol": "l9.website-intelligence",
   "protocol_version": "1.0",
   "artifact_type": "seo_content_blueprint",
   "artifact_id": "seo_content_blueprint:8fa3acc2dfdbaa3cb365076d1adf4cd5f46b2f29d366ed412845c533e78297c1",
-  "client_id": "safehavenrr",
+  "client_id": "blueheronroofing",
   "build_id": "campaign-7-seo-seam-2026-08-17T12-47-33-369Z",
   "producer": {
     "repo": "SEO-Bot",
@@ -52,7 +53,7 @@
             "commercial roofing"
           ],
           "entities": [
-            "Safe Haven Roofing & Renovations",
+            "Blue Heron Roofing & Renovations",
             "Charlotte",
             "North Carolina",
             "roofing contractor",
@@ -74,7 +75,7 @@
               "storm damage"
             ],
             "required_entities": [
-              "Safe Haven Roofing & Renovations",
+              "Blue Heron Roofing & Renovations",
               "Charlotte",
               "NC"
             ],
@@ -127,7 +128,7 @@
         },
         "metadata": {
           "title_requirements": [
-            "Safe Haven Roofing & Renovations",
+            "Blue Heron Roofing & Renovations",
             "Charlotte NC",
             "primary service"
           ],
@@ -143,7 +144,7 @@
         ],
         "acceptance_tests": [
           "Business name appears prominently",
-          "Phone number (704) 648-7252 is visible",
+          "Phone number (704) 555-0142 is visible",
           "Service area NC/SC mentioned",
           "Primary services clearly listed"
         ]
@@ -253,7 +254,7 @@
           "title_requirements": [
             "roofing services",
             "Charlotte NC",
-            "Safe Haven Roofing"
+            "Blue Heron Roofing"
           ],
           "description_requirements": [
             "comprehensive service list",
@@ -381,7 +382,7 @@
           "title_requirements": [
             "roof replacement",
             "Charlotte NC",
-            "Safe Haven Roofing"
+            "Blue Heron Roofing"
           ],
           "description_requirements": [
             "roof replacement service",
@@ -425,10 +426,10 @@
             "consultation"
           ],
           "entities": [
-            "Safe Haven Roofing & Renovations",
+            "Blue Heron Roofing & Renovations",
             "Charlotte",
             "North Carolina",
-            "(704) 648-7252",
+            "(704) 555-0142",
             "NC",
             "SC"
           ]
@@ -447,13 +448,13 @@
               "estimates"
             ],
             "required_entities": [
-              "Safe Haven Roofing & Renovations",
-              "(704) 648-7252",
+              "Blue Heron Roofing & Renovations",
+              "(704) 555-0142",
               "NC",
               "SC"
             ],
             "questions": [
-              "How do I contact Safe Haven Roofing?",
+              "How do I contact Blue Heron Roofing?",
               "What areas do you serve?",
               "Do you provide free estimates?"
             ],
@@ -493,7 +494,7 @@
         "aeo_geo": {
           "answer_targets": [
             "How do I contact a roofing contractor in Charlotte NC?",
-            "What is Safe Haven Roofing's phone number?"
+            "What is Blue Heron Roofing's phone number?"
           ],
           "schema_requirements": [
             "LocalBusiness",
@@ -503,7 +504,7 @@
         "metadata": {
           "title_requirements": [
             "contact",
-            "Safe Haven Roofing",
+            "Blue Heron Roofing",
             "Charlotte NC",
             "phone number"
           ],
@@ -518,9 +519,9 @@
           "decades of experience"
         ],
         "acceptance_tests": [
-          "Phone number (704) 648-7252 prominently displayed",
+          "Phone number (704) 555-0142 prominently displayed",
           "Service area NC/SC clearly stated",
-          "Business name Safe Haven Roofing & Renovations visible",
+          "Business name Blue Heron Roofing & Renovations visible",
           "Multiple contact methods available"
         ]
       }

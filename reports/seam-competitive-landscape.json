@@ -1,9 +1,10 @@
 {
+  "redaction_note": "The client's name, id and phone number were replaced by an invented client on 2026-12-30. Every digest in this record is the one of the original.",
   "protocol": "l9.website-intelligence",
   "protocol_version": "1.0",
   "artifact_type": "competitive_landscape",
   "artifact_id": "competitive_landscape:57d0f3d541afd258bffa4926e8c9353356230cae904d4b9388d2b2ee6bb6b43e",
-  "client_id": "safehavenrr",
+  "client_id": "blueheronroofing",
   "build_id": "campaign-7-seo-seam-2026-08-17T12-47-33-369Z",
   "producer": {
     "repo": "SEO-Bot",

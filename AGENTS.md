@@ -61,7 +61,9 @@ don't propagate the stale prose.
   and `scripts/validate-interop-parity.mjs` are **owned by Website-Bot** and byte-identical here. Never
   edit them here: merge the change in Website-Bot first. CI refuses a copy that is on no commit of its
   `main` (`scripts/validate-shared-packages.mjs`), and Core's daily binding run opens the pull request
-  that brings a newer one.
+  that brings a newer one. Where Website-Bot cannot be read, CI compares with
+  `contracts/SHARED_PACKAGES_LOCK.json`; run the script with `--write` in every pull request that
+  brings a newer copy.
 - **Decisions:** `adr/` (ADR-0001..0006, all accepted) + `adr/README.md`; `DECISION_LOG.md`.
 - **Do-not-edit / generated:** `drizzle/` migrations + `drizzle/meta/` (regenerate, never hand-edit),
   `dist/` (build output, gitignored), `validation/*.jsonl` (machine evidence).

@@ -32,7 +32,7 @@ async function main() {
   console.log("═══════════════════════════════════════════════════════════\n");
 
   const name = await ask("Business name: ");
-  const domain = await ask("Domain (e.g., safehavenrr.com): ");
+  const domain = await ask("Domain (e.g., blueheron.example): ");
   const industry = await ask("Industry (e.g., roofing, insurance, recycling): ");
   const city = await ask("City: ");
   const state = await ask("State (2-letter): ");

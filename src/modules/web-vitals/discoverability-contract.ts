@@ -10,9 +10,10 @@
  * Website-Bot owns the contract (`contracts/discoverability_check_contract.json`,
  * schema `l9.discoverability-check-contract/v1`): check ids, requirements, the
  * crawler set, JSON-LD types and thresholds. SEO-Bot owns only the check logic
- * per id and never keeps a private copy of the rules at runtime. The loader
- * reads the contract from configuration and validates it. Every defect
- * (unconfigured, unreachable, unparseable, wrong schema id, unsupported
+ * per id. The rules themselves are Website-Bot's file, byte for byte: shipped
+ * beside this module and held to its digest (ADR-0020 amendment 3), or read from
+ * the configured URL or path. The loader validates it either way. Every defect
+ * (unconfigured, unreachable, altered, unparseable, wrong schema id, unsupported
  * version, schema-invalid, or missing a check this verifier implements) raises
  * `DiscoverabilityContractUnavailableError`: the verifier fails closed.
  *
@@ -25,7 +26,9 @@
  * never a silent not-run (campaign 10, contract 1.2.0 adoption).
  */
 
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { guardedFetch, type HostLookup, hostSet } from "../../services/outbound-guard.js";
 import {
@@ -35,6 +38,20 @@ import {
 } from "./transport-checks.js";
 
 export const CONTRACT_SCHEMA_ID = "l9.discoverability-check-contract/v1";
+
+/** The value of DISCOVERABILITY_CONTRACT_SOURCE that names the contract shipped with this build. */
+export const BUNDLED_CONTRACT_SOURCE = "bundled";
+/**
+ * Website-Bot's file, unchanged. To move to a newer one, copy it from a commit of Website-Bot's
+ * main and change `commit` and `sha256` with it; never edit the copy.
+ */
+export const BUNDLED_CONTRACT = {
+  file: new URL("./discoverability_check_contract.json", import.meta.url),
+  repository: "Quantum-L9/Website-Bot",
+  path: "contracts/discoverability_check_contract.json",
+  commit: "9a7958e56793643ba903ebaa3fa9e4decf5baf6e",
+  sha256: "0157fb20309979c6003ca39a9be96874bd816e2eb30e14608666fb9c469f28cc",
+} as const;
 /**
  * The contract versions this verifier implements, exactly. 1.0.0 is refused:
  * its `protected.kept` let noindex count as access protection, which operator
@@ -312,6 +329,18 @@ export function parseDiscoverabilityContract(
 }
 
 async function readSource(source: string, deps: ContractLoaderDeps): Promise<string> {
+  const readImpl = deps.readFileImpl ?? ((p: string) => readFile(p, "utf8"));
+  if (source === BUNDLED_CONTRACT_SOURCE) {
+    const raw = await readImpl(fileURLToPath(BUNDLED_CONTRACT.file));
+    const found = createHash("sha256").update(raw).digest("hex");
+    if (found !== BUNDLED_CONTRACT.sha256) {
+      throw new DiscoverabilityContractUnavailableError(
+        source,
+        `the shipped file has SHA-256 ${found}, not ${BUNDLED_CONTRACT.sha256}`,
+      );
+    }
+    return raw;
+  }
   if (source.startsWith("https://")) {
     // The configured source host is the only destination; redirects are not followed.
     const response = await guardedFetch(
@@ -330,18 +359,17 @@ async function readSource(source: string, deps: ContractLoaderDeps): Promise<str
   }
   if (source.startsWith("file://") || source.startsWith("/")) {
     const path = source.startsWith("file://") ? new URL(source).pathname : source;
-    const readImpl = deps.readFileImpl ?? ((p: string) => readFile(p, "utf8"));
     return readImpl(path);
   }
   throw new DiscoverabilityContractUnavailableError(
     source,
-    "source must be an https:// URL or an absolute file path",
+    `source must be "${BUNDLED_CONTRACT_SOURCE}", an https:// URL or an absolute file path`,
   );
 }
 
 /**
- * Loads the contract from `source` (DISCOVERABILITY_CONTRACT_SOURCE). An https
- * source should be pinned to a Website-Bot commit, not a branch.
+ * Loads the contract from `source` (DISCOVERABILITY_CONTRACT_SOURCE). `bundled` needs no
+ * network. An https source should be pinned to a Website-Bot commit, not a branch.
  */
 export async function loadDiscoverabilityContract(
   source: string | undefined,

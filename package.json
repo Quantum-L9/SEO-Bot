@@ -5,7 +5,7 @@
   "description": "L9 Autonomous SEO Maintenance Bot with persistent router budgets and governed Graphiti memory",
   "main": "dist/index.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && cp src/modules/web-vitals/discoverability_check_contract.json dist/modules/web-vitals/",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "lint": "biome check .",

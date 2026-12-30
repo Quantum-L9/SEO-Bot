@@ -113,3 +113,11 @@ Website-Bot's shared contract carries the transport ids since 1.2.0 and sets the
 - **1.3.0 changes one check.** `transport.hsts` fails when the origin root's https response has no `Strict-Transport-Security` header, has one without a valid `max-age`, or has a `max-age` below 31536000 seconds. Under 1.2.0 an absent header stays an info advisory and a short `max-age` is not reported. The standalone transport run (contract 1.1.0, or none loaded) also stays record-only.
 - **Transport failures gate submission from 1.2.0 on.** This supersedes the last bullet of amendment 1 for a contract that declares transport ids: they are contract checks, so a failure sets the report's `status` to `fail`, and `status` gates search submission. Under 1.3.0 that includes missing or short HSTS.
 - **Earlier text this supersedes.** Decision 2 says any 1.x version from 1.1 loads, and that an unimplemented check is reported `not_run`. The loader accepts only the three versions above, and refuses a contract with a check it cannot map. The transport ids that the open questions call proposed are part of the contract since 1.2.0.
+
+## Amendment 3 (2026-12-30): the contract ships with SEO-Bot
+
+SEO-Bot must keep working when Website-Bot's repository is private. The live service read the contract from `raw.githubusercontent.com`, which answers only for a public repository.
+
+- **`DISCOVERABILITY_CONTRACT_SOURCE=bundled`** reads the copy in this build. Production uses it. It is Website-Bot's file byte for byte, `src/modules/web-vitals/discoverability_check_contract.json`, and `BUNDLED_CONTRACT` names its commit and SHA-256. The loader compares the digest at every read and fails closed on a difference.
+- **What it supersedes.** Decision 2 says the contract is "consumed and never copied" and calls the vendored copy a test fixture only. Website-Bot still owns every rule; SEO-Bot never edits the copy. An https URL or an absolute path still works, and an unset source still fails closed.
+- **What does not change.** The same version (1.3.0) from the same commit, the same validation and the same checks. A newer contract took a change of the pinned URL before; it takes the new file and its digest now, in one pull request.
