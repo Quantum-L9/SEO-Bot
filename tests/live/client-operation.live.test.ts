@@ -60,11 +60,16 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
 
   it("starts the paid lookups with search terms, and stops them with none", async () => {
     expect((await row()).config).toMatchObject({ targetKeywords: [] });
-    const set = (priority: string, terms: string) =>
-      run(["target-keywords", DOMAIN, priority, terms]);
+    const set = (priority: string, terms: string, confirm = "yes") =>
+      run(["target-keywords", DOMAIN, priority, terms, confirm]);
 
     await run(["search-performance", DOMAIN, "on", "current"]);
     const before = (await row()).config as Record<string, unknown>;
+    const preview = await set("high", "crm consulting, revops agency", "no");
+    expect(preview).toMatch(/^PREVIEW, nothing changed\. .*2 terms, priority high/);
+    expect(preview).toMatch(/Cost at most: 0\.01 USD a day, .* Limits in force for this site: /);
+    expect((await row()).config).toEqual(before);
+
     expect(await set("high", "CRM  Consulting, revops agency,crm consulting")).toContain("2 terms");
     expect((await row()).config).toEqual({
       ...before,
@@ -73,14 +78,14 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
         { keyword: "revops agency", priority: "high" },
       ],
     });
-    expect(await set("medium", "none")).toContain("paid lookups are off");
+    expect(await set("medium", "none", "no")).toContain("paid lookups are off");
     expect((await row()).config).toEqual(before);
   });
 
   it("refuses terms it cannot use, or that are not the operator's to set, and writes nothing", async () => {
     const before = await row();
     const set = (domain: string, priority: string, terms: string) =>
-      run(["target-keywords", domain, priority, terms]);
+      run(["target-keywords", domain, priority, terms, "yes"]);
     await expect(set(DOMAIN, "urgent", "crm")).rejects.toThrow("usage:");
     await expect(set(DOMAIN, "high", "crm,,revops")).rejects.toThrow("usage:");
     await expect(set(`none.${SUFFIX}`, "high", "crm")).rejects.toThrow("is not a client");
@@ -150,7 +155,7 @@ describe("the deployment contract's operations", () => {
       `${program} add, {parameter: domain}, {parameter: name}, {parameter: industry}]`,
     );
     expect(contract).toContain(
-      `${program} target-keywords, {parameter: domain}, {parameter: priority}, {parameter: terms}]`,
+      `${program} target-keywords, {parameter: domain}, {parameter: priority}, {parameter: terms}, {parameter: confirm}]`,
     );
     expect(contract).toContain(
       `${program} search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]`,

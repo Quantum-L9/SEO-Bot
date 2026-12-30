@@ -31,12 +31,12 @@ The script above is not in the released image. On C2, dispatch [Release Operatio
 | `operation` | `parameters` |
 | --- | --- |
 | `client-add` | `{"domain": "example.com", "name": "Example", "industry": "consulting"}` |
-| `target-keywords` | `{"domain": "example.com", "priority": "high", "terms": "crm consulting, revops agency"}` |
+| `target-keywords` | `{"domain": "example.com", "priority": "high", "terms": "crm consulting, revops agency", "confirm": "no"}` |
 | `search-performance` | `{"domain": "example.com", "state": "on", "property": "sc-domain:example.com"}` |
 | `advertising` | `{"domain": "example.com", "state": "on", "tenant_ref": "example"}` |
 
 - `client-add` is for a site that Website-Bot has not released. A handoff adds its own client. An added client costs nothing: it has no search terms, so only the free jobs run for it.
-- `target-keywords` starts the paid lookups, from the next scheduled run and inside the spend limits. The list replaces the one before it, and `none` stops them. `critical` and `high` terms also get the weekly competitor analysis. A site that Website-Bot has released is refused, because its terms come with the handoff.
+- `target-keywords` starts the paid lookups, from the next scheduled run and inside the spend limits. Without `"confirm": "yes"` it changes nothing and prints the terms, what they cost at most by day and month, and the limits. `none` needs no confirmation. The list replaces the one before it, and `none` stops them. `critical` and `high` terms also get the weekly competitor analysis. A site that Website-Bot has released is refused, because its terms come with the handoff.
 - `property` is the name Search Console shows: `sc-domain:example.com` for a domain property, `https://www.example.com/` for a URL prefix. `current` keeps the stored one.
 - The daily job runs at 11:00 New York time. It needs `GOOGLE_SERVICE_ACCOUNT_JSON`, and that account must be a user of the property.
 - `advertising` lets Advertising-Bot ask about this client under the name `tenant_ref`, and deliver paid results for it. One name is one client. See [docs/api/advertising.md](docs/api/advertising.md).

@@ -28,6 +28,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
+import { NO_SEARCH_TERMS, nothingToDo } from "../../core/nothing-to-do.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { failuresForKeyword, loadEarlierFailures } from "../../intelligence/earlier-failures.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
@@ -286,7 +287,7 @@ async function checkRankings(job: Job): Promise<void> {
 
   const keywords: TargetKeyword[] = clientConfig?.targetKeywords || [];
   if (keywords.length === 0) {
-    logger.info({ clientId, clientDomain }, "Client has no search terms; no ranking checked");
+    nothingToDo(logger, job, NO_SEARCH_TERMS);
     return;
   }
   const markets = marketsOrFail(clientConfig);
@@ -538,6 +539,7 @@ async function analyzeCompetitors(job: Job): Promise<void> {
     );
   }
 
+  if (targetKeywords.length === 0) nothingToDo(logger, job, NO_SEARCH_TERMS);
   if (selected.length === 0) return;
 
   // The primary market only: a gap costs a SERP, two pages and two backlink
@@ -592,7 +594,7 @@ async function generateSurpassPlan(job: Job): Promise<void> {
     .limit(3); // Only top 3 keywords per week
 
   if (!pendingGaps.length) {
-    logger.info({ clientDomain }, "No pending gap analyses — skipping surpass plan");
+    nothingToDo(logger, job, "no competitor analysis waits for a plan");
     return;
   }
 

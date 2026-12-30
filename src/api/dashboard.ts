@@ -230,6 +230,7 @@ export async function registerDashboard(app: FastifyInstance): Promise<void> {
         return {
           ...client,
           healthRating: vitals?.rating ?? "not_assessed",
+          lookedUp: hasSearchTerms(client.config),
           avgPosition: latestRanking?.avgPos ? Math.round(latestRanking.avgPos * 10) / 10 : null,
           pendingApprovals: clientPending[0]?.count || 0,
         };
@@ -623,6 +624,7 @@ interface DashboardClientRow {
   city?: string | null;
   state?: string | null;
   avgPosition?: number | null;
+  lookedUp: boolean;
   healthRating: string;
   pendingApprovals: number;
 }
@@ -666,6 +668,12 @@ interface DashboardOptionRow {
   confidence?: number;
 }
 
+/** Without a search term no ranking, competitor or citation is ever looked up. */
+function hasSearchTerms(config: unknown): boolean {
+  const terms = (config as { targetKeywords?: unknown } | null)?.targetKeywords;
+  return Array.isArray(terms) && terms.length > 0;
+}
+
 function renderPortfolio(
   clients: DashboardClientRow[],
   pendingCount: number,
@@ -695,7 +703,7 @@ function renderPortfolio(
       <td><a href="/dashboard/${encodeURIComponent(c.id)}" class="btn-view" style="text-decoration: none;">${esc(c.name)}</a></td>
       <td>${esc(c.domain)}</td>
       <td>${esc(c.industry)}</td>
-      <td>${c.avgPosition ? `#${c.avgPosition}` : "—"}</td>
+      <td>${c.lookedUp ? (c.avgPosition ? `#${c.avgPosition}` : "—") : "not looked up: no search terms"}</td>
       <td><span class="badge badge-${healthBadgeClass(c.healthRating)}">${esc(c.healthRating)}</span></td>
       <td>${c.pendingApprovals > 0 ? `<span class="badge badge-pending">${esc(c.pendingApprovals)} pending</span>` : "—"}</td>
     </tr>

@@ -34,6 +34,7 @@ import { and, asc, count, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-
 import { getConfig } from "../../core/config.js";
 import { getDb, schema } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
+import { nothingToDo } from "../../core/nothing-to-do.js";
 import { paidCallsOff } from "../../core/paid-calls.js";
 import type { Scheduler } from "../../core/scheduler.js";
 import { extractJson, generateText } from "../../llm/module-calls.js";
@@ -312,10 +313,7 @@ async function competitorCandidates(job: Job, site: ClientSite): Promise<Backlin
     .filter((domain) => !isHostOf(domain, site.hosts))
     .slice(0, COMPETITORS_PER_RUN);
   if (competitors.length === 0) {
-    logger.info(
-      { clientDomain: site.host },
-      "No competitor data yet — skipping prospect discovery",
-    );
+    nothingToDo(logger, job, "no competitor was seen in a ranking yet");
     return [];
   }
 
@@ -618,7 +616,7 @@ async function processOutreach(job: Job): Promise<void> {
 
   const claimed = await claimProspects(clientId, clientConfig);
   if (claimed.length === 0) {
-    logger.info({ clientDomain }, "No new drafts: none is ready, or the week's are prepared");
+    nothingToDo(logger, job, "no prospect is ready, or the week's drafts are prepared");
     return;
   }
   const { linkProspects } = schema;

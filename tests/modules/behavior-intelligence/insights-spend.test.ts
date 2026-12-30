@@ -100,7 +100,7 @@ async function week(): Promise<void> {
   }
 }
 const namesSetting = () =>
-  state.info.mock.calls.filter(([, message]) => String(message).includes(SETTING)).length;
+  state.info.mock.calls.filter((line) => JSON.stringify(line).includes(SETTING)).length;
 
 beforeEach(() => {
   state.config = {
