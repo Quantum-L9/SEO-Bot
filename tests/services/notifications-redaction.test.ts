@@ -9,13 +9,12 @@ import { withProps } from "../support/with-props.js";
 
 const logged = vi.hoisted(() => [] as Array<{ obj: unknown; msg?: string }>);
 const post = vi.hoisted(() => vi.fn());
-const settings = vi.hoisted(
-  () =>
-    ({ TELEGRAM_BOT_TOKEN: "123456:AA-secret_token", TELEGRAM_CHAT_ID: "42" }) as Record<
-      string,
-      string | undefined
-    >,
-);
+const config = vi.hoisted(() => ({
+  settings: { TELEGRAM_BOT_TOKEN: "123456:AA-secret_token", TELEGRAM_CHAT_ID: "42" } as Record<
+    string,
+    string
+  >,
+}));
 
 vi.mock("../../src/core/logger.js", () => {
   const record = (obj: unknown, msg?: string) => logged.push({ obj, msg });
@@ -24,7 +23,7 @@ vi.mock("../../src/core/logger.js", () => {
   };
 });
 vi.mock("../../src/core/config.js", () => ({
-  getConfig: () => settings,
+  getConfig: () => config.settings,
 }));
 vi.mock("axios", () => ({ default: { post } }));
 
@@ -62,8 +61,7 @@ describe("an alert that reaches nobody", () => {
   ])("is logged as that, not as sent: %s", async (_what, set) => {
     logged.length = 0;
     post.mockClear();
-    for (const name of Object.keys(settings)) delete settings[name];
-    Object.assign(settings, set);
+    config.settings = set as Record<string, string>;
 
     await new NotificationService().sendAlert({
       title: "Rank Drop",
