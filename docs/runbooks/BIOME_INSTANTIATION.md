@@ -13,7 +13,7 @@ Reference implementation already live in Website-Bot (`biome_default`, plugin
 Biome is the **only** JS/TS/JSON formatter and linter:
 
 1. Real-time diagnostics + format/fix on save in Cursor (faster local pushes).
-2. CI scan via the l9-ci-sdk reusable workflow (advisory, then blocking).
+2. CI scan in Core's organization check (blocking).
 3. ESLint is removed so there is not a second owner.
 
 ## Already in this branch
@@ -26,7 +26,6 @@ Biome is the **only** JS/TS/JSON formatter and linter:
 | `.vscode/extensions.json` | Recommends `biomejs.biome` |
 | `.vscode/settings.json` | Biome default formatter + `source.fixAll.biome` / organize imports on save |
 | `package.json` | `@biomejs/biome@2.5.8`; `lint` / `lint:fix` |
-| `.github/workflows/l9-lint-test.yml` | SDK-owned `biome` job, `enforce-biome: false` |
 | `.github/workflows/ci.yml` | No longer runs ESLint as a second lint owner |
 
 `eslint.config.js` and the ESLint npm deps are **intentionally left**. Remove
@@ -103,18 +102,12 @@ In the Cursor-Governance clone:
 Until step 4 merges, rely on the committed `.vscode/settings.json` in this repo
 and do not let the installer rewrite it back to ESLint.
 
-## Step 5 — flip CI to blocking
+## Step 5 — CI is blocking (done)
 
-Only after `npx biome check .` exits 0 on `main` (or on a dedicated format PR
-that lands first):
-
-```yaml
-# .github/workflows/l9-lint-test.yml — biome job with:
-enforce-biome: true
-```
-
-Optional: add `npm run lint` to `.github/workflows/ci.yml` as a local-equivalent
-gate. Do not reintroduce an `eslint` step.
+Core's organization check runs Biome and blocks: `Scanners (central Core)` on the
+changed files, `Analyze (central Core)` on the whole tree with `make check`. The
+SDK's own Biome workflow is retired; do not call it again. Do not reintroduce an
+`eslint` step.
 
 ## Step 6 — remove ESLint (second owner)
 
@@ -132,14 +125,12 @@ After step 5, or in the same follow-up if the tree is already clean:
 - `biomejs.biome` is installed and unused-variable diagnostics appear without a
   terminal command.
 - Save formats and organizes imports via Biome.
-- `l9-lint-test` job `Biome (format + lint) — SDK-owned` is present.
-- `enforce-biome` is `true` only after a clean `biome check .`.
+- `Scanners (central Core)` reports Biome as applicable and passed.
 - `SEO-Bot` is absent from Cursor-Governance `eslint_owned_repos`.
 - `eslint.config.js` is gone and no `npm run lint` path invokes ESLint.
 
 ## Do not
 
-- Flip `enforce-biome: true` while the baseline scan is dirty.
 - Mass-apply `biome check --write .` inside an unrelated feature PR.
 - Hardcode secrets, PATs, or formatter settings that point at a local
   Website-Bot path.

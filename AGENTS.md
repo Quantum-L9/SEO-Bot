@@ -81,15 +81,14 @@ don't propagate the stale prose.
 | DB migrate | `npm run migrate` / `verify:db` (`--check`) | Mutates the DB — treat as stateful (§9). |
 | Dev | `npm run dev` | `tsx watch` |
 | Lint | `npm run lint` | `biome check .` — JS/TS/JSON owner. `lint:fix` writes. |
-| Lint (CI) | `.github/workflows/l9-lint-test.yml` job `biome` | Advisory until `enforce-biome: true`. |
+| Lint (CI) | Core's organization check | **Blocking.** `Scanners (central Core)` runs Biome on the changed files, `Analyze (central Core)` the whole tree with `make check`. |
 
 - **Private-dep auth:** `@quantum-l9/*` is `file:` / public git. Do not paste
   `NODE_AUTH_TOKEN`. `scripts/ensure-npm-auth.sh` is leftover Packages tooling.
 - **Lint/format:** Biome owns JS/TS/JSON (`biome.json`, `@biomejs/biome@2.5.8`).
   `npm run lint` is `biome check .`. Do not add ESLint or Prettier as a second
-  owner. Finish plugin + blocking CI + ESLint removal via
-  `docs/runbooks/BIOME_INSTANTIATION.md`. Do not claim the CI Biome job is
-  blocking while `enforce-biome` is `false`.
+  owner. Finish plugin + ESLint removal via
+  `docs/runbooks/BIOME_INSTANTIATION.md`.
 
 ## 6. Validation
 
