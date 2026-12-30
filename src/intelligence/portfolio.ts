@@ -28,6 +28,7 @@
 import { sql } from "drizzle-orm";
 import { getDb, schema } from "../core/database/index.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import { BENCHMARK_K_ANONYMITY_FLOOR } from "../reporting/views.js";
 import { asNumber } from "./signal-extractor.js";
 
@@ -151,7 +152,7 @@ export async function runPortfolioBenchmark(
 
     return summary;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = safeErrorMessage(error);
     await db
       .update(schema.intelligenceRuns)
       .set({

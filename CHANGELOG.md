@@ -19,6 +19,7 @@ Every release has a section headed with its version and date. The release runner
 - FAQ and ranking-plan proposals say when the same kind of change was tried before and did not work, and the model that writes a ranking plan is told what failed for the keyword.
 - The deployment names Website-Bot's check contract 1.3.0. Without it every live check of a registered site would have reported a critical finding, and no page could have been verified.
 - The log no longer holds the e-mail address a weekly report was sent to, or was refused for.
+- A failed database query no longer leaves its values in the log, in the job table or in the job queue. The error named every one of them, names, addresses and keys included. It now names the statement and the PostgreSQL error code. E-mail addresses are taken out of every log line.
 - The dashboard shows what all paid calls cost today and this month. It showed the AI calls alone.
 - An alert that reaches nobody, because neither e-mail nor Telegram is set up, is logged as that and no longer as sent. The dashboard says it too.
 

@@ -123,6 +123,7 @@ import {
   StructuredContentShapeError,
 } from "../build-intelligence/structured-content.js";
 import { createModuleLogger } from "../core/logger.js";
+import { safeErrorMessage } from "../core/redact.js";
 import { LlmOutputTruncatedError } from "../services/llm-parse.js";
 import { LlmRunRecorder } from "../services/llm-run-recorder.js";
 import { LlmOutputBudgetExceededError } from "../services/seo-blueprint-output-budget.js";
@@ -1018,7 +1019,7 @@ function classifyProducerError(error: unknown, recorder: LlmRunRecorder): Produc
   }
   const legacy = typedProducerFailure(error);
   if (legacy) return legacy;
-  const message = error instanceof Error ? error.message : String(error);
+  const message = safeErrorMessage(error);
   // The last provider reply was rejected by its validator and the producer
   // failed on it: a schema failure, after the bounded repair when the last
   // attempt was the repair. Read from the attempt receipt, not guessed from

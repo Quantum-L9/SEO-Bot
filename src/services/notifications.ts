@@ -15,7 +15,7 @@ import axios from "axios";
 import nodemailer, { type Transporter } from "nodemailer";
 import { getConfig } from "../core/config.js";
 import { createModuleLogger } from "../core/logger.js";
-import { safeErrorMessage } from "../core/redact.js";
+import { redactForLog, safeErrorMessage } from "../core/redact.js";
 
 const logger = createModuleLogger("notifications");
 
@@ -61,8 +61,10 @@ export class NotificationService {
     }
   }
 
-  async sendAlert(alert: Alert): Promise<void> {
+  async sendAlert(raised: Alert): Promise<void> {
     const config = getConfig();
+    // An alert can quote an error, and it leaves the server.
+    const alert = redactForLog(raised) as Alert;
 
     const about = { title: alert.title, severity: alert.severity, client: alert.clientDomain };
     if (alertChannels().length === 0) {
