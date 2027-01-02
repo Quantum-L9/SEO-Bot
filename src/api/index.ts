@@ -34,6 +34,7 @@ import { registerDashboard } from "./dashboard.js";
 import { registerImprovementProposalRoutes } from "./improvement-proposals.js";
 import { registerReportingRoutes } from "./reporting.js";
 import { registerOutcomeReportRoutes } from "./reports/outcome.js";
+import { registerSearchConsoleConsent } from "./search-console-consent.js";
 import { registerSearchReadinessRoute } from "./search-readiness.js";
 import { registerApiSecurity } from "./security.js";
 
@@ -129,6 +130,7 @@ export async function buildApiServer(): Promise<FastifyInstance> {
   await registerReportingRoutes(app);
   await registerOutcomeReportRoutes(app);
   await registerSearchReadinessRoute(app);
+  await registerSearchConsoleConsent(app);
   await registerAdvertisingRoutes(app);
 
   app.get("/health", async () => {

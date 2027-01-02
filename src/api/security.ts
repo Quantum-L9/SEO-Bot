@@ -21,8 +21,10 @@
  *      - other protected routes    → OPERATOR_API_KEY only (dashboard/operator).
  *
  * Fail-closed: if the surface's own key is unset, its protected routes return
- * 401. Exempt: /health (liveness) and /api/clients/register (authenticated by
- * its own SEO_BOT_API_KEY machine handoff inside the route).
+ * 401. Exempt: /health (liveness), /api/clients/register (authenticated by
+ * its own SEO_BOT_API_KEY machine handoff inside the route) and the address Google
+ * answers a Search Console consent to (authenticated by this server's own signature on
+ * the link, ADR-0030).
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -50,8 +52,11 @@ declare module "fastify" {
   }
 }
 
+/** Where Google answers a Search Console consent (search-console-consent.ts). */
+export const SEARCH_CONSOLE_CONSENT_PATH = "/google/search-console/consent";
+
 /** Routes reachable without operator auth. */
-const AUTH_EXEMPT = ["/health", "/api/clients/register"];
+const AUTH_EXEMPT = ["/health", "/api/clients/register", SEARCH_CONSOLE_CONSENT_PATH];
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_DEFAULT = 120; // requests / IP / minute
@@ -120,6 +125,7 @@ export function isStrictRateLimited(pathname: string): boolean {
   return (
     pathname === "/api/clients/register" ||
     pathname === "/api/reporting/query" ||
+    pathname === SEARCH_CONSOLE_CONSENT_PATH ||
     /^\/api\/clients\/[^/]+\/trigger$/.test(pathname)
   );
 }

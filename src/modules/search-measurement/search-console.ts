@@ -82,6 +82,10 @@ export interface SearchConsoleDeps {
   lookup?: HostLookup;
   readFileImpl?: (path: string) => Promise<string>;
   now?: () => Date;
+  /** Access by a Google user's consent, in place of the service account (google-grant.ts). */
+  authorize?: (
+    send: (url: string, init: RequestInit) => Promise<Response>,
+  ) => Promise<{ authorization: string }>;
 }
 
 const ALLOWED_HOSTS = hostSet([
@@ -89,9 +93,26 @@ const ALLOWED_HOSTS = hostSet([
   new URL(GOOGLE_TOKEN_URL).hostname,
 ]);
 
+/** A request to Search Console or Google's sign-in, and to no other host. */
+export function sendToGoogle(
+  url: string,
+  init: RequestInit,
+  deps: Pick<SearchConsoleDeps, "fetchImpl" | "lookup"> = {},
+): Promise<Response> {
+  return guardedFetch(
+    url,
+    { ...init, redirect: "manual" },
+    { allowedHosts: ALLOWED_HOSTS, fetchImpl: deps.fetchImpl, lookup: deps.lookup },
+  );
+}
+
 const QUOTA_REASON = /(limit|quota)exceeded/i;
 
-function failureOf(status: number, reason: string | null): SearchConsoleFailure {
+/** The API is not switched on in the project of the credential: no other user would help. */
+const API_OFF = "accessNotConfigured";
+
+export function failureOf(status: number, reason: string | null): SearchConsoleFailure {
+  if (reason === API_OFF) return "not_configured";
   if (status === 401) return "unauthorized";
   if (status === 429 || (reason && QUOTA_REASON.test(reason))) return "rate_limited";
   if (status === 403) return "forbidden";
@@ -109,7 +130,7 @@ function isTransient(error: unknown, status: number | undefined): boolean {
 }
 
 /** `error.errors[0].reason`, kept only when it is a bare identifier. */
-async function reasonOf(res: Response): Promise<string | null> {
+export async function reasonOf(res: Response): Promise<string | null> {
   const body = (await res.json().catch(() => null)) as {
     error?: { errors?: Array<{ reason?: unknown }> };
   } | null;
@@ -142,14 +163,11 @@ export class SearchConsoleClient implements SearchConsoleSource {
   ) {}
 
   private send(url: string, init: RequestInit): Promise<Response> {
-    return guardedFetch(
-      url,
-      { ...init, redirect: "manual" },
-      { allowedHosts: ALLOWED_HOSTS, fetchImpl: this.deps.fetchImpl, lookup: this.deps.lookup },
-    );
+    return sendToGoogle(url, init, this.deps);
   }
 
   private async authorize(): Promise<{ authorization: string }> {
+    if (this.deps.authorize) return this.deps.authorize((url, init) => this.send(url, init));
     if (!this.serviceAccountJson?.trim()) {
       throw new SearchConsoleError(
         "not_configured",

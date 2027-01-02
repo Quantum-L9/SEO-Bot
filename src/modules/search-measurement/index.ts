@@ -17,6 +17,7 @@ import { getConfig } from "../../core/config.js";
 import { getDb } from "../../core/database/index.js";
 import { createModuleLogger } from "../../core/logger.js";
 import { bareHost } from "../../services/client-host.js";
+import { getNotificationService } from "../../services/notifications.js";
 import { scheduledDataForSeo } from "../../services/scheduled-dataforseo.js";
 import { capabilityGate } from "../web-vitals/discoverability-job.js";
 import {
@@ -25,6 +26,7 @@ import {
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
 } from "./client-config.js";
+import { type GrantStore, oauthClientOf, renewAccess, watchConsent } from "./google-grant.js";
 import { type HostClaim, verifyPropertyOwnership } from "./property-ownership.js";
 import { type BacklinkSource, snapshotReferringDomains } from "./referring-domains.js";
 import {
@@ -34,6 +36,7 @@ import {
   syncSearchConsolePerformance,
 } from "./search-console.js";
 import {
+  DrizzleGrantStore,
   DrizzleReferringDomainStore,
   DrizzleSearchConsoleStore,
   type ReferringDomainStore,
@@ -46,6 +49,45 @@ export const PULL_SEARCH_CONSOLE_JOB = "serp:pull-search-console";
 export const SNAPSHOT_REFERRING_DOMAINS_JOB = "links:snapshot-referring-domains";
 
 type MeasurementJob = Pick<Job, "data">;
+
+/**
+ * Search Console for one client: with the consent stored for it, else with the service
+ * account. A consent that no longer works is never replaced by the service account.
+ */
+export async function searchConsoleSource(
+  client: { id: string; domain: string },
+  deps: { grants?: GrantStore; fetchImpl?: typeof fetch; now?: () => Date } = {},
+): Promise<SearchConsoleSource> {
+  const config = getConfig();
+  const grants = deps.grants ?? new DrizzleGrantStore(getDb());
+  const grant = await grants.find(client.id);
+  const { fetchImpl, now = () => new Date() } = deps;
+  if (!grant) return new SearchConsoleClient(config.GOOGLE_SERVICE_ACCOUNT_JSON, { fetchImpl });
+  const oauth = oauthClientOf(config);
+  if (!oauth)
+    throw new SearchConsoleError(
+      "not_configured",
+      "a consent is stored, but GOOGLE_OAUTH_CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL are not all set and usable",
+    );
+  const source = new SearchConsoleClient(undefined, {
+    fetchImpl,
+    authorize: (send) => renewAccess(oauth, client.id, grant, send),
+  });
+  return watchConsent(source, {
+    clientId: client.id,
+    grant,
+    store: grants,
+    now,
+    alert: (reason) =>
+      getNotificationService().sendAlert({
+        title: "Search Console needs a new consent",
+        message: `No new search data arrives for this client. ${reason}. Run the operation search-console-link for it and open the link as a Google user who can see the property.`,
+        severity: "critical",
+        clientDomain: client.domain,
+        module: "search-measurement",
+      }),
+  });
+}
 
 export async function pullSearchConsole(
   job: MeasurementJob,
@@ -77,7 +119,7 @@ export async function pullSearchConsole(
   const result = await syncSearchConsolePerformance({
     clientId,
     property,
-    source: deps.source ?? new SearchConsoleClient(getConfig().GOOGLE_SERVICE_ACCOUNT_JSON),
+    source: deps.source ?? (await searchConsoleSource({ id: clientId, domain: clientDomain })),
     store: deps.store ?? new DrizzleSearchConsoleStore(getDb()),
     now: (deps.now ?? (() => new Date()))(),
   });

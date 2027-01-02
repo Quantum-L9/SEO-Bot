@@ -58,6 +58,7 @@ This directory contains the canonical Architecture Decision Records for the L9 S
 
 > ADR-0028 (accepted 2026-12-25): [findings from search and behavior](ADR-0028-growth-findings-and-their-limits.md)
 > ADR-0029 (accepted 2026-12-27): [Advertising-Bot asks and reports through two contracts](ADR-0029-advertising-bot-asks-and-reports-through-two-contracts.md)
+> ADR-0030 (accepted 2027-01-02): [Search Console is read by a user's consent](ADR-0030-search-console-is-read-by-consent.md)
 > compare a client with itself, and a verdict is withheld while another explanation stands.
 
 > ADR-0025 (accepted 2026-12-24): findings about a declared place propose better

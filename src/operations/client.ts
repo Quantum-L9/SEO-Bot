@@ -12,6 +12,7 @@
  *   node dist/operations/client.js add <domain> <name> <industry>
  *   node dist/operations/client.js target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes>
  *   node dist/operations/client.js search-performance <domain> <on|off> <property|current>
+ *   node dist/operations/client.js search-console-link <domain>
  *   node dist/operations/client.js advertising <domain> <on|off> <tenant_ref>
  *
  * `add` is for a site that Website-Bot has not released; a later handoff for the
@@ -30,15 +31,21 @@ import { loadConfig } from "../core/config.js";
 import { closeDb, getDb, schema } from "../core/database/index.js";
 import { safeErrorMessage } from "../core/redact.js";
 import {
+  measurementEnabled,
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
 } from "../modules/search-measurement/client-config.js";
+import {
+  consentUrl,
+  LINK_DAYS,
+  oauthClientOf,
+} from "../modules/search-measurement/google-grant.js";
 import { verifyPropertyOwnership } from "../modules/search-measurement/property-ownership.js";
 import { bareHost } from "../services/client-host.js";
 import { lookupCost } from "../services/lookup-cost.js";
 
 const USAGE =
-  "usage: client.js add <domain> <name> <industry> | target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
+  "usage: client.js add <domain> <name> <industry> | target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes> | search-performance <domain> <on|off> <property|current> | search-console-link <domain> | advertising <domain> <on|off> <tenant_ref>";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -181,6 +188,32 @@ export async function setSearchPerformance(
 }
 
 /**
+ * The link at which the operator lets SEO-Bot read one client's Search Console. Changes
+ * nothing. It is no secret: it connects this client only, and only with a Google user who
+ * can see the client's property (google-grant.ts).
+ */
+export async function searchConsoleLink(domain: string, now = new Date()): Promise<string> {
+  const host = hostOf(domain);
+  const oauth = oauthClientOf(loadConfig());
+  if (!oauth)
+    throw new Error(
+      "GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET and GOOGLE_OAUTH_REDIRECT_URL are not all set and usable",
+    );
+  const [client] = await getDb()
+    .select()
+    .from(schema.clients)
+    .where(eq(schema.clients.domain, host))
+    .limit(1);
+  if (client?.active !== true) throw new Error(`${host} is not an active client`);
+  if (!measurementEnabled(client.config, SEARCH_PERFORMANCE_CAPABILITY))
+    throw new Error(`search performance is off for ${host}; turn it on first`);
+  const property = searchConsoleProperty(client.domain, client.config);
+  const ownership = await verifyPropertyOwnership(property, client);
+  if (!ownership.owned) throw new Error(`Search Console property refused: ${ownership.reason}`);
+  return `Open once within ${LINK_DAYS} days, as a Google user who can see ${property}: ${consentUrl(oauth, client.id, now)}`;
+}
+
+/**
  * Open one client to Advertising-Bot under the tenant name that service uses, or close it.
  * `off` names the tenant too, so that a mistyped domain closes nothing.
  */
@@ -226,11 +259,13 @@ export async function setAdvertisingTenant(
 
 export async function run(args: readonly string[]): Promise<string> {
   const [command, ...rest] = args;
-  if (rest.length !== (command === "target-keywords" ? 4 : 3)) throw new Error(USAGE);
+  const expected = command === "target-keywords" ? 4 : command === "search-console-link" ? 1 : 3;
+  if (rest.length !== expected) throw new Error(USAGE);
   const [domain, second, third, fourth] = rest;
   if (command === "add") return addClient(domain, second, third);
   if (command === "target-keywords") return setTargetKeywords(domain, second, third, fourth);
   if (command === "search-performance") return setSearchPerformance(domain, second, third);
+  if (command === "search-console-link") return searchConsoleLink(domain);
   if (command === "advertising") return setAdvertisingTenant(domain, second, third);
   throw new Error(USAGE);
 }
