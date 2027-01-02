@@ -257,13 +257,20 @@ nothing for a client whose switch in `clients.config.discoverability.capabilitie
 
 Search Console:
 
-- Auth is `GOOGLE_SERVICE_ACCOUNT_JSON` with the read-only scope. Add the service account's
-  e-mail as a user of the property (restricted is enough).
+- Access is the consent of one Google user per client, for `webmasters.readonly` only
+  ([ADR-0030](../../adr/ADR-0030-search-console-is-read-by-consent.md)). The operation
+  `search-console-link` prints the link. Google answers to `GET /google/search-console/consent`,
+  which keeps the consent only when its user can see the client's property, and then queues the
+  first run. The refresh token is stored sealed, per client, in `search_console_grants`.
+- When Google will not renew a consent, the job fails with `unauthorized` and one alert is sent. A
+  new link repairs it.
+- A client without a consent is read with `GOOGLE_SERVICE_ACCOUNT_JSON`, if the service account is
+  a user of the property.
 - The property is `discoverability.search_console_property`, else the site spec's, else
   `https://<origin>/`. For a domain property set `sc-domain:<domain>`.
 - The property's host must be the client's domain, its `www.` form or an alias its site spec
   declares, compared whole. Anything else fails the job with `property_refused` before Google is
-  called, because one service account can read every client's property. An alias that is another
+  called, because one Google user or service account can see several clients' properties. An alias that is another
   registered client's domain is refused too.
 - Only finalized data is stored, 2-3 days late. Each run looks back 28 days and fetches only
   the days not stored yet, so a late or failed day is picked up by a later run. A day without
@@ -280,8 +287,8 @@ Referring domains:
   otherwise it may be a reply without data. A failed task stores nothing. A missing backlink
   count is stored as null.
 
-To activate Search Console for a client: set `search_performance` to `true` on the client, with
-`GOOGLE_SERVICE_ACCOUNT_JSON` set and the account a user of the property. To activate the paid
+To activate Search Console for a client: run the operation `search-performance` with the client's
+property, then `search-console-link`, and open the link. To activate the paid
 snapshot: set `referring_domains` on the client, then set `enabled: true` on the job and deploy.
 
 The stored days also feed three findings of the intelligence plane and the measurement of their

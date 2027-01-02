@@ -105,6 +105,18 @@ const envSchema = z.object({
   PAGESPEED_API_KEY: z.string().min(1),
   GOOGLE_SERVICE_ACCOUNT_JSON: z.string().optional(),
   GOOGLE_SEARCH_CONSOLE_SITE_URL: z.string().optional(),
+  // Reading a client's Search Console with a Google user's consent (ADR-0030): the OAuth
+  // client, and the address of this server that Google answers to.
+  GOOGLE_OAUTH_CLIENT_ID: z.preprocess(blankToUndefined, z.string().min(1).optional()),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.preprocess(blankToUndefined, z.string().min(16).optional()),
+  GOOGLE_OAUTH_REDIRECT_URL: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .url()
+      .refine((value) => isSecureEndpoint(value, true), "must be an https URL")
+      .optional(),
+  ),
 
   // LLM — @quantum-l9/llm-router. Optional at boot: the build path calls
   // DeepSeek directly, so neither key is needed to start the server. A module

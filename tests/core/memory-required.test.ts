@@ -119,7 +119,7 @@ function extractNamedJob(yml: string, jobId: string): string {
     return "";
   }
   const fromJob = yml.slice(start);
-  const nextJob = fromJob.slice(2).search(/^  [A-Za-z0-9_-]+:/m);
+  const nextJob = fromJob.slice(2).search(/^ {2}[A-Za-z0-9_-]+:/m);
   return nextJob < 0 ? fromJob : fromJob.slice(0, nextJob + 2);
 }
 

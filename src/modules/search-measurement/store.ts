@@ -7,12 +7,14 @@
 /** Drizzle stores for the search measurement tables (migration 0007). */
 
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   referringDomainSnapshots,
   searchConsoleDaily,
+  searchConsoleGrants,
 } from "../../core/database/schema-extensions.js";
+import type { GrantStore, SearchConsoleGrant } from "./google-grant.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: any drizzle node-postgres instance, with or without a bound schema
 type Db = NodePgDatabase<any>;
@@ -146,5 +148,45 @@ export class DrizzleReferringDomainStore implements ReferringDomainStore {
 
   async save(snapshot: ReferringDomainSnapshot): Promise<void> {
     await this.db.insert(referringDomainSnapshots).values(snapshot).onConflictDoNothing();
+  }
+}
+
+export class DrizzleGrantStore implements GrantStore {
+  constructor(private readonly db: Db) {}
+
+  async find(clientId: string): Promise<SearchConsoleGrant | null> {
+    const [row] = await this.db
+      .select({
+        sealedRefreshToken: searchConsoleGrants.sealedRefreshToken,
+        refusedAt: searchConsoleGrants.refusedAt,
+      })
+      .from(searchConsoleGrants)
+      .where(eq(searchConsoleGrants.clientId, clientId))
+      .limit(1);
+    return row ?? null;
+  }
+
+  async save(clientId: string, sealedRefreshToken: string, at: Date): Promise<void> {
+    const grant = { sealedRefreshToken, grantedAt: at, renewedAt: null, refusedAt: null };
+    await this.db
+      .insert(searchConsoleGrants)
+      .values({ clientId, ...grant })
+      .onConflictDoUpdate({ target: searchConsoleGrants.clientId, set: grant });
+  }
+
+  async renewed(clientId: string, at: Date): Promise<void> {
+    await this.db
+      .update(searchConsoleGrants)
+      .set({ renewedAt: at, refusedAt: null })
+      .where(eq(searchConsoleGrants.clientId, clientId));
+  }
+
+  async refused(clientId: string, at: Date): Promise<boolean> {
+    const first = await this.db
+      .update(searchConsoleGrants)
+      .set({ refusedAt: at })
+      .where(and(eq(searchConsoleGrants.clientId, clientId), isNull(searchConsoleGrants.refusedAt)))
+      .returning({ clientId: searchConsoleGrants.clientId });
+    return first.length > 0;
   }
 }

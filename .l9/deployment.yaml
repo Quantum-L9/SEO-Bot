@@ -21,7 +21,8 @@ runtime:
   # is a reviewed change to this file. Secrets come from the Infisical project seo-bot:
   # DATABASE_URL, POSTHOG_PERSONAL_API_KEY, DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD,
   # PAGESPEED_API_KEY, DEEPSEEK_API_KEY, SEO_BOT_API_KEY, OPERATOR_API_KEY.
-  # Optional: ADVERTISING_BOT_API_KEY opens /api/advertising/* (ADR-0029).
+  # Optional: ADVERTISING_BOT_API_KEY opens /api/advertising/* (ADR-0029);
+  # GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET read Search Console (ADR-0030).
   environment:
     NODE_ENV: production
     BOT_PORT: "3100"
@@ -30,6 +31,8 @@ runtime:
     TRUST_PROXY: "true"
     REDIS_URL: redis://seo-bot-redis:6379/0
     POSTHOG_API_URL: https://us.posthog.com
+    # Registered with the OAuth client at Google, letter for letter.
+    GOOGLE_OAUTH_REDIRECT_URL: https://seo-bot.quantumaipartners.com/google/search-console/consent
     # The bot has no memory credential of its own. Without this it refuses to start.
     L9_MEMORY_MODE: disabled
     # Spending, locked by the Founder on 2026-12-24: a hard stop of 1 USD per site per day and
@@ -204,6 +207,14 @@ operations:
       domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
       state: {type: string, pattern: "^(on|off)$"}
       property: {type: string, pattern: "^(current|sc-domain:[a-z0-9.-]+|https://[a-z0-9.-]+/)$", default: current}
+    timeout_seconds: 60
+  # Prints the link at which a Google user lets SEO-Bot read this client's Search Console (ADR-0030).
+  search-console-link:
+    description: Print the consent link for one client's Search Console. Changes nothing.
+    changes_data: false
+    command: [node, dist/operations/client.js, search-console-link, {parameter: domain}]
+    parameters:
+      domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
     timeout_seconds: 60
   # Lets Advertising-Bot ask about this client, under the name it uses for it (ADR-0029).
   advertising:

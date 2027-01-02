@@ -314,3 +314,18 @@ export const paidPerformanceSignals = pgTable(
     ),
   }),
 );
+
+/**
+ * The consent of a Google user to read one client's Search Console (ADR-0030). The token is
+ * sealed for this client; the key is not in the database.
+ */
+export const searchConsoleGrants = pgTable("search_console_grants", {
+  clientId: uuid("client_id")
+    .primaryKey()
+    .references(() => clients.id),
+  sealedRefreshToken: text("sealed_refresh_token").notNull(),
+  grantedAt: timestamp("granted_at").notNull(),
+  renewedAt: timestamp("renewed_at"),
+  /** When Google first refused to renew it. */
+  refusedAt: timestamp("refused_at"),
+});

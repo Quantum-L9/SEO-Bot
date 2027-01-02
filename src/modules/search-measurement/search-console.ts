@@ -82,12 +82,29 @@ export interface SearchConsoleDeps {
   lookup?: HostLookup;
   readFileImpl?: (path: string) => Promise<string>;
   now?: () => Date;
+  /** Access by a Google user's consent, in place of the service account (google-grant.ts). */
+  authorize?: (
+    send: (url: string, init: RequestInit) => Promise<Response>,
+  ) => Promise<{ authorization: string }>;
 }
 
 const ALLOWED_HOSTS = hostSet([
   new URL(SEARCH_CONSOLE_API).hostname,
   new URL(GOOGLE_TOKEN_URL).hostname,
 ]);
+
+/** A request to Search Console or Google's sign-in, and to no other host. */
+export function sendToGoogle(
+  url: string,
+  init: RequestInit,
+  deps: Pick<SearchConsoleDeps, "fetchImpl" | "lookup"> = {},
+): Promise<Response> {
+  return guardedFetch(
+    url,
+    { ...init, redirect: "manual" },
+    { allowedHosts: ALLOWED_HOSTS, fetchImpl: deps.fetchImpl, lookup: deps.lookup },
+  );
+}
 
 const QUOTA_REASON = /(limit|quota)exceeded/i;
 
@@ -142,14 +159,11 @@ export class SearchConsoleClient implements SearchConsoleSource {
   ) {}
 
   private send(url: string, init: RequestInit): Promise<Response> {
-    return guardedFetch(
-      url,
-      { ...init, redirect: "manual" },
-      { allowedHosts: ALLOWED_HOSTS, fetchImpl: this.deps.fetchImpl, lookup: this.deps.lookup },
-    );
+    return sendToGoogle(url, init, this.deps);
   }
 
   private async authorize(): Promise<{ authorization: string }> {
+    if (this.deps.authorize) return this.deps.authorize((url, init) => this.send(url, init));
     if (!this.serviceAccountJson?.trim()) {
       throw new SearchConsoleError(
         "not_configured",
