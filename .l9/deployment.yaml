@@ -195,15 +195,18 @@ operations:
       terms: {type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 &'.,-]*$", max_length: 256}
       confirm: {type: string, pattern: "^(no|yes)$", default: "no"}
     timeout_seconds: 60
-  # The daily Search Console job (free, read-only). `current` keeps the property the client has.
+  # The daily Search Console job (free, read-only). `current` keeps what the client has. `reader` is
+  # a user of the client's own Google Workspace domain whose read access is used, where that domain's
+  # administrator has authorized the service account for webmasters.readonly; `none` is the account itself.
   search-performance:
     description: Turn one client's Search Console job on or off.
     changes_data: true
-    command: [node, dist/operations/client.js, search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]
+    command: [node, dist/operations/client.js, search-performance, {parameter: domain}, {parameter: state}, {parameter: property}, {parameter: reader}]
     parameters:
       domain: {type: string, pattern: "^[a-z0-9][a-z0-9.-]*[.][a-z0-9-]+$"}
       state: {type: string, pattern: "^(on|off)$"}
       property: {type: string, pattern: "^(current|sc-domain:[a-z0-9.-]+|https://[a-z0-9.-]+/)$", default: current}
+      reader: {type: string, pattern: "^(current|none|[A-Za-z0-9._+-]+@[a-z0-9.-]+)$", default: current}
     timeout_seconds: 60
   # Lets Advertising-Bot ask about this client, under the name it uses for it (ADR-0029).
   advertising:

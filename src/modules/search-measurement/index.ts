@@ -24,6 +24,7 @@ import {
   REFERRING_DOMAINS_CAPABILITY,
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
+  searchConsoleReader,
 } from "./client-config.js";
 import { type HostClaim, verifyPropertyOwnership } from "./property-ownership.js";
 import { type BacklinkSource, snapshotReferringDomains } from "./referring-domains.js";
@@ -74,10 +75,16 @@ export async function pullSearchConsole(
       `Search Console property refused: ${ownership.reason}`,
     );
   }
+  const access = searchConsoleReader(clientDomain, clientConfig);
+  if ("refused" in access) {
+    throw new SearchConsoleError("property_refused", `Search Console: ${access.refused}`);
+  }
   const result = await syncSearchConsolePerformance({
     clientId,
     property,
-    source: deps.source ?? new SearchConsoleClient(getConfig().GOOGLE_SERVICE_ACCOUNT_JSON),
+    source:
+      deps.source ??
+      new SearchConsoleClient(getConfig().GOOGLE_SERVICE_ACCOUNT_JSON, {}, access.reader),
     store: deps.store ?? new DrizzleSearchConsoleStore(getDb()),
     now: (deps.now ?? (() => new Date()))(),
   });

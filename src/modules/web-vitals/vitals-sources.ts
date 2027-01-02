@@ -69,7 +69,62 @@ export async function readPageSpeed(
   url: string,
   device: "mobile" | "desktop",
 ): Promise<VitalsReading> {
+  return (await readPageSpeedWithField(url, new URL(url).origin, device)).lab;
+}
+
+/** PageSpeed's names for the Chrome UX Report's metrics, and what one unit of ours is in theirs. */
+const FIELD_METRICS = {
+  lcp: ["LARGEST_CONTENTFUL_PAINT_MS", 1],
+  inp: ["INTERACTION_TO_NEXT_PAINT", 1],
+  // An integer: 10 is 0.1 (the limits in the answer's own distributions are 10 and 25).
+  cls: ["CUMULATIVE_LAYOUT_SHIFT_SCORE", 100],
+  fcp: ["FIRST_CONTENTFUL_PAINT_MS", 1],
+  ttfb: ["EXPERIMENTAL_TIME_TO_FIRST_BYTE", 1],
+} as const;
+
+/**
+ * The Chrome UX Report's numbers as PageSpeed's answer carries them: the same 28 days at the
+ * same percentile (developers.google.com/speed/docs/insights/v5/about, read 2027-01-02). The
+ * answer does not say which days, so no window is stated and the reading is of no release.
+ */
+function fieldReading(
+  experience: unknown,
+  scope: VitalsScope,
+  url: string,
+  device: "mobile" | "desktop",
+): VitalsReading {
+  const subject = { source: "crux", scope, url, device, percentile: 75 } as const;
+  const { metrics, origin_fallback: ofTheOrigin } = (experience ?? {}) as {
+    metrics?: Record<string, { percentile?: unknown }>;
+    origin_fallback?: unknown;
+  };
+  const p75 = (name: keyof typeof FIELD_METRICS): number | null => {
+    const [key, unit] = FIELD_METRICS[name];
+    const value = vitalNumber(metrics?.[key]?.percentile);
+    return value === null ? null : value / unit;
+  };
+  const values: VitalValues = {
+    lcp: p75("lcp"),
+    inp: p75("inp"),
+    cls: p75("cls"),
+    fcp: p75("fcp"),
+    ttfb: p75("ttfb"),
+  };
+  // Without enough visits to a page Google answers with the whole site's numbers instead.
+  if ((scope === "page" && ofTheOrigin === true) || !anyValue(values))
+    return withoutValues(subject, "no_data", "too_few_visits");
+  return { ...subject, status: "measured", values, tbt: null, windowStart: null, windowEnd: null };
+}
+
+/** One PageSpeed call: its lab run, and the real visits its answer carries for page and site. */
+export async function readPageSpeedWithField(
+  url: string,
+  origin: string,
+  device: "mobile" | "desktop",
+): Promise<{ lab: VitalsReading; field: VitalsReading[] }> {
   const subject = { source: "psi", scope: "page", url, device, percentile: null } as const;
+  let field: VitalsReading[] = [];
+  const lab = (reading: VitalsReading) => ({ lab: reading, field });
   try {
     const response = await axios.get("https://www.googleapis.com/pagespeedonline/v5/runPagespeed", {
       params: { url, strategy: device, category: "performance" },
@@ -78,10 +133,14 @@ export async function readPageSpeed(
       headers: { "X-Goog-Api-Key": getConfig().PAGESPEED_API_KEY },
       timeout: 90_000,
     });
+    field = [
+      fieldReading(response.data?.loadingExperience, "page", url, device),
+      fieldReading(response.data?.originLoadingExperience, "origin", origin, device),
+    ];
     const result = response.data?.lighthouseResult;
     // Lighthouse reports a page it could not load inside a 200.
     if (result?.runtimeError?.code && result.runtimeError.code !== "NO_ERROR")
-      return withoutValues(subject, "failed", "page_not_loaded");
+      return lab(withoutValues(subject, "failed", "page_not_loaded"));
     const audit = (id: string) => vitalNumber(result?.audits?.[id]?.numericValue);
     const values: VitalValues = {
       lcp: audit("largest-contentful-paint"),
@@ -91,18 +150,18 @@ export async function readPageSpeed(
       fcp: audit("first-contentful-paint"),
       ttfb: audit("server-response-time"),
     };
-    if (!anyValue(values)) return withoutValues(subject, "failed", "no_metrics_in_answer");
-    return {
+    if (!anyValue(values)) return lab(withoutValues(subject, "failed", "no_metrics_in_answer"));
+    return lab({
       ...subject,
       status: "measured",
       values,
       tbt: audit("total-blocking-time"),
       windowStart: null,
       windowEnd: null,
-    };
+    });
   } catch (error: unknown) {
     logger.error({ url, device, error: safeErrorMessage(error) }, "PSI fetch failed");
-    return withoutValues(subject, "failed", failureCode(error));
+    return lab(withoutValues(subject, "failed", failureCode(error)));
   }
 }
 
@@ -116,6 +175,10 @@ function cruxDate(value: unknown, endOfDay: boolean): Date | null {
   const at = Date.UTC(year as number, (month as number) - 1, (day as number) + (endOfDay ? 1 : 0));
   return Number.isNaN(at) ? null : new Date(at);
 }
+
+/** Google refused the key itself: PageSpeed's answer can still carry these numbers. */
+export const cruxRefused = ({ status, statusReason }: VitalsReading): boolean =>
+  status === "failed" && (statusReason === "http_401" || statusReason === "http_403");
 
 export async function readCrux(
   subjectOf: { readonly scope: VitalsScope; readonly url: string },

@@ -166,6 +166,80 @@ describe("what is stored", () => {
     });
   });
 
+  describe("when Google refuses the key for the Chrome UX Report", () => {
+    /** Names and units as the live API sent them on 2027-01-02. */
+    const experience = (lcp: number, more = {}) => ({
+      metrics: {
+        LARGEST_CONTENTFUL_PAINT_MS: { percentile: lcp },
+        INTERACTION_TO_NEXT_PAINT: { percentile: 94 },
+        CUMULATIVE_LAYOUT_SHIFT_SCORE: { percentile: 12 },
+        EXPERIMENTAL_TIME_TO_FIRST_BYTE: { percentile: 2566 },
+      },
+      ...more,
+    });
+    const answer = (page: unknown, origin: unknown) =>
+      state.get.mockResolvedValue({
+        data: { ...LAB.data, loadingExperience: page, originLoadingExperience: origin },
+      });
+    beforeEach(() => void state.post.mockRejectedValue(httpError(403)));
+
+    it("stores the same real visits from PageSpeed's answer, once per page, site and device", async () => {
+      answer(experience(4200), experience(2629));
+      await run();
+      expect(rowsOf("crux").map((r) => [r.scope, r.device, r.status, r.lcp])).toEqual([
+        ["origin", "mobile", "measured", 2629],
+        ["origin", "desktop", "measured", 2629],
+        ["page", "mobile", "measured", 4200],
+        ["page", "desktop", "measured", 4200],
+      ]);
+      expect(rowsOf("crux")[0]).toMatchObject({
+        url: "https://client.example",
+        percentile: 75,
+        inp: 94,
+        cls: 0.12,
+        fcp: null,
+        ttfb: 2566,
+        windowStart: null,
+        releaseContractId: null,
+      });
+      expect(rowsOf("psi")).toHaveLength(2);
+      expect(state.get).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not pass the whole site's numbers off as a page's, and tells no data from failure", async () => {
+      answer(experience(2629, { origin_fallback: true }), experience(2629));
+      await run();
+      const page = rowsOf("crux").filter((r) => r.scope === "page");
+      expect(page).toHaveLength(2);
+      for (const row of page)
+        expect(row).toMatchObject({ status: "no_data", statusReason: "too_few_visits", lcp: null });
+
+      state.inserts = [];
+      answer({ initial_url: "https://client.example/" }, {});
+      await run();
+      expect(rowsOf("crux").every((r) => r.status === "no_data")).toBe(true);
+    });
+
+    it("keeps Google's refusal when PageSpeed did not answer either", async () => {
+      state.get.mockRejectedValue(httpError(500));
+      await run();
+      expect(rowsOf("crux")).toHaveLength(4);
+      for (const row of rowsOf("crux"))
+        expect(row).toMatchObject({ status: "failed", statusReason: "http_403" });
+    });
+  });
+
+  it("does not take PageSpeed's numbers when the report itself answered", async () => {
+    state.get.mockResolvedValue({
+      data: {
+        ...LAB.data,
+        originLoadingExperience: { metrics: { LARGEST_CONTENTFUL_PAINT_MS: { percentile: 9 } } },
+      },
+    });
+    await run();
+    expect(rowsOf("crux").map((r) => r.lcp)).toEqual([2000, 2000, 2000, 2000]);
+  });
+
   it("calls a page Lighthouse could not load failed, not fast", async () => {
     state.get.mockResolvedValue({
       data: { lighthouseResult: { runtimeError: { code: "NO_FCP" }, audits: {} } },

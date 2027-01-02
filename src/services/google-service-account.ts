@@ -10,6 +10,11 @@
  * (search-submission.ts) and search analytics (search-measurement). Each caller
  * passes the narrowest scope its API accepts. No error raised here carries the
  * credential, a path to it, or a token.
+ *
+ * With a `subject` the account acts as that user of a Google Workspace domain. Google
+ * allows it only where the domain's administrator has authorized this account for
+ * exactly the scope asked (domain-wide delegation,
+ * developers.google.com/identity/protocols/oauth2/service-account; read 2027-01-02).
  */
 
 import { createSign } from "node:crypto";
@@ -26,11 +31,18 @@ export interface ServiceAccount {
   private_key: string;
 }
 
-/** Google's token endpoint refused the service account. Names the HTTP status only. */
+/**
+ * Google's token endpoint refused the service account. Names the HTTP status and Google's
+ * own word for it: `unauthorized_client` means that no administrator authorized the account
+ * to act as the user, `invalid_grant` that the key or the user is unknown.
+ */
 export class GoogleTokenExchangeError extends Error {
   readonly code = "GOOGLE_TOKEN_EXCHANGE_FAILED";
-  constructor(readonly httpStatus: number) {
-    super(`token exchange returned HTTP ${httpStatus}`);
+  constructor(
+    readonly httpStatus: number,
+    reason: string | null = null,
+  ) {
+    super(`token exchange returned HTTP ${httpStatus}${reason ? ` (${reason})` : ""}`);
     this.name = "GoogleTokenExchangeError";
   }
 }
@@ -73,11 +85,13 @@ export function signServiceAccountAssertion(
   account: ServiceAccount,
   nowSeconds: number,
   scope: string,
+  subject?: string,
 ): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claims = base64url(
     JSON.stringify({
       iss: account.client_email,
+      ...(subject ? { sub: subject } : {}),
       scope,
       aud: GOOGLE_TOKEN_URL,
       iat: nowSeconds,
@@ -93,6 +107,8 @@ export function signServiceAccountAssertion(
 export async function googleAuthorizationHeader(input: {
   serviceAccountJson: string | undefined;
   scope: string;
+  /** The Workspace user to act as. Absent: the service account itself. */
+  subject?: string;
   now: Date;
   send: (url: string, init: RequestInit) => Promise<Response>;
   readFileImpl?: (path: string) => Promise<string>;
@@ -102,6 +118,7 @@ export async function googleAuthorizationHeader(input: {
     account,
     Math.floor(input.now.getTime() / 1000),
     input.scope,
+    input.subject,
   );
   const res = await input.send(GOOGLE_TOKEN_URL, {
     method: "POST",
@@ -112,7 +129,14 @@ export async function googleAuthorizationHeader(input: {
     }).toString(),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!res.ok) throw new GoogleTokenExchangeError(res.status);
+  if (!res.ok) {
+    const refusal = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    const reason = refusal?.error;
+    throw new GoogleTokenExchangeError(
+      res.status,
+      typeof reason === "string" && /^[a-z_]{1,40}$/.test(reason) ? reason : null,
+    );
+  }
   // A JSON parse error quotes the body it could not read, so it is not passed on.
   const token = (await res.json().catch(() => null)) as { access_token?: unknown } | null;
   if (typeof token?.access_token !== "string")

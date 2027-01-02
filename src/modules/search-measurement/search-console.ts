@@ -139,6 +139,8 @@ export class SearchConsoleClient implements SearchConsoleSource {
   constructor(
     private readonly serviceAccountJson: string | undefined,
     private readonly deps: SearchConsoleDeps = {},
+    /** The Workspace user whose read access is used; null for the service account itself. */
+    private readonly reader: string | null = null,
   ) {}
 
   private send(url: string, init: RequestInit): Promise<Response> {
@@ -160,6 +162,7 @@ export class SearchConsoleClient implements SearchConsoleSource {
       return await googleAuthorizationHeader({
         serviceAccountJson: this.serviceAccountJson,
         scope: SEARCH_CONSOLE_READONLY_SCOPE,
+        ...(this.reader ? { subject: this.reader } : {}),
         now: (this.deps.now ?? (() => new Date()))(),
         send: (url, init) => this.send(url, init),
         readFileImpl: this.deps.readFileImpl,

@@ -41,7 +41,7 @@ import {
 } from "./assessment.js";
 import { registerDiscoverabilityHandlers } from "./discoverability-job.js";
 import { pageUrl, vitalsTarget } from "./vitals-routes.js";
-import { readCrux, readPageSpeed, readRealVisits } from "./vitals-sources.js";
+import { cruxRefused, readCrux, readPageSpeedWithField, readRealVisits } from "./vitals-sources.js";
 
 const logger = createModuleLogger("web-vitals");
 
@@ -232,17 +232,29 @@ async function checkAllSources(job: Job): Promise<void> {
     { scope: "origin", url: target.origin } as const,
     ...target.pages.map((path) => ({ scope: "page", url: pageUrl(target.origin, path) }) as const),
   ];
+  // A key that may not use the Chrome UX Report's own API still gets its numbers with PageSpeed's.
+  const refused: VitalsReading[] = [];
+  const field: VitalsReading[] = [];
   for (const subject of subjects) {
     for (const device of devices) {
-      if (!answered("crux", subject.scope, subject.url, device))
-        await keep([await readCrux(subject, device)]);
+      if (answered("crux", subject.scope, subject.url, device)) continue;
+      const reading = await readCrux(subject, device);
+      if (cruxRefused(reading)) refused.push(reading);
+      else await keep([reading]);
     }
   }
   for (const subject of subjects) {
     if (subject.scope !== "page") continue;
     const wanted = devices.filter((d) => !answered("psi", "page", subject.url, d));
-    await keep(await Promise.all(wanted.map((device) => readPageSpeed(subject.url, device))));
+    const answers = await Promise.all(
+      wanted.map((device) => readPageSpeedWithField(subject.url, target.origin, device)),
+    );
+    await keep(answers.map(({ lab }) => lab));
+    field.push(...answers.flatMap((answer) => answer.field));
   }
+  const sameSubject = (a: VitalsReading) => (b: VitalsReading) =>
+    a.scope === b.scope && a.url === b.url && a.device === b.device;
+  await keep(refused.map((reading) => field.find(sameSubject(reading)) ?? reading));
 
   await alertOnNew(clientDomain ?? client.domain, before, readings);
 

@@ -257,8 +257,15 @@ nothing for a client whose switch in `clients.config.discoverability.capabilitie
 
 Search Console:
 
-- Auth is `GOOGLE_SERVICE_ACCOUNT_JSON` with the read-only scope. Add the service account's
-  e-mail as a user of the property (restricted is enough).
+- Auth is `GOOGLE_SERVICE_ACCOUNT_JSON` with the read-only scope. The access is given in one of two ways:
+  - the service account's e-mail is a user of the property (restricted is enough). Since April 2026
+    Google's form refuses new service accounts with "email not found"; or
+  - where the client's domain is on Google Workspace: its administrator authorizes the service
+    account's client ID for `https://www.googleapis.com/auth/webmasters.readonly` and nothing else
+    (Admin console, API controls, domain-wide delegation), and
+    `discoverability.search_console_reader` names a user of that domain who can see the property.
+    The authorization covers every user of that domain, for reading Search Console only. A user of
+    another domain is refused before Google is called.
 - The property is `discoverability.search_console_property`, else the site spec's, else
   `https://<origin>/`. For a domain property set `sc-domain:<domain>`.
 - The property's host must be the client's domain, its `www.` form or an alias its site spec

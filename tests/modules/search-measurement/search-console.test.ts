@@ -17,7 +17,10 @@ vi.mock("../../../src/core/logger.js", () => ({
   createModuleLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
-import { searchConsoleProperty } from "../../../src/modules/search-measurement/client-config.js";
+import {
+  searchConsoleProperty,
+  searchConsoleReader,
+} from "../../../src/modules/search-measurement/client-config.js";
 import { pullSearchConsole } from "../../../src/modules/search-measurement/index.js";
 import {
   pacificDate,
@@ -299,6 +302,31 @@ describe("serp:pull-search-console per client", () => {
       endDate: "2026-12-22",
       dimension: "date",
     });
+  });
+
+  it("asks nothing when the reading account is not of the client's own domain", async () => {
+    const s = source();
+    const { clientConfig, ...rest } = data({ search_performance: true });
+    const discoverability = {
+      ...clientConfig.discoverability,
+      search_console_reader: "a@other.example",
+    };
+    const job = { ...rest, clientConfig: { discoverability } };
+    await expect(
+      pullSearchConsole({ data: job }, { source: s, store: new MemoryStore() }),
+    ).rejects.toMatchObject({ code: "property_refused" });
+    expect(s.query).not.toHaveBeenCalled();
+  });
+
+  it("takes the reading account from the operator's block only, never from a site spec", () => {
+    const reader = (block: Record<string, unknown>) =>
+      searchConsoleReader("www.Site.example", { discoverability: block });
+    const search_console_reader = "Reports@site.example";
+    expect(reader({ search_console_reader })).toEqual({ reader: search_console_reader });
+    expect(reader({ site_spec: { search_console_reader } })).toEqual({ reader: null });
+    for (const bad of ["a@site.example.evil.example", "a@b@site.example", "site.example", 7])
+      expect(reader({ search_console_reader: bad })).toHaveProperty("refused");
+    expect(searchConsoleReader("site.example", null)).toEqual({ reader: null });
   });
 
   it("takes the operator's property first, then the site spec's, then the origin", () => {
