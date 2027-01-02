@@ -189,7 +189,6 @@ describe.skipIf(skip)("client registration writes on real Postgres", () => {
     // What `search-performance ... on` stores (src/operations/client.ts).
     const discoverability = {
       search_console_property: `sc-domain:${DOMAIN}`,
-      search_console_reader: `reports@${DOMAIN}`,
       capabilities: { search_performance: true },
     };
     await ctx.db.execute(sql`

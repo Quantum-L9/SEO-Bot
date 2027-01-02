@@ -63,7 +63,7 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
     const set = (priority: string, terms: string, confirm = "yes") =>
       run(["target-keywords", DOMAIN, priority, terms, confirm]);
 
-    await run(["search-performance", DOMAIN, "on", "current", "current"]);
+    await run(["search-performance", DOMAIN, "on", "current"]);
     const before = (await row()).config as Record<string, unknown>;
     const preview = await set("high", "roof repair, metal roofing", "no");
     expect(preview).toMatch(/^PREVIEW, nothing changed\. .*2 terms, priority high/);
@@ -108,7 +108,7 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
       .set({ config: { targetKeywords: ["a"], discoverability } })
       .where(eq(clients.domain, DOMAIN));
 
-    await run(["search-performance", DOMAIN, "on", `sc-domain:${DOMAIN}`, "current"]);
+    await run(["search-performance", DOMAIN, "on", `sc-domain:${DOMAIN}`]);
     const { config } = await row();
     expect(config).toEqual({
       targetKeywords: ["a"],
@@ -120,7 +120,7 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
     });
     expect(measurementEnabled(config, SEARCH_PERFORMANCE_CAPABILITY)).toBe(true);
 
-    await run(["search-performance", DOMAIN, "off", "current", "current"]);
+    await run(["search-performance", DOMAIN, "off", "current"]);
     const off = (await row()).config;
     expect(measurementEnabled(off, SEARCH_PERFORMANCE_CAPABILITY)).toBe(false);
     expect(searchConsoleProperty(DOMAIN, off)).toBe(`sc-domain:${DOMAIN}`);
@@ -129,46 +129,21 @@ describe.skipIf(skip)("client operations on real Postgres", () => {
   it("refuses another host's property, an unknown client and an inactive one, and writes nothing", async () => {
     const before = await row();
     const on = (domain: string, property: string) =>
-      run(["search-performance", domain, "on", property, "current"]);
+      run(["search-performance", domain, "on", property]);
     await expect(on(DOMAIN, "https://someone-else.example/")).rejects.toThrow("property refused");
     await expect(on(`none.${SUFFIX}`, "current")).rejects.toThrow("is not a client");
     expect(await row()).toEqual(before);
 
     await ctx.db.update(clients).set({ active: false }).where(eq(clients.domain, DOMAIN));
     await expect(on(DOMAIN, "current")).rejects.toThrow("not an active client");
-    await expect(
-      run(["search-performance", DOMAIN, "off", "current", "current"]),
-    ).resolves.toContain("off");
-  });
-
-  it("reads as a user of the client's own domain only, keeps that user until told otherwise, and never repeats the address", async () => {
-    const reader = `reports@${DOMAIN}`;
-    const set = (state: string, as: string) =>
-      run(["search-performance", DOMAIN, state, `sc-domain:${DOMAIN}`, as]);
-    const stored = async () =>
-      ((await row()).config as { discoverability: Record<string, unknown> }).discoverability;
-    await ctx.db.update(clients).set({ config: {} }).where(eq(clients.domain, DOMAIN));
-
-    const answer = await set("on", reader);
-    expect(answer).toContain("read as a user of its domain");
-    expect(answer).not.toContain(reader);
-    await set("off", "current");
-    expect(await stored()).toMatchObject({ search_console_reader: reader });
-
-    const before = await row();
-    for (const other of ["reports@someone-else.example", `reports@sub.${DOMAIN}`, "reports"])
-      await expect(set("on", other)).rejects.toThrow("not of the client's own domain");
-    expect(await row()).toEqual(before);
-
-    expect(await set("on", "none")).toContain("read as the service account");
-    expect(await stored()).not.toHaveProperty("search_console_reader");
+    await expect(run(["search-performance", DOMAIN, "off", "current"])).resolves.toContain("off");
   });
 
   it("refuses a property that belongs to another client", async () => {
     await run(["add", `a.${DOMAIN}`, "Below", "consulting"]);
-    await expect(
-      run(["search-performance", DOMAIN, "on", `sc-domain:${DOMAIN}`, "current"]),
-    ).rejects.toThrow("belongs to another registered client");
+    await expect(run(["search-performance", DOMAIN, "on", `sc-domain:${DOMAIN}`])).rejects.toThrow(
+      "belongs to another registered client",
+    );
   });
 });
 
@@ -183,7 +158,7 @@ describe("the deployment contract's operations", () => {
       `${program} target-keywords, {parameter: domain}, {parameter: priority}, {parameter: terms}, {parameter: confirm}]`,
     );
     expect(contract).toContain(
-      `${program} search-performance, {parameter: domain}, {parameter: state}, {parameter: property}, {parameter: reader}]`,
+      `${program} search-performance, {parameter: domain}, {parameter: state}, {parameter: property}]`,
     );
     expect(contract).toContain(
       `${program} advertising, {parameter: domain}, {parameter: state}, {parameter: tenant_ref}]`,

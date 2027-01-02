@@ -11,7 +11,7 @@
  *
  *   node dist/operations/client.js add <domain> <name> <industry>
  *   node dist/operations/client.js target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes>
- *   node dist/operations/client.js search-performance <domain> <on|off> <property|current> <reader|current|none>
+ *   node dist/operations/client.js search-performance <domain> <on|off> <property|current>
  *   node dist/operations/client.js advertising <domain> <on|off> <tenant_ref>
  *
  * `add` is for a site that Website-Bot has not released; a later handoff for the
@@ -32,14 +32,13 @@ import { safeErrorMessage } from "../core/redact.js";
 import {
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
-  searchConsoleReader,
 } from "../modules/search-measurement/client-config.js";
 import { verifyPropertyOwnership } from "../modules/search-measurement/property-ownership.js";
 import { bareHost } from "../services/client-host.js";
 import { lookupCost } from "../services/lookup-cost.js";
 
 const USAGE =
-  "usage: client.js add <domain> <name> <industry> | target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes> | search-performance <domain> <on|off> <property|current> <reader|current|none> | advertising <domain> <on|off> <tenant_ref>";
+  "usage: client.js add <domain> <name> <industry> | target-keywords <domain> <critical|high|medium|low> <terms|none> <no|yes> | search-performance <domain> <on|off> <property|current> | advertising <domain> <on|off> <tenant_ref>";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -133,19 +132,14 @@ export async function setTargetKeywords(
   });
 }
 
-/**
- * Turn a client's Search Console job on or off. Nothing else in its config changes.
- * `reader` is the Workspace user of the client's domain whose read access is used: `none`
- * for the service account itself, `current` to leave it. The answer does not repeat it.
- */
+/** Turn a client's Search Console job on or off. Nothing else in its config changes. */
 export async function setSearchPerformance(
   domain: string,
   state: string,
   property: string,
-  reader = "current",
 ): Promise<string> {
   const host = hostOf(domain);
-  if ((state !== "on" && state !== "off") || !property || !reader) throw new Error(USAGE);
+  if ((state !== "on" && state !== "off") || !property) throw new Error(USAGE);
   return getDb().transaction(async (tx) => {
     const [client] = await tx
       .select()
@@ -158,13 +152,11 @@ export async function setSearchPerformance(
       throw new Error(`${host} is not an active client`);
 
     const stored = asRecord(client.config);
-    const { search_console_reader: kept, ...block } = asRecord(stored.discoverability);
-    const readAs = reader === "current" ? kept : reader === "none" ? undefined : reader;
+    const block = asRecord(stored.discoverability);
     const config = {
       ...stored,
       discoverability: {
         ...block,
-        ...(readAs === undefined ? {} : { search_console_reader: readAs }),
         ...(property === "current" ? {} : { search_console_property: property }),
         capabilities: {
           ...asRecord(block.capabilities),
@@ -173,9 +165,6 @@ export async function setSearchPerformance(
       },
     };
     const used = searchConsoleProperty(client.domain, config);
-    const access = searchConsoleReader(client.domain, config);
-    if ("refused" in access && (state === "on" || reader !== "current"))
-      throw new Error(`Search Console: ${access.refused}`);
     // The job refuses a property that is not the client's; say so now, not at 11:00.
     // Turning the job off is never refused.
     if (state === "on" || property !== "current") {
@@ -187,9 +176,7 @@ export async function setSearchPerformance(
       .update(schema.clients)
       .set({ config, updatedAt: new Date() })
       .where(eq(schema.clients.id, client.id));
-    const how =
-      "reader" in access && access.reader ? "a user of its domain" : "the service account";
-    return `search performance is ${state} for ${host}, property ${used}, read as ${how}`;
+    return `search performance is ${state} for ${host}, property ${used}`;
   });
 }
 
@@ -239,12 +226,11 @@ export async function setAdvertisingTenant(
 
 export async function run(args: readonly string[]): Promise<string> {
   const [command, ...rest] = args;
-  const four = command === "target-keywords" || command === "search-performance";
-  if (rest.length !== (four ? 4 : 3)) throw new Error(USAGE);
+  if (rest.length !== (command === "target-keywords" ? 4 : 3)) throw new Error(USAGE);
   const [domain, second, third, fourth] = rest;
   if (command === "add") return addClient(domain, second, third);
   if (command === "target-keywords") return setTargetKeywords(domain, second, third, fourth);
-  if (command === "search-performance") return setSearchPerformance(domain, second, third, fourth);
+  if (command === "search-performance") return setSearchPerformance(domain, second, third);
   if (command === "advertising") return setAdvertisingTenant(domain, second, third);
   throw new Error(USAGE);
 }

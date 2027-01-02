@@ -4,14 +4,9 @@ Every release has a section headed with its version and date. The release runner
 
 ## Unreleased
 
-### Added
-
-- A client's Search Console can be read as a user of its own Google Workspace domain, where that domain's administrator has authorized the service account for reading Search Console. Google's form for adding a service account to a property has refused new ones since April 2026. `search-performance` takes that user as its fourth value; one of another domain is refused. When Google refuses a sign-in, the error names Google's reason.
-
 ### Changed
 
 - When Google refuses the key for the Chrome UX Report's own API, the same real-visit numbers are taken from PageSpeed's answer, which was fetched anyway. A page with too few visits is stored as such; the whole site's numbers are never stored as a page's.
-
 - SEO-Bot works whether Website-Bot's repository is public or private. The check contract for live pages ships in the image, held to its digest, and is no longer read from GitHub. The comparison of the shared packages falls back to a lock file when Website-Bot cannot be read.
 
 ## 2.3.0 - 2026-12-30
