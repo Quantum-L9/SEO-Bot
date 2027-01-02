@@ -770,7 +770,8 @@ must be https).
 
 | Surface | Source |
 |---|---|
-| GitHub Actions | Repo secrets `INFISICAL_*` injected into any runtime job that boots the bot (none today: `autonomy-ops.yml` is a secret-free verification gate) |
+| GitHub Actions | Repo secrets `INFISICAL_*`. Only [`secrets-doctor.yml`](.github/workflows/secrets-doctor.yml) holds them: dispatch it after the client secret was changed. It proves the sign-in, that the identity sees this project only, and that Google accepts the service account |
+| C2 (production) | None. l9-deploy reads the project with GitHub's own sign-in (OIDC) at each deployment and hands the container its settings, so a changed client secret does not affect it |
 | Agents / local | AWS `openclaw-igorbot/infisical-seo-bot#client_id|client_secret|project_id` via `l9-aws-secrets` → export `INFISICAL_*` |
 | Vault contents | SEO-Bot Infisical project only — **not** the Website-Bot project |
 
