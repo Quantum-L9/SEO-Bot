@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS "search_console_grants" (
   "client_id" uuid PRIMARY KEY NOT NULL REFERENCES "public"."clients"("id"),
   "sealed_refresh_token" text NOT NULL,
   "granted_at" timestamp NOT NULL,
-  "renewed_at" timestamp,
-  "refused_at" timestamp
+  "worked_at" timestamp,
+  "refused_at" timestamp,
+  "alerted_at" timestamp
 );

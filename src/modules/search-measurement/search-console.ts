@@ -108,7 +108,11 @@ export function sendToGoogle(
 
 const QUOTA_REASON = /(limit|quota)exceeded/i;
 
-function failureOf(status: number, reason: string | null): SearchConsoleFailure {
+/** The API is not switched on in the project of the credential: no other user would help. */
+const API_OFF = "accessNotConfigured";
+
+export function failureOf(status: number, reason: string | null): SearchConsoleFailure {
+  if (reason === API_OFF) return "not_configured";
   if (status === 401) return "unauthorized";
   if (status === 429 || (reason && QUOTA_REASON.test(reason))) return "rate_limited";
   if (status === 403) return "forbidden";
@@ -126,7 +130,7 @@ function isTransient(error: unknown, status: number | undefined): boolean {
 }
 
 /** `error.errors[0].reason`, kept only when it is a bare identifier. */
-async function reasonOf(res: Response): Promise<string | null> {
+export async function reasonOf(res: Response): Promise<string | null> {
   const body = (await res.json().catch(() => null)) as {
     error?: { errors?: Array<{ reason?: unknown }> };
   } | null;

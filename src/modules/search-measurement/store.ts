@@ -7,14 +7,14 @@
 /** Drizzle stores for the search measurement tables (migration 0007). */
 
 import { createHash } from "node:crypto";
-import { and, desc, eq, gte, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   referringDomainSnapshots,
   searchConsoleDaily,
   searchConsoleGrants,
 } from "../../core/database/schema-extensions.js";
-import type { GrantStore, SearchConsoleGrant } from "./google-grant.js";
+import { ALERT_EVERY_DAYS, type GrantStore, type SearchConsoleGrant } from "./google-grant.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: any drizzle node-postgres instance, with or without a bound schema
 type Db = NodePgDatabase<any>;
@@ -156,37 +156,54 @@ export class DrizzleGrantStore implements GrantStore {
 
   async find(clientId: string): Promise<SearchConsoleGrant | null> {
     const [row] = await this.db
-      .select({
-        sealedRefreshToken: searchConsoleGrants.sealedRefreshToken,
-        refusedAt: searchConsoleGrants.refusedAt,
-      })
+      .select({ sealedRefreshToken: searchConsoleGrants.sealedRefreshToken })
       .from(searchConsoleGrants)
       .where(eq(searchConsoleGrants.clientId, clientId))
       .limit(1);
     return row ?? null;
   }
 
-  async save(clientId: string, sealedRefreshToken: string, at: Date): Promise<void> {
-    const grant = { sealedRefreshToken, grantedAt: at, renewedAt: null, refusedAt: null };
-    await this.db
+  async save(input: Parameters<GrantStore["save"]>[0]): Promise<boolean> {
+    const grant = {
+      sealedRefreshToken: input.sealedRefreshToken,
+      grantedAt: input.at,
+      workedAt: null,
+      refusedAt: null,
+      alertedAt: null,
+    };
+    const saved = await this.db
       .insert(searchConsoleGrants)
-      .values({ clientId, ...grant })
-      .onConflictDoUpdate({ target: searchConsoleGrants.clientId, set: grant });
+      .values({ clientId: input.clientId, ...grant })
+      .onConflictDoUpdate({
+        target: searchConsoleGrants.clientId,
+        set: grant,
+        setWhere: lt(searchConsoleGrants.grantedAt, input.linkIssuedAt),
+      })
+      .returning({ clientId: searchConsoleGrants.clientId });
+    return saved.length > 0;
   }
 
-  async renewed(clientId: string, at: Date): Promise<void> {
+  private readonly same = (clientId: string, grant: SearchConsoleGrant) =>
+    and(
+      eq(searchConsoleGrants.clientId, clientId),
+      eq(searchConsoleGrants.sealedRefreshToken, grant.sealedRefreshToken),
+    );
+
+  async worked(clientId: string, grant: SearchConsoleGrant, at: Date): Promise<void> {
     await this.db
       .update(searchConsoleGrants)
-      .set({ renewedAt: at, refusedAt: null })
-      .where(eq(searchConsoleGrants.clientId, clientId));
+      .set({ workedAt: at, refusedAt: null, alertedAt: null })
+      .where(this.same(clientId, grant));
   }
 
-  async refused(clientId: string, at: Date): Promise<boolean> {
-    const first = await this.db
+  async refused(clientId: string, grant: SearchConsoleGrant, at: Date): Promise<boolean> {
+    const due = new Date(at.getTime() - ALERT_EVERY_DAYS * 86_400_000);
+    const { alertedAt, refusedAt } = searchConsoleGrants;
+    const marked = await this.db
       .update(searchConsoleGrants)
-      .set({ refusedAt: at })
-      .where(and(eq(searchConsoleGrants.clientId, clientId), isNull(searchConsoleGrants.refusedAt)))
+      .set({ refusedAt: sql`coalesce(${refusedAt}, ${sql.param(at, refusedAt)})`, alertedAt: at })
+      .where(and(this.same(clientId, grant), or(isNull(alertedAt), lte(alertedAt, due))))
       .returning({ clientId: searchConsoleGrants.clientId });
-    return first.length > 0;
+    return marked.length > 0;
   }
 }

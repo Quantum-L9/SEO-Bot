@@ -325,7 +325,9 @@ export const searchConsoleGrants = pgTable("search_console_grants", {
     .references(() => clients.id),
   sealedRefreshToken: text("sealed_refresh_token").notNull(),
   grantedAt: timestamp("granted_at").notNull(),
-  renewedAt: timestamp("renewed_at"),
-  /** When Google first refused to renew it. */
+  /** When a run last read data with it. */
+  workedAt: timestamp("worked_at"),
+  /** Since when it does not work; null while it does. */
   refusedAt: timestamp("refused_at"),
+  alertedAt: timestamp("alerted_at"),
 });

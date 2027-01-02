@@ -26,12 +26,18 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
+import { isSecureEndpoint } from "../../core/secrets-plane.js";
 import {
   GOOGLE_TOKEN_URL,
   SEARCH_CONSOLE_API,
   SEARCH_CONSOLE_READONLY_SCOPE,
 } from "../../services/google-service-account.js";
-import { SearchConsoleError } from "./search-console.js";
+import {
+  failureOf,
+  reasonOf,
+  SearchConsoleError,
+  type SearchConsoleSource,
+} from "./search-console.js";
 
 const CONSENT_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 /** How long a consent link works. */
@@ -47,33 +53,40 @@ export interface OAuthClient {
   redirectUrl: string;
 }
 
+/** The sealed token also names the consent: each sealing differs, so a later one never matches. */
 export interface SearchConsoleGrant {
   sealedRefreshToken: string;
-  /** When Google first refused to renew it; null while it works. */
-  refusedAt: Date | null;
 }
+
+/** A reminder is sent this often while a consent does not work. */
+export const ALERT_EVERY_DAYS = 7;
 
 export interface GrantStore {
   find(clientId: string): Promise<SearchConsoleGrant | null>;
-  /** Replaces the client's grant. */
-  save(clientId: string, sealedRefreshToken: string, at: Date): Promise<void>;
-  renewed(clientId: string, at: Date): Promise<void>;
-  /** True when this is the first refusal of this grant. */
-  refused(clientId: string, at: Date): Promise<boolean>;
+  /** Replaces the client's grant, unless it is newer than the link it was given with. */
+  save(grant: {
+    clientId: string;
+    sealedRefreshToken: string;
+    linkIssuedAt: Date;
+    at: Date;
+  }): Promise<boolean>;
+  /** This grant read data. Changes nothing when a newer one took its place. */
+  worked(clientId: string, grant: SearchConsoleGrant, at: Date): Promise<void>;
+  /** This grant was refused. True when an alert is due; false also when a newer one took its place. */
+  refused(clientId: string, grant: SearchConsoleGrant, at: Date): Promise<boolean>;
 }
 
-/** The OAuth client when all three settings are there, else null. */
+/** The OAuth client when all three settings are there and usable, else null. */
 export function oauthClientOf(config: {
   GOOGLE_OAUTH_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   GOOGLE_OAUTH_REDIRECT_URL?: string;
 }): OAuthClient | null {
-  const {
-    GOOGLE_OAUTH_CLIENT_ID: id,
-    GOOGLE_OAUTH_CLIENT_SECRET: secret,
-    GOOGLE_OAUTH_REDIRECT_URL: redirectUrl,
-  } = config;
-  return id && secret && redirectUrl ? { id, secret, redirectUrl } : null;
+  const id = config.GOOGLE_OAUTH_CLIENT_ID?.trim();
+  const secret = config.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+  const redirectUrl = config.GOOGLE_OAUTH_REDIRECT_URL?.trim();
+  if (!id || !secret || secret.length < 16 || !redirectUrl) return null;
+  return isSecureEndpoint(redirectUrl, true) ? { id, secret, redirectUrl } : null;
 }
 
 /**
@@ -112,10 +125,9 @@ export function openToken(client: OAuthClient, clientId: string, sealed: string)
 const signature = (client: OAuthClient, payload: string): string =>
   createHmac("sha256", keyFor(client, "link")).update(payload).digest("base64url");
 
-/** Where the operator gives the consent for one client. Holds no secret; works for a week. */
+/** Where the operator gives the consent for one client. Holds no secret; works for a week, once. */
 export function consentUrl(client: OAuthClient, clientId: string, now: Date): string {
-  const expires = Math.floor(now.getTime() / 1000) + LINK_DAYS * 86_400;
-  const payload = `${clientId}.${expires}`;
+  const payload = `${clientId}.${now.getTime()}`;
   const query = new URLSearchParams({
     client_id: client.id,
     redirect_uri: client.redirectUrl,
@@ -128,14 +140,22 @@ export function consentUrl(client: OAuthClient, clientId: string, now: Date): st
   return `${CONSENT_URL}?${query}`;
 }
 
-/** The client a link was made for, or null when this server did not make it or it is too old. */
-export function clientOfState(client: OAuthClient, state: string, now: Date): string | null {
-  const [clientId, expires, given, ...rest] = state.split(".");
-  if (!clientId || !expires || !given || rest.length > 0) return null;
-  const expected = Buffer.from(signature(client, `${clientId}.${expires}`));
+export interface ConsentLink {
+  clientId: string;
+  issuedAt: Date;
+}
+
+/** What a link was made for, or null when this server did not make it or it is too old. */
+export function linkOfState(client: OAuthClient, state: string, now: Date): ConsentLink | null {
+  const [clientId, issued, given, ...rest] = state.split(".");
+  if (!clientId || !issued || !given || rest.length > 0) return null;
+  const expected = Buffer.from(signature(client, `${clientId}.${issued}`));
   const presented = Buffer.from(given);
   if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) return null;
-  return Number(expires) * 1000 > now.getTime() ? clientId : null;
+  const issuedAt = new Date(Number(issued));
+  return now.getTime() - issuedAt.getTime() < LINK_DAYS * 86_400_000
+    ? { clientId, issuedAt }
+    : null;
 }
 
 type TokenAnswer = { access_token?: unknown; refresh_token?: unknown; scope?: unknown };
@@ -146,7 +166,14 @@ const wordOf = (body: unknown): string | null => {
   return typeof word === "string" && /^[a-z_]{1,40}$/.test(word) ? word : null;
 };
 
-/** One call to the token endpoint. An error names the status and Google's word, nothing else. */
+/** What Google answers when the consent itself is over; anything else is this server's fault. */
+const ENDED = new Set(["invalid_grant", "admin_policy_enforced"]);
+
+/**
+ * One call to the token endpoint. An error names the status and Google's word, nothing else.
+ * `unauthorized` means that the consent ended; a refusal of this server's own OAuth client is
+ * `not_configured`, because no new consent would help.
+ */
 async function askForToken(
   client: OAuthClient,
   grant: Record<string, string>,
@@ -171,7 +198,11 @@ async function askForToken(
   if (!response.ok) {
     const word = wordOf(body);
     throw new SearchConsoleError(
-      response.status === 429 || response.status >= 500 ? "unavailable" : "unauthorized",
+      word !== null && ENDED.has(word)
+        ? "unauthorized"
+        : response.status === 429 || response.status >= 500
+          ? "unavailable"
+          : "not_configured",
       `Google's sign-in refused: HTTP ${response.status}${word ? ` (${word})` : ""}`,
       response.status,
     );
@@ -189,7 +220,9 @@ export type ConsentRefusal =
   /** Google gave no lasting access. */
   | "no_lasting_access"
   /** The Google user who allowed it cannot see this client's property. */
-  | "property_not_visible";
+  | "property_not_visible"
+  /** The link was used, or a newer one was. */
+  | "link_used";
 
 /**
  * Turns Google's answer into a stored grant. Nothing is kept unless the grant is for reading
@@ -198,14 +231,14 @@ export type ConsentRefusal =
  */
 export async function acceptConsent(input: {
   client: OAuthClient;
-  clientId: string;
+  link: ConsentLink;
   property: string;
   code: string;
   store: GrantStore;
   send: GoogleSend;
   now: Date;
 }): Promise<{ connected: true } | { connected: false; reason: ConsentRefusal }> {
-  const { client, clientId, property, store, send } = input;
+  const { client, link, property, store, send } = input;
   const answer = await askForToken(
     client,
     { grant_type: "authorization_code", code: input.code, redirect_uri: client.redirectUrl },
@@ -221,52 +254,80 @@ export async function acceptConsent(input: {
     headers: bearer(answer),
     signal: AbortSignal.timeout(30_000),
   });
-  if (site.status === 429 || site.status >= 500)
-    throw new SearchConsoleError("unavailable", `Search Console: HTTP ${site.status}`, site.status);
-  const { permissionLevel } = ((site.ok ? await site.json().catch(() => null) : null) ?? {}) as {
-    permissionLevel?: unknown;
-  };
-  if (typeof permissionLevel !== "string" || !READING_LEVELS.has(permissionLevel))
+  if (!site.ok) {
+    const reason = await reasonOf(site);
+    const failure = failureOf(site.status, reason);
+    if (failure === "forbidden" || site.status === 404)
+      return { connected: false, reason: "property_not_visible" };
+    throw new SearchConsoleError(
+      failure,
+      `Search Console: HTTP ${site.status}${reason ? ` (${reason})` : ""}`,
+      site.status,
+    );
+  }
+  const found = (await site.json().catch(() => null)) as { permissionLevel?: unknown } | null;
+  if (typeof found?.permissionLevel !== "string" || !READING_LEVELS.has(found.permissionLevel))
     return { connected: false, reason: "property_not_visible" };
 
-  await store.save(clientId, sealToken(client, clientId, answer.refresh_token), input.now);
-  return { connected: true };
+  const saved = await store.save({
+    clientId: link.clientId,
+    sealedRefreshToken: sealToken(client, link.clientId, answer.refresh_token),
+    linkIssuedAt: link.issuedAt,
+    at: input.now,
+  });
+  return saved ? { connected: true } : { connected: false, reason: "link_used" };
+}
+
+/** Access for one run with the client's grant. */
+export async function renewAccess(
+  client: OAuthClient,
+  clientId: string,
+  grant: SearchConsoleGrant,
+  send: GoogleSend,
+): Promise<{ authorization: string }> {
+  const token = openToken(client, clientId, grant.sealedRefreshToken);
+  if (token === null)
+    throw new SearchConsoleError(
+      "unauthorized",
+      "the stored consent does not open: the OAuth client's secret was changed after it was given",
+    );
+  return bearer(
+    await askForToken(client, { grant_type: "refresh_token", refresh_token: token }, send),
+  );
 }
 
 /**
- * Access for one run with the client's grant. `onRefused` is called once per grant, when Google
- * will not renew it any more: then only new consent helps.
+ * Notices when a consent stops working: Google ended it, or its user lost the property. Then a
+ * new consent is the only help, and `alert` is called, again each week until there is one. A
+ * fault that passes, or one of this server, is no such case.
  */
-export async function renewAccess(input: {
-  client: OAuthClient;
-  clientId: string;
-  grant: SearchConsoleGrant;
-  store: GrantStore;
-  send: GoogleSend;
-  now: Date;
-  onRefused: () => Promise<void>;
-}): Promise<{ authorization: string }> {
-  const { client, clientId, grant, store, now } = input;
-  const refuse = async (error: SearchConsoleError): Promise<never> => {
-    if (await store.refused(clientId, now)) await input.onRefused();
-    throw error;
+export function watchConsent(
+  source: SearchConsoleSource,
+  watch: {
+    clientId: string;
+    grant: SearchConsoleGrant;
+    store: GrantStore;
+    now: () => Date;
+    alert: (reason: string) => Promise<void>;
+  },
+): SearchConsoleSource {
+  const { clientId, grant, store, now } = watch;
+  let known = false;
+  return {
+    async query(input) {
+      try {
+        const rows = await source.query(input);
+        if (!known) await store.worked(clientId, grant, now());
+        known = true;
+        return rows;
+      } catch (error) {
+        const ended =
+          error instanceof SearchConsoleError &&
+          (error.code === "unauthorized" || error.code === "forbidden");
+        if (ended && (await store.refused(clientId, grant, now())))
+          await watch.alert(error.message);
+        throw error;
+      }
+    },
   };
-  const token = openToken(client, clientId, grant.sealedRefreshToken);
-  if (token === null)
-    return refuse(
-      new SearchConsoleError("unauthorized", "the stored Search Console consent does not open"),
-    );
-  let answer: TokenAnswer;
-  try {
-    answer = await askForToken(
-      client,
-      { grant_type: "refresh_token", refresh_token: token },
-      input.send,
-    );
-  } catch (error) {
-    if (error instanceof SearchConsoleError && error.code === "unauthorized") return refuse(error);
-    throw error;
-  }
-  await store.renewed(clientId, now);
-  return bearer(answer);
 }

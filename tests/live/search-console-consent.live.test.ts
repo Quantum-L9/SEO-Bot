@@ -184,7 +184,7 @@ describe.skipIf(skip)("Search Console by consent, on real Postgres", () => {
     ]);
     const [grant] = await ctx.db.select().from(searchConsoleGrants);
     expect(grant).toMatchObject({ clientId: client?.id, refusedAt: null });
-    expect(grant?.renewedAt).toBeInstanceOf(Date);
+    expect(grant?.workedAt).toBeInstanceOf(Date);
     expect(JSON.stringify([grant, live.logged])).not.toMatch(/refresh-user|access-user|"user-a"/);
   });
 
@@ -224,16 +224,39 @@ describe.skipIf(skip)("Search Console by consent, on real Postgres", () => {
   });
 
   it("alarms once when the consent ends, and a new consent repairs it", async () => {
-    await answer({ state: await stateFor(A), code: "user-a" });
+    const used = await stateFor(A);
+    await answer({ state: used, code: "user-a" });
+    await pull(A);
     google.ended.add("user-a");
-    await expect(pull(A)).rejects.toMatchObject({ code: "unauthorized" });
-    await expect(pull(A)).rejects.toMatchObject({ code: "unauthorized" });
+    for (const _ of [1, 2]) await expect(pull(A)).rejects.toMatchObject({ code: "unauthorized" });
     expect(live.alerts).toMatchObject([{ clientDomain: A }]);
+    const [broken] = await ctx.db.select().from(searchConsoleGrants);
+    expect(broken?.refusedAt).toBeInstanceOf(Date);
 
     google.sees.set("user-a2", `sc-domain:${A}`);
+    // The old link stays used, also now.
+    const again = await answer({ state: used, code: "user-a2" });
+    expect([again.statusCode, again.body.includes("already used")]).toEqual([400, true]);
+    expect(await ctx.db.select().from(searchConsoleGrants)).toEqual([broken]);
+
     expect((await answer({ state: await stateFor(A), code: "user-a2" })).statusCode).toBe(200);
     await pull(A);
-    expect((await ctx.db.select().from(searchConsoleGrants))[0]).toMatchObject({ refusedAt: null });
+    expect((await ctx.db.select().from(searchConsoleGrants))[0]).toMatchObject({
+      refusedAt: null,
+      alertedAt: null,
+    });
+  });
+
+  it("alarms when the user loses the property", async () => {
+    await answer({ state: await stateFor(A), code: "user-a" });
+    google.sees.delete("user-a");
+    for (const _ of [1, 2]) await expect(pull(A)).rejects.toMatchObject({ code: "forbidden" });
+    expect(live.alerts).toMatchObject([{ clientDomain: A }]);
+  });
+
+  it("gives no link for a client whose job is off", async () => {
+    await run(["search-performance", A, "off", "current"]);
+    await expect(run(["search-console-link", A])).rejects.toThrow("search performance is off");
   });
 
   it("opens no other route without a key, and limits how often it is asked", async () => {

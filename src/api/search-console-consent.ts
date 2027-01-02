@@ -25,7 +25,7 @@ import { searchConsoleProperty } from "../modules/search-measurement/client-conf
 import {
   acceptConsent,
   type ConsentRefusal,
-  clientOfState,
+  linkOfState,
   oauthClientOf,
 } from "../modules/search-measurement/google-grant.js";
 import { PULL_SEARCH_CONSOLE_JOB } from "../modules/search-measurement/index.js";
@@ -47,6 +47,7 @@ const REFUSED: Record<ConsentRefusal, string> = {
   no_lasting_access: "Google gave no lasting access. Open the link again.",
   property_not_visible:
     "This Google user cannot see the site in Search Console. Open the link again and choose the user who can.",
+  link_used: "This link was already used. Ask for a new one. Nothing was changed.",
 };
 
 function page(reply: FastifyReply, status: number, title: string, text: string): FastifyReply {
@@ -72,14 +73,15 @@ export async function registerSearchConsoleConsent(
     if (!oauth) return page(reply, 404, "Not available", "Search Console consent is not set up.");
     const query = querySchema.safeParse(request.query);
     const now = (deps.now ?? (() => new Date()))();
-    const clientId = query.success ? clientOfState(oauth, query.data.state, now) : null;
-    if (!query.success || clientId === null)
+    const link = query.success ? linkOfState(oauth, query.data.state, now) : null;
+    if (!query.success || link === null)
       return page(
         reply,
         400,
         "Link not valid",
         "This link is not valid any more. Ask for a new one.",
       );
+    const { clientId } = link;
     const { code } = query.data;
     if (query.data.error !== undefined || code === undefined)
       return page(reply, 400, "Not connected", "Access was not allowed. Nothing was changed.");
@@ -98,7 +100,7 @@ export async function registerSearchConsoleConsent(
         return page(reply, 400, "Not connected", "The stored property is not this client's.");
       const result = await acceptConsent({
         client: oauth,
-        clientId,
+        link,
         property,
         code,
         store: new DrizzleGrantStore(getDb()),

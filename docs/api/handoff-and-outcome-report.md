@@ -262,8 +262,9 @@ Search Console:
   `search-console-link` prints the link. Google answers to `GET /google/search-console/consent`,
   which keeps the consent only when its user can see the client's property, and then queues the
   first run. The refresh token is stored sealed, per client, in `search_console_grants`.
-- When Google will not renew a consent, the job fails with `unauthorized` and one alert is sent. A
-  new link repairs it.
+- When a consent no longer works, the job fails with `unauthorized` or `forbidden` and an alert is
+  sent, again each week until a new link was used. `not_configured` is a fault of the OAuth client or
+  of its project, which no new consent repairs.
 - A client without a consent is read with `GOOGLE_SERVICE_ACCOUNT_JSON`, if the service account is
   a user of the property.
 - The property is `discoverability.search_console_property`, else the site spec's, else

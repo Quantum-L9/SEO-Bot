@@ -31,6 +31,7 @@ import { loadConfig } from "../core/config.js";
 import { closeDb, getDb, schema } from "../core/database/index.js";
 import { safeErrorMessage } from "../core/redact.js";
 import {
+  measurementEnabled,
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
 } from "../modules/search-measurement/client-config.js";
@@ -196,7 +197,7 @@ export async function searchConsoleLink(domain: string, now = new Date()): Promi
   const oauth = oauthClientOf(loadConfig());
   if (!oauth)
     throw new Error(
-      "GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET and GOOGLE_OAUTH_REDIRECT_URL are not all set",
+      "GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET and GOOGLE_OAUTH_REDIRECT_URL are not all set and usable",
     );
   const [client] = await getDb()
     .select()
@@ -204,10 +205,12 @@ export async function searchConsoleLink(domain: string, now = new Date()): Promi
     .where(eq(schema.clients.domain, host))
     .limit(1);
   if (client?.active !== true) throw new Error(`${host} is not an active client`);
+  if (!measurementEnabled(client.config, SEARCH_PERFORMANCE_CAPABILITY))
+    throw new Error(`search performance is off for ${host}; turn it on first`);
   const property = searchConsoleProperty(client.domain, client.config);
   const ownership = await verifyPropertyOwnership(property, client);
   if (!ownership.owned) throw new Error(`Search Console property refused: ${ownership.reason}`);
-  return `Open within ${LINK_DAYS} days, as a Google user who can see ${property}: ${consentUrl(oauth, client.id, now)}`;
+  return `Open once within ${LINK_DAYS} days, as a Google user who can see ${property}: ${consentUrl(oauth, client.id, now)}`;
 }
 
 /**

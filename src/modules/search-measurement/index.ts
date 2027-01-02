@@ -26,7 +26,7 @@ import {
   SEARCH_PERFORMANCE_CAPABILITY,
   searchConsoleProperty,
 } from "./client-config.js";
-import { type GrantStore, oauthClientOf, renewAccess } from "./google-grant.js";
+import { type GrantStore, oauthClientOf, renewAccess, watchConsent } from "./google-grant.js";
 import { type HostClaim, verifyPropertyOwnership } from "./property-ownership.js";
 import { type BacklinkSource, snapshotReferringDomains } from "./referring-domains.js";
 import {
@@ -67,27 +67,24 @@ export async function searchConsoleSource(
   if (!oauth)
     throw new SearchConsoleError(
       "not_configured",
-      "a consent is stored, but GOOGLE_OAUTH_CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL are not all set",
+      "a consent is stored, but GOOGLE_OAUTH_CLIENT_ID, _CLIENT_SECRET and _REDIRECT_URL are not all set and usable",
     );
-  return new SearchConsoleClient(undefined, {
+  const source = new SearchConsoleClient(undefined, {
     fetchImpl,
-    authorize: (send) =>
-      renewAccess({
-        client: oauth,
-        clientId: client.id,
-        grant,
-        store: grants,
-        send,
-        now: now(),
-        onRefused: () =>
-          getNotificationService().sendAlert({
-            title: "Search Console needs a new consent",
-            message:
-              "Google no longer renews the access to this client's Search Console, so no new search data arrives. Run the operation search-console-link for the client and open the link.",
-            severity: "critical",
-            clientDomain: client.domain,
-            module: "search-measurement",
-          }),
+    authorize: (send) => renewAccess(oauth, client.id, grant, send),
+  });
+  return watchConsent(source, {
+    clientId: client.id,
+    grant,
+    store: grants,
+    now,
+    alert: (reason) =>
+      getNotificationService().sendAlert({
+        title: "Search Console needs a new consent",
+        message: `No new search data arrives for this client. ${reason}. Run the operation search-console-link for it and open the link as a Google user who can see the property.`,
+        severity: "critical",
+        clientDomain: client.domain,
+        module: "search-measurement",
       }),
   });
 }
